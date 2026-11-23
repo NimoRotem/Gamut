@@ -60,7 +60,7 @@ export function attachTestRuntimes(host: ContainerHost): TestRuntimes {
       // No actor here, so nothing sleeps these containers.
       idleAlarm: { arm: () => {}, disarm: () => {} },
       containerWatch: new ContainerWatch({ checkHealth: async () => {}, checkStatus: async () => {} }),
-      instructions: async () => null,
+      displayName: async () => null,
       clearComputerUseApp: () => {},
       forgetRuntime: () => drop(slug),
       ...given,
