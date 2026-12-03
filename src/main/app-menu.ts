@@ -1,4 +1,4 @@
-import { Menu, BrowserWindow, app, nativeImage } from 'electron'
+import { Menu, BrowserWindow, app, nativeImage, webContents } from 'electron'
 import path from 'path'
 import type { ApiTarget } from '@shared/lib/api-target'
 import type { ActivityStatus, AgentInfo } from './agent-status'
@@ -246,6 +246,20 @@ function buildAppMenu(agents: AgentInfo[]): void {
         { role: 'cut' },
         { role: 'copy' },
         { role: 'paste' },
+        {
+          label: 'Paste and Match Style',
+          accelerator: 'CmdOrCtrl+Shift+V',
+          // Windows and Linux already paste plain on this key, so registering it there would paste twice.
+          registerAccelerator: false,
+          // A held Shift is how the composer's editor tells a plain paste from a normal one, so a menu click sends one too.
+          click: () => {
+            const contents = webContents.getFocusedWebContents()
+            if (!contents) return
+            contents.sendInputEvent({ type: 'keyDown', keyCode: 'Shift' })
+            contents.pasteAndMatchStyle()
+            contents.sendInputEvent({ type: 'keyUp', keyCode: 'Shift' })
+          },
+        },
         { role: 'selectAll' },
       ],
     },
