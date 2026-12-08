@@ -40,7 +40,7 @@ export const atlassianSetup: IntegrationProviderSetup = {
   agentGuide: [
     'Default: the owner sets it up. Call request_integration_setup with provider atlassian and prefill {site} when known. Setup asks an Atlassian admin to create a service account with Jira User and Confluence User access and an OAuth 2.0 credential with the scopes it lists.',
     'Only when the user asks you to set it up yourself and gives you the credential: call add_agent_integration with config {site, clientId, clientSecret}.',
-    'Jira assignments and mentions need webhooks: the owner selects Set up webhooks in the integration settings, creates a webhook with that URL in Jira System → Webhooks, then pastes the secret Jira generates back into settings.',
+    'Jira assignments and mentions need webhooks: the last setup step shows the webhook URL, or later the owner selects Set up webhooks in the integration settings. The owner creates a webhook with that URL in Jira System → Webhooks, then pastes the secret Jira generates back into Gamut.',
   ].join('\n'),
   async prepare(input) { return { config: await verify(input), status: 'active' } },
 }

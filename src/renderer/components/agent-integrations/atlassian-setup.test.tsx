@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Dialog, DialogContent } from '@renderer/components/ui/dialog'
@@ -10,6 +10,17 @@ vi.mock('@tanstack/react-router', () => ({ useNavigate: () => mocks.navigate }))
 import { AtlassianSetup, AtlassianConnectionSettings, AtlassianDeliverySettings } from './atlassian-setup'
 let client: QueryClient
 const integration = { ...makeChatIntegration(), id: 'atlassian-1', provider: 'atlassian', agentSlug: 'a', settings: { site: 'acme.atlassian.net', accountId: 'agent-id', displayName: 'Agent' } }
+const withWebhook = { ...integration, settings: { ...integration.settings, webhook: { url: 'https://relay.test/hook', secretSaved: false, status: 'waiting' } } }
+const patches = () => mocks.request.mock.calls.filter(([, init]) => init?.method === 'PATCH').map(([, init]) => JSON.parse(init.body))
+async function connectThroughWizard(relay = true, close = vi.fn(), created = vi.fn()) {
+  render(<QueryClientProvider client={client}><Dialog open><DialogContent><AtlassianSetup agentSlug="a" onClose={close} onIntegrationCreated={created} /></DialogContent></Dialog></QueryClientProvider>)
+  for (let i = 0; i < 2; i++) fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+  for (const [label, value] of [['Site', 'acme.atlassian.net'], ['Client ID', 'client'], ['Client secret', 'secret']]) fireEvent.change(screen.getByLabelText(label), { target: { value } })
+  if (relay) await screen.findAllByText('Send Jira events')
+  else await waitFor(() => expect(client.getQueryData(['webhook-relay'])).toEqual({ available: false }))
+  fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+  return { close, created }
+}
 beforeEach(() => {
   vi.clearAllMocks()
   client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
@@ -23,15 +34,53 @@ it('shows every locked scope and sends credentials only when the admin connects'
   for (const scope of expectedScopes) expect(screen.getByText(scope)).toBeVisible()
   expect(screen.getByText('Directory → Service accounts → Create service account')).toBeVisible()
   expect(screen.getByText('Jira User')).toBeVisible(); expect(screen.getByText('Confluence User')).toBeVisible()
-  expect(mocks.request).not.toHaveBeenCalled()
+  expect(mocks.request.mock.calls.filter(([url]) => !String(url).includes('webhook-relay'))).toEqual([])
   for (let i = 0; i < 2; i++) fireEvent.click(screen.getByRole('button', { name: 'Next' }))
   for (const [label, value] of [['Site', 'acme.atlassian.net'], ['Client ID', 'client'], ['Client secret', 'secret']]) fireEvent.change(screen.getByLabelText(label), { target: { value } })
   expect(screen.getByLabelText('Client secret')).toHaveAttribute('type', 'password')
+  await screen.findAllByText('Send Jira events')
   fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
-  await waitFor(() => expect(created).toHaveBeenCalled())
-  expect(JSON.parse(mocks.request.mock.calls[0][1].body)).toMatchObject({ provider: 'atlassian', config: { site: 'acme.atlassian.net', clientId: 'client', clientSecret: 'secret' } })
-  expect(created).toHaveBeenCalledWith('atlassian-1')
+  await waitFor(() => expect(patches()).toEqual([{ settings: { webhooks: true } }]))
+  expect(JSON.parse(mocks.request.mock.calls.find(([, init]) => init?.method === 'POST')![1].body)).toMatchObject({ provider: 'atlassian', config: { site: 'acme.atlassian.net', clientId: 'client', clientSecret: 'secret' } })
+  expect(close).not.toHaveBeenCalled()
+})
+it('offers the Jira webhook as the step after Connect, and saves its secret before finishing', async () => {
+  mocks.request.mockImplementation(async (url: string) => Response.json(url.includes('webhook-relay') ? { available: true } : withWebhook))
+  const { close, created } = await connectThroughWizard()
+  expect(await screen.findByText('https://relay.test/hook')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+  fireEvent.change(screen.getByLabelText('Webhook secret from Jira'), { target: { value: ' jira-secret ' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(created).toHaveBeenCalledWith('atlassian-1'))
+  expect(patches()).toEqual([{ settings: { webhooks: true } }, { settings: { webhookSecret: 'jira-secret' } }])
   expect(close).toHaveBeenCalled()
+})
+it('lets the admin skip the webhook and keep tools only, and skips the step without a relay', async () => {
+  mocks.request.mockImplementation(async (url: string) => Response.json(url.includes('webhook-relay') ? { available: true } : withWebhook))
+  const skipped = await connectThroughWizard()
+  fireEvent.click(await screen.findByRole('button', { name: 'Set up later (tools only)' }))
+  await waitFor(() => expect(skipped.created).toHaveBeenCalledWith('atlassian-1'))
+  expect(patches()).toEqual([{ settings: { webhooks: true } }, { settings: { webhooks: false } }])
+  cleanup(); client.clear(); vi.clearAllMocks()
+  mocks.request.mockImplementation(async (url: string) => Response.json(url.includes('webhook-relay') ? { available: false } : integration))
+  const direct = await connectThroughWizard(false)
+  await waitFor(() => expect(direct.created).toHaveBeenCalledWith('atlassian-1'))
+  expect(patches()).toEqual([])
+})
+it('lets the admin retry turning webhooks on when that fails after Connect', async () => {
+  let enabled = false, failed = false
+  mocks.request.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (url.includes('webhook-relay')) return Response.json({ available: true })
+    if (init?.method === 'PATCH') {
+      if (!failed) { failed = true; return Response.json({ error: 'Relay unreachable' }, { status: 502 }) }
+      enabled = true
+    }
+    return Response.json(enabled ? withWebhook : integration)
+  })
+  await connectThroughWizard()
+  fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+  expect(await screen.findByText('https://relay.test/hook')).toBeVisible()
+  expect(patches()).toEqual([{ settings: { webhooks: true } }, { settings: { webhooks: true } }])
 })
 it('resumes a paused integration when the revoked service account reconnects', async () => {
   render(<QueryClientProvider client={client}><AtlassianConnectionSettings integration={{ ...integration, reconnectRequired: true, healthMessage: 'Atlassian refused the credential.' }} /></QueryClientProvider>)

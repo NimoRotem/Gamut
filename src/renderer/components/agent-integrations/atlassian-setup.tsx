@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { Button } from '@renderer/components/ui/button'
 import { DetailCard } from '@renderer/components/triggers/detail-card'
-import { useCreateAgentIntegration, useUpdateAgentIntegration } from '@renderer/hooks/use-agent-integrations'
+import { useAgentIntegration, useCreateAgentIntegration, useUpdateAgentIntegration } from '@renderer/hooks/use-agent-integrations'
 import { useWebhookRelay } from '@renderer/hooks/use-webhook-relay'
 import type { PublicAgentIntegration } from '@shared/lib/agent-integrations/public'
 import { ATLASSIAN_SCOPES } from '@shared/lib/task-manager-integrations/atlassian/config-schema'
@@ -27,18 +27,37 @@ function useCredentials(initialSite = '') {
 export function AtlassianSetup({ agentSlug, initial, onClose, onIntegrationCreated }: IntegrationSetupProps) {
   const navigate = useNavigate()
   const create = useCreateAgentIntegration()
+  const update = useUpdateAgentIntegration()
+  const { data: relay } = useWebhookRelay()
   const [step, setStep] = useState(0)
+  const [createdId, setCreatedId] = useState<string | null>(null)
+  const { data: created } = useAgentIntegration(createdId)
+  const [secret, setSecret] = useState('')
   const credentials = useCredentials(initial?.site)
+  // Assignments and mentions arrive only through a Jira webhook, so it is the step after Connect while the relay can deliver.
+  const webhooksOffered = !!relay?.available || !!createdId
+  const webhook = created && isPublicAtlassianIntegration(created) ? created.settings.webhook : undefined
+  const done = (id: string) => {
+    onClose()
+    if (onIntegrationCreated) onIntegrationCreated(id)
+    else void navigate({ to: '/agents/$slug/chat/$integrationId', params: { slug: agentSlug, integrationId: id } })
+  }
   const connect = async () => {
     const saved = await create.mutateAsync({ agentSlug, provider: 'atlassian', name: initial?.name, config: credentials.values }).catch(() => null)
     if (!saved) return
-    onClose()
-    if (onIntegrationCreated) onIntegrationCreated(saved.id)
-    else void navigate({ to: '/agents/$slug/chat/$integrationId', params: { slug: agentSlug, integrationId: saved.id } })
+    if (!webhooksOffered) return done(saved.id)
+    setCreatedId(saved.id); setStep(3)
+    enableWebhooks(saved.id)
   }
+  const enableWebhooks = (id: string) => update.mutate({ id, settings: { webhooks: true } })
+  const finishWebhooks = (settings: Record<string, unknown>) => {
+    if (createdId) update.mutate({ id: createdId, settings }, { onSuccess: () => done(createdId) })
+  }
+  const connectAction = { label: 'Connect', busyLabel: 'Connecting…', busy: create.isPending, disabled: create.isPending || !credentials.complete, onClick: () => void connect() }
+  const failure = create.error ?? update.error
   return <IntegrationSetupWizard provider="atlassian" label="Atlassian (Jira + Confluence)" description="Assign this agent Jira issues, or mention it in comments."
-    step={step} onStepChange={setStep}
-    feedback={create.isError && <IntegrationSetupFeedback state="error">{create.error.message}</IntegrationSetupFeedback>}
+    step={step} onStepChange={setStep} complete={!!createdId}
+    feedback={failure && <IntegrationSetupFeedback state="error">{failure.message}</IntegrationSetupFeedback>}
     steps={[
       { label: 'Create the service account',
         subtitle: <>In <IntegrationSetupWizardLink href="https://admin.atlassian.com/">Atlassian administration</IntegrationSetupWizardLink>, open <strong>Directory → Service accounts → Create service account</strong>. Give it <strong>Jira User</strong> and <strong>Confluence User</strong> app access on the sites it should use.</> },
@@ -50,9 +69,18 @@ export function AtlassianSetup({ agentSlug, initial, onClose, onIntegrationCreat
         </> },
       { label: 'Paste the keys',
         subtitle: <>Copy the credential’s <strong>Client ID</strong> and <strong>Client secret</strong>.</>,
-        content: <CredentialFields {...credentials.values} busy={create.isPending} onChange={credentials.set} /> },
+        content: <CredentialFields {...credentials.values} busy={create.isPending || !!createdId} onChange={credentials.set} />,
+        action: createdId ? undefined : connectAction },
+      ...(webhooksOffered ? [{ label: 'Send Jira events', disabled: !createdId,
+        subtitle: webhooksPurpose,
+        content: webhook && <>
+          <JiraWebhookSteps url={webhook.url} />
+          <WebhookSecretField value={secret} onChange={setSecret} disabled={update.isPending} />
+        </>,
+        action: createdId && !webhook && update.isError ? { label: 'Try again', onClick: () => enableWebhooks(createdId) } : undefined,
+        secondary: { label: 'Set up later (tools only)', disabled: update.isPending, onClick: () => finishWebhooks({ webhooks: false }) } }] : []),
     ]}
-    finish={{ label: 'Connect', busyLabel: 'Connecting…', busy: create.isPending, disabled: create.isPending || !credentials.complete, onClick: () => void connect() }}
+    finish={{ label: 'Save', busyLabel: 'Saving…', busy: update.isPending && !!update.variables?.settings?.webhookSecret, disabled: update.isPending || !webhook || !secret.trim(), onClick: () => finishWebhooks({ webhookSecret: secret.trim() }) }}
   />
 }
 const warning = 'text-xs text-amber-700 dark:text-amber-400'
@@ -82,7 +110,24 @@ export function AtlassianConnectionSettings({ integration }: { integration: Publ
     </div>
   </DetailCard>
 }
+const webhooksPurpose = 'Needed for Jira assignments and mentions to start work. Jira and Confluence tools work without them.'
+function WebhookSecretField({ value, onChange, disabled, placeholder }: { value: string; onChange: (value: string) => void; disabled: boolean; placeholder?: string }) {
+  return <IntegrationSetupField id="atlassian-webhook-secret" label="Webhook secret from Jira" type="password" autoComplete="new-password" placeholder={placeholder} value={value} onChange={event => onChange(event.target.value)} disabled={disabled} />
+}
 const steps = 'list-decimal list-outside ml-5 space-y-1.5 text-xs text-muted-foreground'
+function JiraWebhookSteps({ url }: { url: string }) {
+  return <>
+    <div className="space-y-1.5">
+      <p className="break-all select-all font-mono text-xs">{url}</p>
+      <CopyTextButton text={url} label="Copy URL" />
+    </div>
+    <ol className={steps}>
+      <li>In Jira, open <strong className="font-medium text-foreground">System → Webhooks</strong>. Create a webhook with this URL and click <strong className="font-medium text-foreground">Generate secret</strong>.</li>
+      <li>Tick <strong className="font-medium text-foreground">Comment created</strong>, <strong className="font-medium text-foreground">Issue created</strong>, <strong className="font-medium text-foreground">Issue updated</strong> and <strong className="font-medium text-foreground">Issue deleted</strong>.</li>
+      <li>Use JQL such as <code>project in (ENG, SUPPORT)</code> to select projects. Leave assignee and mention conditions out so follow-up comments and unassignments arrive.</li>
+    </ol>
+  </>
+}
 export function AtlassianDeliverySettings({ integration }: { integration: PublicAgentIntegration }) {
   const update = useUpdateAgentIntegration()
   const { data: relay } = useWebhookRelay()
@@ -99,23 +144,15 @@ export function AtlassianDeliverySettings({ integration }: { integration: Public
       {relay && !relay.available && <p role="status" className="text-xs text-muted-foreground">{webhook
         ? 'The webhook relay is unavailable. Jira events wait until it’s back.' : 'Jira events need the webhook relay. Connect your Gamut account to set it up.'}</p>}
       {!webhook ? relay?.available && <>
-        <p className="text-xs text-muted-foreground">Needed for Jira assignments and mentions to start work. Jira and Confluence tools work without them.</p>
+        <p className="text-xs text-muted-foreground">{webhooksPurpose}</p>
         <Button size="sm" variant="outline" disabled={update.isPending} onClick={() => save({ webhooks: true })}>Set up webhooks</Button>
       </> : <>
         {!webhook.secretSaved ? <p role="alert" className={warning}>Paste the secret from Jira to receive events.</p>
           : webhook.status === 'rejected' ? <p role="alert" className={warning}>Jira deliveries don’t match this secret. Paste the secret from Jira again.</p>
           : <p role="status" className="text-xs text-muted-foreground">{webhook.status === 'verified' ? 'Webhook verified.' : 'Waiting for the first signed Jira delivery.'}</p>}
-        <div className="space-y-1.5">
-          <p className="break-all select-all font-mono text-xs">{webhook.url}</p>
-          <CopyTextButton text={webhook.url} label="Copy URL" />
-        </div>
-        <ol className={steps}>
-          <li>In Jira, open <strong className="font-medium text-foreground">System → Webhooks</strong>. Create a webhook with this URL and click <strong className="font-medium text-foreground">Generate secret</strong>.</li>
-          <li>Tick <strong className="font-medium text-foreground">Comment created</strong>, <strong className="font-medium text-foreground">Issue created</strong>, <strong className="font-medium text-foreground">Issue updated</strong> and <strong className="font-medium text-foreground">Issue deleted</strong>.</li>
-          <li>Use JQL such as <code>project in (ENG, SUPPORT)</code> to select projects. Leave assignee and mention conditions out so follow-up comments and unassignments arrive.</li>
-        </ol>
+        <JiraWebhookSteps url={webhook.url} />
         <form className="flex items-end gap-2" onSubmit={event => { event.preventDefault(); save({ webhookSecret: secret.trim() }) }}>
-          <div className="flex-1"><IntegrationSetupField id="atlassian-webhook-secret" label="Webhook secret from Jira" type="password" autoComplete="new-password" placeholder={webhook.secretSaved ? 'Saved securely' : undefined} value={secret} onChange={event => setSecret(event.target.value)} disabled={update.isPending} /></div>
+          <div className="flex-1"><WebhookSecretField placeholder={webhook.secretSaved ? 'Saved securely' : undefined} value={secret} onChange={setSecret} disabled={update.isPending} /></div>
           <Button type="submit" size="sm" disabled={update.isPending || !secret.trim()}>Save</Button>
         </form>
         <p className="text-xs text-muted-foreground">To disable inbound, remove this webhook in Jira too.</p>
