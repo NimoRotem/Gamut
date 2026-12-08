@@ -1,3 +1,4 @@
+import { AtlassianSetup, AtlassianConnectionSettings, AtlassianDeliverySettings } from './atlassian-setup'
 import { GitHubSetupForm, GitHubConnectionSettings } from './github-setup'
 import { EmailIntegrationMessage } from './messages/email-message'
 import { EmailIntegrationSetupForm } from './email-integration-setup-form'
@@ -52,6 +53,8 @@ export const integrationSetupProviders: readonly IntegrationSetupProvider[] = [
     <ChatIntegrationSettingsCard {...props} />
     <IMessageDeliveryCard integration={props.integration} />
   </>),
+  { slug: 'atlassian', label: 'Atlassian (Jira + Confluence)', description: 'Assign Jira issues to this agent, and let it work in Confluence.',
+    managementAccess: 'owner', Setup: AtlassianSetup, ConnectionSettings: AtlassianConnectionSettings, Settings: AtlassianDeliverySettings },
   { slug: 'github', label: 'GitHub', description: 'Mention this agent in issues and pull requests.',
     unavailableReason: 'GitHub requires a connected Gamut account and an available webhook relay.',
     managementAccess: 'owner', iconClassName: 'dark:invert', Setup: GitHubSetupForm, ConnectionSettings: GitHubConnectionSettings },

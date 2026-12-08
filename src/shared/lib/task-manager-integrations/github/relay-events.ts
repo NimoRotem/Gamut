@@ -1,19 +1,13 @@
-import { createHmac, timingSafeEqual } from 'node:crypto'
-import { webhookEnvelopeSchema } from '../../services/webhook-endpoint-schema'
+import { readSignedRelayBody } from '../../agent-integrations/relay-transport'
 import type { RelayEvent } from '../../webhook-relay'
 import type { TaskEvent } from '../types'
 import { githubWebhookSchema, type GitHubWebhook } from './api-schema'
 
 /** Verify the exact bytes forwarded by the relay before interpreting any content. */
 export function readGitHubWebhook(event: RelayEvent, secret: string): { type: string; deliveryId: string; body: GitHubWebhook } | null {
-  const envelope = webhookEnvelopeSchema.safeParse(event.payload)
-  if (!envelope.success || envelope.data.kind !== 'event' || envelope.data.body === undefined) return null
-  const { body, body_encoding: encoding, headers = {} } = envelope.data
-  if (encoding && !['utf8', 'base64'].includes(encoding)) return null
-  const raw = Buffer.from(body, encoding === 'base64' ? 'base64' : 'utf8')
-  const expected = Buffer.from(`sha256=${createHmac('sha256', secret).update(raw).digest('hex')}`)
-  const supplied = Buffer.from(headers['x-hub-signature-256'] ?? '')
-  if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return null
+  const signed = readSignedRelayBody(event, secret, 'x-hub-signature-256')
+  if (!signed) return null
+  const { raw, headers } = signed
   const deliveryId = headers['x-github-delivery']
   const type = headers['x-github-event']
   if (!deliveryId || !type) return null

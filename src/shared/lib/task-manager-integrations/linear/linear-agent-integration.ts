@@ -23,8 +23,6 @@ import { background } from '../../background'
 type ReceiveOutcome = IntegrationInputResult | 'ignored'
 
 const SECRET_MISMATCH = 'Linear webhook signatures do not match the saved signing secret. It will use the live connection until the signing secret from this agent\'s Linear app is pasted again.'
-/** Stops already carried out, so a redelivered or overlapping webhook never repeats one. */
-const MAX_REMEMBERED_STOPS = 500
 
 /**
  * Whether the issue, as last read, still calls for stopping work: no longer
@@ -50,7 +48,6 @@ export class LinearAgentIntegration extends TaskManagerAgentIntegration {
   private secretVerified = false
   /** Deliveries don't match the saved secret: nothing is claimed until a new one is saved. */
   private secretRejected = false
-  private readonly stoppedHistory = new Set<string>()
 
   constructor(installation: AgentIntegrationRecord) {
     super(installation)
@@ -166,14 +163,6 @@ export class LinearAgentIntegration extends TaskManagerAgentIntegration {
     }
     if (!this.connected || generation !== this.generation) return 'retry'
     return this.acceptTaskEvent(task)
-  }
-
-  /** Returns false if this stop was already carried out. */
-  private rememberStop(historyId: string): boolean {
-    if (this.stoppedHistory.has(historyId)) return false
-    this.stoppedHistory.add(historyId)
-    if (this.stoppedHistory.size > MAX_REMEMBERED_STOPS) this.stoppedHistory.delete(this.stoppedHistory.values().next().value!)
-    return true
   }
 
   /** Relay transport: each webhook is verified, read back by id, then received like a live event. */

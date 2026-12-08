@@ -20,11 +20,14 @@ const TASK_EVENT_LABELS: Record<TaskEventTrigger, string> = {
 }
 /** Triggers whose event text is what a person wrote, rather than host wording. */
 const HUMAN_TRIGGERS = new Set<TaskEventTrigger>(['comment', 'comment_mention'])
+/** Stops already carried out, so a redelivered or overlapping webhook never repeats one. */
+const MAX_REMEMBERED_STOPS = 500
 
 /** Issue routing and context. The manager/runtime owns message queueing;
  * agent-authored replies and edits go through the integration's MCP. */
 export abstract class TaskManagerAgentIntegration extends AgentIntegration {
   protected connected = false
+  private readonly stoppedHistory = new Set<string>()
   protected constructor(protected readonly installation: AgentIntegrationRecord) { super() }
   protected abstract publishMessage(taskId: string, text: string, parentId?: string): Promise<void>
   protected abstract hydrateTask(taskId: string): Promise<TaskSnapshot>
@@ -106,6 +109,13 @@ export abstract class TaskManagerAgentIntegration extends AgentIntegration {
   }
   protected async stopTask(taskId: string): Promise<void> {
     if (this.connected) await this.emitEvent({ type: 'cancel', externalId: taskId })
+  }
+  /** Returns false if this stop was already carried out. */
+  protected rememberStop(historyId: string): boolean {
+    if (this.stoppedHistory.has(historyId)) return false
+    this.stoppedHistory.add(historyId)
+    if (this.stoppedHistory.size > MAX_REMEMBERED_STOPS) this.stoppedHistory.delete(this.stoppedHistory.values().next().value!)
+    return true
   }
   protected report(error: unknown, operation: string): void {
     captureException(error, { tags: { component: 'task-integration', provider: this.provider, operation }, extra: { integrationId: this.installation.id } })
