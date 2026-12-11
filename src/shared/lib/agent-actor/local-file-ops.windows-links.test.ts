@@ -322,6 +322,126 @@ describe.each(TIERS)('LocalFileOps on the %s tier, with links planted in the wor
     })
   })
 
+  // What the macOS and Linux suites check of the confined tiers, on Windows's own: handles, load, a workspace
+  // made again, and a folder swapped back and forth under every kind of write at once.
+  describe.runIf(tier === 'walk')('under load and over time', () => {
+    /** Open handles of this process. Windows has no descriptor table to list; the kernel counts them. */
+    const handleCount = async (): Promise<number> => {
+      const koffi = (await import('koffi')).default
+      const kernel32 = koffi.load('kernel32.dll')
+      const count = Buffer.alloc(4)
+      // -1 is the handle the process has to itself.
+      ;(kernel32.func('int GetProcessHandleCount(int64 process, _Out_ uint8_t *count)') as unknown as (...args: unknown[]) => number)(-1n, count)
+      return count.readUInt32LE(0)
+    }
+
+    it('leaves no handle open, after calls that work and calls that are refused', async () => {
+      const batch = async (): Promise<void> => {
+        await Promise.all([
+          files.getDoc('real/a.txt'),
+          files.read('real/a.txt').then((stream) => text(stream)),
+          files.stat('real/a.txt'),
+          files.list('real'),
+          files.putDoc('real/b.txt', 'b'),
+          files.write('real/c.txt', bytes('c')),
+          files.append('real/log.txt', 'line\n'),
+          files.mkdir('real/made'),
+          files.resolve('real/a.txt'),
+          answer(files.getDoc('junction-out/secret.txt')),
+          answer(files.write('junction-out/x.txt', bytes('x'))),
+          answer(files.read('uploads/J2/secret.txt')),
+          answer(files.delete('junction-out/secret.txt')),
+          answer(files.getDoc('real/missing.txt')),
+        ])
+        await files.delete('real/made', { recursive: true })
+      }
+      // Warm up: the held root, koffi's threads and Node's own handles are opened once and kept.
+      await batch()
+      const before = await handleCount()
+      for (let round = 0; round < 100; round++) await batch()
+      // A leak of one handle per call would be well over a thousand; the slack is Windows's own churn.
+      expect(await handleCount() - before).toBeLessThan(20)
+    })
+
+    it('completes 2,000 calls made at once, past the native call queue', async () => {
+      const reads = await Promise.all(Array.from({ length: 2000 }, () => files.getDoc('real/a.txt')))
+      expect(reads.every((read) => new TextDecoder().decode(read!) === 'inside')).toBe(true)
+    })
+
+    it('a workspace deleted and made again is found again', async () => {
+      expect(new TextDecoder().decode((await files.getDoc('real/a.txt'))!)).toBe('inside')
+      fs.rmSync(root, { recursive: true, force: true })
+      fs.mkdirSync(path.join(root, 'real'), { recursive: true })
+      fs.writeFileSync(path.join(root, 'real', 'a.txt'), 'made again')
+      expect(new TextDecoder().decode((await files.getDoc('real/a.txt'))!)).toBe('made again')
+      await files.putDoc('real/b.txt', 'written')
+      expect(fs.readFileSync(path.join(root, 'real', 'b.txt'), 'utf-8')).toBe('written')
+    })
+
+    it('nothing lands outside while a folder is swapped back and forth under every kind of write', async () => {
+      // Writes run on worker threads; this thread swaps `real` between the folder and a junction out under them.
+      // The outside folder holds the same names, so a redirected write would overwrite or remove something.
+      for (const name of ['a.txt', 'w0.md', 'w1.bin', 'log.txt', 'copied.txt']) fs.writeFileSync(path.join(outside, name), `outside ${name}`)
+      fs.mkdirSync(path.join(outside, 'made'))
+      fs.mkdirSync(path.join(outside, 'deep'))
+      fs.writeFileSync(path.join(outside, 'deep', 'b.txt'), 'outside b')
+      const hostFile = path.join(base, 'host-file.txt')
+      fs.writeFileSync(hostFile, 'from the host')
+      before = snapshot(outside)
+      const real = path.join(root, 'real')
+      const parked = path.join(root, 'parked')
+      const seen = new Set<string>()
+      let isLink = false
+      let rounds = 0
+      const outcome = (call: Promise<unknown>): Promise<string> => answer(call).then((result) => ('refused' in result ? `error:${result.refused}` : 'ok'))
+      for (const deadline = Date.now() + 1500; Date.now() < deadline; ) {
+        rounds++
+        const writes = [
+          files.putDoc('real/w0.md', 'x'.repeat(2000)),
+          files.write('real/w1.bin', bytes('y'.repeat(2000))),
+          files.append('real/log.txt', 'line\n'),
+          files.mkdir('real/made/deeper'),
+          files.copyHostFile(hostFile, 'real/copied.txt'),
+          files.delete('real/a.txt'),
+          files.delete('real/deep', { recursive: true }),
+          files.putDoc('real/new/planted.md', 'x', { overwrite: false }),
+          files.write('real/a.txt', bytes('again')),
+        ].map(outcome)
+        let done = false
+        const all = Promise.all(writes).finally(() => {
+          done = true
+        })
+        for (let swaps = 0; !done && swaps < 200; swaps++) {
+          try {
+            if (isLink) {
+              fs.rmSync(real, { recursive: true, force: true })
+              fs.renameSync(parked, real)
+            } else {
+              fs.renameSync(real, parked)
+              try {
+                fs.symlinkSync(outside, real, 'junction')
+              } catch {
+                fs.rmSync(real, { recursive: true, force: true })
+                fs.symlinkSync(outside, real, 'junction')
+              }
+            }
+            isLink = !isLink
+          } catch {
+            // Windows refuses a rename or a remove while a write holds the folder without sharing it: try again next turn.
+          }
+          if (swaps % 4 === 3) await new Promise((resolve) => setImmediate(resolve))
+          if (swaps % 16 === 15) expect(snapshot(outside)).toBe(before)
+        }
+        for (const result of await all) seen.add(result)
+        expect(snapshot(outside)).toBe(before)
+      }
+      expect(rounds).toBeGreaterThan(3)
+      for (const result of seen) {
+        expect(['ok', 'error:outside-workspace', 'error:not-found', 'error:already-exists', 'error:not-a-directory', 'error:not-empty', 'error:not-accessible']).toContain(result)
+      }
+    })
+  })
+
   describe.skipIf(!symbolicLinks)('through a file symbolic link', () => {
     it('getDoc finds nothing', async () => {
       expect(await answer(files.getDoc('file-symlink-out'))).toEqual({ value: null })
