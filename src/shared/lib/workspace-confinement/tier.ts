@@ -8,9 +8,11 @@
  *     path is opened one folder at a time from the held root. Same result,
  *     more calls.
  *   - `path`:   the native calls are not available at all (Windows, a build
- *     without koffi). Operations go by path, as they did before this module
- *     existed, and a link the agent plants is followed. This is a fallback
- *     that keeps the app working, and it is reported, loudly, every time.
+ *     without koffi). Operations go by path. `LocalFileOps` first checks
+ *     where the path really leads and refuses one that leaves the workspace,
+ *     so a link the agent planted is not followed; a link swapped in between
+ *     that check and the operation still is. This is a fallback that keeps
+ *     the app working, and off Windows it is reported, loudly, every time.
  */
 import * as fs from 'fs'
 import * as os from 'os'
@@ -23,7 +25,18 @@ export type ConfinementTier = 'kernel' | 'walk' | 'path'
 
 export type ConfinementState =
   | { tier: 'kernel' | 'walk'; reason: string; calls: NativeCalls; shortcuts: ProvenShortcuts }
-  | { tier: 'path'; reason: string; calls: null }
+  | {
+      tier: 'path'
+      reason: string
+      calls: null
+      /**
+       * Whether a by-path operation first checks where its path really leads.
+       * True whenever a machine is really on this tier. False only for a test
+       * that forced the tier because it replaces `fs`, where the check's own
+       * `realpath` calls would meet the fake.
+       */
+      checksLinks: boolean
+    }
 
 /**
  * Lowers the tier for the whole process: `walk` or `path`. For a host where
@@ -141,14 +154,14 @@ export async function proveShortcuts(calls: NativeCalls, scratchParent: string =
 export async function resolveConfinement(deps: ResolveDeps): Promise<ConfinementState> {
   const override = deps.override
   if (override === 'path') {
-    const state: ConfinementState = { tier: 'path', reason: `${OVERRIDE_VARIABLE}=path`, calls: null }
+    const state: ConfinementState = { tier: 'path', reason: `${OVERRIDE_VARIABLE}=path`, calls: null, checksLinks: true }
     deps.report({ tier: state.tier, reason: state.reason })
     return state
   }
   const loaded = await deps.load()
   let state: ConfinementState
   if (!loaded.ok) {
-    state = { tier: 'path', reason: loaded.reason, calls: null }
+    state = { tier: 'path', reason: loaded.reason, calls: null, checksLinks: true }
   } else {
     state = { ...(await probeConfinementTier(loaded.calls)), calls: loaded.calls, shortcuts: await proveShortcuts(loaded.calls) }
   }
@@ -162,13 +175,14 @@ export async function resolveConfinement(deps: ResolveDeps): Promise<Confinement
 }
 
 function lowered(state: ConfinementState, tier: 'walk' | 'path', reason: string): ConfinementState {
-  if (tier === 'path' || !state.calls) return { tier: 'path', reason, calls: null }
+  if (tier === 'path' || !state.calls) return { tier: 'path', reason, calls: null, checksLinks: true }
   return { tier: 'walk', reason, calls: state.calls, shortcuts: state.shortcuts }
 }
 
 /**
- * Said once per process. Without the native calls a planted link is followed
- * again, and nothing else would show it: the app works either way.
+ * Said once per process. Without the native calls a link swapped in while
+ * the host works is followed again, and nothing else would show it: the app
+ * works either way.
  */
 function reportTier(report: ConfinementReport): void {
   const facts = { tier: report.tier, reason: report.reason, platform: process.platform, arch: process.arch, osRelease: os.release() }
@@ -184,12 +198,13 @@ function reportTier(report: ConfinementReport): void {
 let resolved: Promise<ConfinementState> | null = null
 let forced: ConfinementTier | null = null
 let forcedWithoutShortcuts = false
+let forcedPathChecksLinks = false
 
 /** The tier this process uses, and the native calls when it has them. */
 export async function workspaceConfinement(): Promise<ConfinementState> {
   // Asked to go by path: nothing is loaded and nothing is probed. A test that replaces `fs` relies on this,
   // since the probe opens a real folder.
-  if (forced === 'path') return FORCED_TO_PATH
+  if (forced === 'path') return forcedPathChecksLinks ? FORCED_TO_CHECKED_PATH : FORCED_TO_PATH
   resolved ??= resolveConfinement({ load: loadNativeCalls, report: reportTier, override: process.env[OVERRIDE_VARIABLE] }).then((state) => {
     if (state.tier === 'kernel') console.info('[workspace-confinement] kernel tier')
     return state
@@ -200,19 +215,27 @@ export async function workspaceConfinement(): Promise<ConfinementState> {
   return state
 }
 
-const FORCED_TO_PATH: ConfinementState = { tier: 'path', reason: 'forced by a test', calls: null }
+const FORCED_TO_PATH: ConfinementState = { tier: 'path', reason: 'forced by a test', calls: null, checksLinks: false }
+const FORCED_TO_CHECKED_PATH: ConfinementState = { tier: 'path', reason: 'forced by a test', calls: null, checksLinks: true }
 
 /**
  * Run on a lower tier than the machine offers, so a test can exercise it.
  * Null undoes it. `withoutShortcuts` also drops the one-call shortcuts, which
  * is a Mac whose kernel knows none of the flags: every open is the full walk.
+ * `path` forced this way does not check links, for the tests that replace
+ * `fs`; `checkingLinks` makes it the `path` tier a real machine runs.
  */
-export function forceWorkspaceConfinementTierForTests(tier: ConfinementTier | null, options: { withoutShortcuts?: boolean } = {}): void {
+export function forceWorkspaceConfinementTierForTests(
+  tier: ConfinementTier | null,
+  options: { withoutShortcuts?: boolean; checkingLinks?: boolean } = {},
+): void {
   forced = tier
   forcedWithoutShortcuts = tier !== null && options.withoutShortcuts === true
+  forcedPathChecksLinks = tier === 'path' && options.checkingLinks === true
 }
 
 export function resetWorkspaceConfinementForTests(): void {
   forced = null
   forcedWithoutShortcuts = false
+  forcedPathChecksLinks = false
 }

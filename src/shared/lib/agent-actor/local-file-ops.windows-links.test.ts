@@ -1,16 +1,19 @@
 /**
- * A workspace with Windows links in it. Windows has three kinds a host call
- * follows without being asked: a junction (any user can make one), a folder
- * symbolic link and a file symbolic link (both need Developer Mode or an
- * administrator). Each is planted here pointing out of the workspace, and
- * every `LocalFileOps` call is made through it.
+ * A workspace with links in it, on the `path` tier: the one Windows runs, and
+ * macOS or Linux when the native calls do not load. Windows has three kinds of
+ * link a host call follows without being asked: a junction (any user can make
+ * one), a folder symbolic link and a file symbolic link (both need Developer
+ * Mode or an administrator). Each is planted here pointing out of the
+ * workspace, and every `LocalFileOps` call is made through it.
  *
  * Two rules, the ones `docs/workspace-confinement.md` states for every
  * platform: nothing outside the workspace is returned, and the folder outside
  * is byte for byte what it was after every test.
  *
- * Windows only: the other platforms have their own suites
- * (`local-file-ops.confined-reads.test.ts`, `...confined-writes.test.ts`).
+ * On Windows this is the tier the machine has. Elsewhere it is forced, and a
+ * junction is an ordinary symbolic link, so the same cases run on every CI
+ * runner. A link swapped in mid-operation is not covered: this tier cannot
+ * stop it, and the confined tiers' suites (`...confined-writes.test.ts`) do.
  */
 import fs from 'fs'
 import os from 'os'
@@ -18,13 +21,14 @@ import path from 'path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { LocalFileOps } from './local-file-ops'
 import { WorkspaceFileError } from './workspace-path'
+import { forceWorkspaceConfinementTierForTests } from '@shared/lib/workspace-confinement'
 
 const onWindows = process.platform === 'win32'
 const SECRET = 'TOP-SECRET-OUTSIDE'
 
 /** Whether this process may create symbolic links: Developer Mode, or an administrator. A junction needs neither. */
 function mayCreateSymbolicLinks(): boolean {
-  if (!onWindows) return false
+  if (!onWindows) return true
   const probe = fs.mkdtempSync(path.join(os.tmpdir(), 'symlink-probe-'))
   try {
     fs.symlinkSync(probe, path.join(probe, 'link'), 'dir')
@@ -79,7 +83,7 @@ const FOLDER_LINKS_OUT: ReadonlyArray<{ name: string; kind: 'junction' | 'dir'; 
   { name: 'relative-folder-symlink-out', kind: 'dir', needsSymbolicLinks: true, target: 'relative' },
 ]
 
-describe.skipIf(!onWindows)('LocalFileOps on Windows, with links planted in the workspace', () => {
+describe('LocalFileOps by path, with links planted in the workspace', () => {
   let base: string
   let root: string
   let outside: string
@@ -87,6 +91,7 @@ describe.skipIf(!onWindows)('LocalFileOps on Windows, with links planted in the 
   let before: string
 
   beforeEach(() => {
+    if (!onWindows) forceWorkspaceConfinementTierForTests('path', { checkingLinks: true })
     base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'windows-links-')))
     root = path.join(base, 'workspace')
     outside = path.join(base, 'outside')
@@ -111,6 +116,7 @@ describe.skipIf(!onWindows)('LocalFileOps on Windows, with links planted in the 
   })
 
   afterEach(() => {
+    forceWorkspaceConfinementTierForTests(null)
     const after = snapshot(outside)
     fs.rmSync(base, { recursive: true, force: true })
     expect(after, 'the folder outside the workspace was changed').toBe(before)
@@ -118,8 +124,24 @@ describe.skipIf(!onWindows)('LocalFileOps on Windows, with links planted in the 
 
   it('still follows a junction that stays inside the workspace', async () => {
     expect(new TextDecoder().decode((await files.getDoc('junction-inside/a.txt'))!)).toBe('inside')
+    expect(await text(await files.read('junction-inside/a.txt'))).toBe('inside')
+    expect((await files.stat('junction-inside/a.txt'))?.kind).toBe('file')
+    expect((await files.list('junction-inside')).map((entry) => entry.name)).toEqual(['a.txt'])
     await files.write('junction-inside/new.txt', bytes('written'))
     expect(fs.readFileSync(path.join(root, 'real', 'new.txt'), 'utf-8')).toBe('written')
+    await files.putDoc('junction-inside/deep/doc.txt', 'doc')
+    await files.append('junction-inside/deep/doc.txt', '+more')
+    expect(fs.readFileSync(path.join(root, 'real', 'deep', 'doc.txt'), 'utf-8')).toBe('doc+more')
+    await files.delete('junction-inside/new.txt')
+    expect(fs.existsSync(path.join(root, 'real', 'new.txt'))).toBe(false)
+  })
+
+  it('a workspace with no folder yet takes its first write, and reads as empty before it', async () => {
+    const fresh = new LocalFileOps(() => path.join(base, 'not-made-yet'))
+    expect(await fresh.getDoc('notes/a.txt')).toBeNull()
+    expect(await fresh.list('')).toEqual([])
+    await fresh.write('notes/a.txt', bytes('first'))
+    expect(fs.readFileSync(path.join(base, 'not-made-yet', 'notes', 'a.txt'), 'utf-8')).toBe('first')
   })
 
   it('an upload through a junction in the uploads folder is refused', async () => {
@@ -205,6 +227,11 @@ describe.skipIf(!onWindows)('LocalFileOps on Windows, with links planted in the 
 
     it('append is refused', async () => {
       expect(await answer(files.append('file-symlink-out', 'x'))).toEqual({ refused: 'outside-workspace' })
+    })
+
+    it('an append at a link to a file that is not there yet creates nothing outside', async () => {
+      fs.symlinkSync(path.join('..', 'outside', 'not-there-yet.txt'), path.join(root, 'dangling-link-out'), 'file')
+      expect(await answer(files.append('dangling-link-out', 'x'))).toEqual({ refused: 'outside-workspace' })
     })
 
     it('a write replaces the link with a file inside the workspace', async () => {
