@@ -39,8 +39,9 @@ for (const arch of ARCHES) {
     const actual = crypto.createHash(algorithm).update(bytes).digest('base64')
     if (actual !== expected) throw new Error(`${name}: integrity does not match package-lock.json`)
     fs.mkdirSync(target, { recursive: true })
-    // npm tarballs hold one folder, `package/`.
-    execFileSync('tar', ['-xzf', path.join(scratch, tarball), '-C', target, '--strip-components=1'])
+    // npm tarballs hold one folder, `package/`. The archive is named from its own folder: GNU tar, which Git
+    // for Windows puts first on the path, reads a `C:` in an archive's path as a remote host.
+    execFileSync('tar', ['-xzf', tarball, '-C', path.resolve(target), '--strip-components=1'], { cwd: scratch })
     console.log(`${name}@${koffiVersion}: added`)
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true })
