@@ -60,15 +60,27 @@ only the refusal does.
 |---|---|---|
 | `kernel` | Linux 5.6+ where `openat2` is allowed; macOS 15.4+ | One call: `openat2` with `RESOLVE_BENEATH`, or `openat` with `O_RESOLVE_BENEATH` |
 | `walk` | Older Linux, or `openat2` blocked by a container; older macOS | One folder at a time from the held root, each step one name with links refused. A link met on the way is read and followed by hand. On macOS a path with no link in it is first tried in one call (`O_NOFOLLOW_ANY`), when that flag has been proven on this machine |
-| `path` | Windows; koffi failed to load | By path, as before this module existed. Not confined |
+| `path` | Windows; koffi failed to load | By path, after a check of where the path really leads. A planted link that leaves the workspace is refused; one swapped in between the check and the call is not |
 
 Both confined tiers give the same answers. `walk` costs one call per folder in
 the path where `kernel` costs one.
 
+`path` gives those answers too for a link that is there when the call starts.
+Each `LocalFileOps` method asks for the real location of its path, or of the
+nearest folder that exists, and refuses one outside the root's real location
+(`leadsOutside`). A write, a delete and a copy check the file's folder, since
+they replace or remove a link at the file's own name and never go through it;
+a name directly under the root is not checked at all. It is a check before
+the call, so it does not hold against an agent that swaps a link in between
+the two. On Windows a link an agent makes in its container is one Windows
+cannot follow unless WSL stores it as a real Windows link, and a junction
+needs access to the Windows side.
+
 Anything short of `kernel` is logged at startup and reported through
 `captureException` (tag `service: workspace-confinement`), except `path` on
 Windows, which is by design. `path` on macOS or Linux means the native calls
-did not load and the app is running unprotected: treat that report as a bug.
+did not load and the app is running on the check alone: treat that report as
+a bug.
 
 Local-folder drives (`LocalMountableVolume`) pass `{ confinement: 'path' }`:
 a folder a person picked is not an agent's workspace and has its own link
@@ -102,13 +114,18 @@ rule.
   error: `fs.fstat` fails with `code: 'Unknown system error -116'`, so it is
   recognised by number (`isStaleHandle`). An `ESTALE` that happens twice is
   thrown, never answered as "nothing there".
+- **The `path` tier has its own suite**, `local-file-ops.windows-links.test.ts`:
+  junctions and symbolic links, through every method. It runs on a Windows
+  runner (`.github/workflows/windows-workspace-files.yml`) and, with the tier
+  forced, everywhere else.
 - **Tests run every case on each tier.** `forceWorkspaceConfinementTierForTests`
   lowers the tier (`walk`, and `walk` with the one-call shortcuts dropped), so
   the older path is exercised on a current machine.
 - **A test that fakes or wraps Node's `fs`** sees none of these calls, and a
   fake filesystem has nothing for a native call to open. Such a test says so
   with a helper from `workspace-confinement/testing.ts` and runs on the `path`
-  tier. What it pins must be code above `LocalFileOps`.
+  tier with its link check off, since the check's own `realpath` calls would
+  meet the fake. What it pins must be code above `LocalFileOps`.
 - **The perf suite counts these calls.** They report to a storage observer
   (`storage-observer.ts`) under the name of the `fs` call that does the same
   job, and `perf/nfs-shim.ts` counts and delays them like any other. A new
