@@ -10,10 +10,12 @@
  * platform: nothing outside the workspace is returned, and the folder outside
  * is byte for byte what it was after every test.
  *
- * On Windows this is the tier the machine has. Elsewhere it is forced, and a
- * junction is an ordinary symbolic link, so the same cases run on every CI
- * runner. A link swapped in mid-operation is not covered: this tier cannot
- * stop it, and the confined tiers' suites (`...confined-writes.test.ts`) do.
+ * Windows runs it on both of its tiers: `walk`, the confined one built from
+ * its own file calls (`native-calls-windows.ts`), and `path`, forced, which is
+ * what a Windows whose calls fail to load falls back to. Elsewhere only `path`
+ * runs, forced, and a junction is an ordinary symbolic link, so the same cases
+ * run on every CI runner. A folder swapped for a junction mid-operation is
+ * covered on `walk` only: `path` checks before it acts and cannot stop it.
  */
 import fs from 'fs'
 import os from 'os'
@@ -21,7 +23,9 @@ import path from 'path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { LocalFileOps } from './local-file-ops'
 import { WorkspaceFileError } from './workspace-path'
-import { forceWorkspaceConfinementTierForTests } from '@shared/lib/workspace-confinement'
+import { forceWorkspaceConfinementTierForTests, workspaceConfinement } from '@shared/lib/workspace-confinement'
+import { setHeldFolderHookForTests } from '@shared/lib/workspace-confinement/held-folder'
+import { releaseAllHeldRootsForTests } from '@shared/lib/workspace-confinement/held-roots'
 
 const onWindows = process.platform === 'win32'
 const SECRET = 'TOP-SECRET-OUTSIDE'
@@ -83,7 +87,18 @@ const FOLDER_LINKS_OUT: ReadonlyArray<{ name: string; kind: 'junction' | 'dir'; 
   { name: 'relative-folder-symlink-out', kind: 'dir', needsSymbolicLinks: true, target: 'relative' },
 ]
 
-describe('LocalFileOps by path, with links planted in the workspace', () => {
+/** The tiers this machine runs the suite on: Windows has its own confined one. */
+const TIERS: ReadonlyArray<'walk' | 'path'> = onWindows ? ['walk', 'path'] : ['path']
+
+describe.runIf(onWindows)('workspace confinement on Windows', () => {
+  it('runs on the walk tier, with the one-call open that refuses links', async () => {
+    const state = await workspaceConfinement()
+    expect(state.tier, state.reason).toBe('walk')
+    expect(state.tier === 'walk' && state.shortcuts.openRefusingLinks).toBe(true)
+  })
+})
+
+describe.each(TIERS)('LocalFileOps on the %s tier, with links planted in the workspace', (tier) => {
   let base: string
   let root: string
   let outside: string
@@ -91,7 +106,7 @@ describe('LocalFileOps by path, with links planted in the workspace', () => {
   let before: string
 
   beforeEach(() => {
-    if (!onWindows) forceWorkspaceConfinementTierForTests('path', { checkingLinks: true })
+    if (tier === 'path') forceWorkspaceConfinementTierForTests('path', { checkingLinks: true })
     base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'windows-links-')))
     root = path.join(base, 'workspace')
     outside = path.join(base, 'outside')
@@ -103,6 +118,7 @@ describe('LocalFileOps by path, with links planted in the workspace', () => {
     fs.writeFileSync(path.join(outside, 'folder', 'also-secret.txt'), SECRET)
 
     fs.symlinkSync(path.join(root, 'real'), path.join(root, 'junction-inside'), 'junction')
+    if (symbolicLinks) fs.symlinkSync('real', path.join(root, 'folder-symlink-inside'), 'dir')
     for (const link of FOLDER_LINKS_OUT) {
       if (link.needsSymbolicLinks && !symbolicLinks) continue
       fs.symlinkSync(link.target === 'absolute' ? outside : path.join('..', 'outside'), path.join(root, link.name), link.kind)
@@ -117,23 +133,54 @@ describe('LocalFileOps by path, with links planted in the workspace', () => {
 
   afterEach(() => {
     forceWorkspaceConfinementTierForTests(null)
+    setHeldFolderHookForTests(null)
+    // Held roots are closed, or Windows will not let the folder go.
+    releaseAllHeldRootsForTests()
     const after = snapshot(outside)
     fs.rmSync(base, { recursive: true, force: true })
     expect(after, 'the folder outside the workspace was changed').toBe(before)
   })
 
-  it('still follows a junction that stays inside the workspace', async () => {
-    expect(new TextDecoder().decode((await files.getDoc('junction-inside/a.txt'))!)).toBe('inside')
-    expect(await text(await files.read('junction-inside/a.txt'))).toBe('inside')
-    expect((await files.stat('junction-inside/a.txt'))?.kind).toBe('file')
-    expect((await files.list('junction-inside')).map((entry) => entry.name)).toEqual(['a.txt'])
-    await files.write('junction-inside/new.txt', bytes('written'))
+  it.runIf(symbolicLinks)('still follows a relative link that stays inside the workspace', async () => {
+    expect(new TextDecoder().decode((await files.getDoc('folder-symlink-inside/a.txt'))!)).toBe('inside')
+    expect(await text(await files.read('folder-symlink-inside/a.txt'))).toBe('inside')
+    expect((await files.stat('folder-symlink-inside/a.txt'))?.kind).toBe('file')
+    expect((await files.list('folder-symlink-inside')).map((entry) => entry.name)).toEqual(['a.txt'])
+    await files.write('folder-symlink-inside/new.txt', bytes('written'))
     expect(fs.readFileSync(path.join(root, 'real', 'new.txt'), 'utf-8')).toBe('written')
-    await files.putDoc('junction-inside/deep/doc.txt', 'doc')
-    await files.append('junction-inside/deep/doc.txt', '+more')
+    await files.putDoc('folder-symlink-inside/deep/doc.txt', 'doc')
+    await files.append('folder-symlink-inside/deep/doc.txt', '+more')
     expect(fs.readFileSync(path.join(root, 'real', 'deep', 'doc.txt'), 'utf-8')).toBe('doc+more')
-    await files.delete('junction-inside/new.txt')
+    await files.delete('folder-symlink-inside/new.txt')
     expect(fs.existsSync(path.join(root, 'real', 'new.txt'))).toBe(false)
+  })
+
+  it('a junction that points inside is followed by path, and refused by the walk, as any absolute link is', async () => {
+    if (tier === 'path') {
+      expect(new TextDecoder().decode((await files.getDoc('junction-inside/a.txt'))!)).toBe('inside')
+      await files.write('junction-inside/new.txt', bytes('written'))
+      expect(fs.readFileSync(path.join(root, 'real', 'new.txt'), 'utf-8')).toBe('written')
+    } else {
+      expect(await files.getDoc('junction-inside/a.txt')).toBeNull()
+      expect(await answer(files.write('junction-inside/new.txt', bytes('written')))).toEqual({ refused: 'outside-workspace' })
+    }
+  })
+
+  it('plain files and folders work as ever', async () => {
+    await files.putDoc('notes/today.md', 'first')
+    await files.append('notes/today.md', ', then more')
+    expect(new TextDecoder().decode((await files.getDoc('notes/today.md'))!)).toBe('first, then more')
+    await files.write('notes/today.md', bytes('replaced'))
+    expect(await text(await files.read('notes/today.md'))).toBe('replaced')
+    expect((await files.stat('notes/today.md'))?.size).toBe(8)
+    expect((await files.list('notes')).map((entry) => `${entry.name}:${entry.kind}`)).toEqual(['today.md:file'])
+    await files.putDoc('notes/once.md', 'x', { overwrite: false })
+    expect(await answer(files.putDoc('notes/once.md', 'y', { overwrite: false }))).toEqual({ refused: 'already-exists' })
+    await files.mkdir('notes/sub/deeper')
+    expect(fs.statSync(path.join(root, 'notes', 'sub', 'deeper')).isDirectory()).toBe(true)
+    await files.delete('notes', { recursive: true })
+    expect(fs.existsSync(path.join(root, 'notes'))).toBe(false)
+    expect(await files.resolve('real/a.txt')).toBe('real/a.txt')
   })
 
   it('a workspace with no folder yet takes its first write, and reads as empty before it', async () => {
@@ -212,6 +259,67 @@ describe('LocalFileOps by path, with links planted in the workspace', () => {
   it('a recursive delete of a folder that holds a junction empties nothing outside', async () => {
     await files.delete('uploads', { recursive: true })
     expect(fs.existsSync(path.join(root, 'uploads'))).toBe(false)
+  })
+
+  describe.runIf(tier === 'walk')('a folder swapped for a junction out while the write is under way', () => {
+    // What an agent would do: `real` moved aside and a junction out put in its place, at the moment the host
+    // has found the folder and before it creates, renames or removes anything in it.
+    const swapOnce = (): void => {
+      let done = false
+      setHeldFolderHookForTests(() => {
+        if (done) return
+        done = true
+        fs.renameSync(path.join(root, 'real'), path.join(root, 'moved'))
+        fs.symlinkSync(outside, path.join(root, 'real'), 'junction')
+      })
+    }
+    const moved = (name: string): string => fs.readFileSync(path.join(root, 'moved', name), 'utf-8')
+
+    it('putDoc lands in the folder it found', async () => {
+      swapOnce()
+      await files.putDoc('real/planted.md', 'landed inside')
+      expect(moved('planted.md')).toBe('landed inside')
+    })
+
+    it('write replaces the file in the folder it found', async () => {
+      fs.writeFileSync(path.join(outside, 'a.txt'), 'outside a')
+      before = snapshot(outside)
+      swapOnce()
+      await files.write('real/a.txt', bytes('replaced inside'))
+      expect(moved('a.txt')).toBe('replaced inside')
+    })
+
+    it('a create-only write claims its name in the folder it found', async () => {
+      swapOnce()
+      await files.putDoc('real/claimed.md', 'x', { overwrite: false })
+      expect(moved('claimed.md')).toBe('x')
+    })
+
+    it('delete removes from the folder it found', async () => {
+      fs.writeFileSync(path.join(outside, 'a.txt'), 'outside a')
+      before = snapshot(outside)
+      swapOnce()
+      await files.delete('real/a.txt')
+      expect(fs.existsSync(path.join(root, 'moved', 'a.txt'))).toBe(false)
+    })
+
+    it('a recursive delete empties the folder it found', async () => {
+      fs.mkdirSync(path.join(root, 'real', 'deep'))
+      fs.writeFileSync(path.join(root, 'real', 'deep', 'b.txt'), 'inside b')
+      fs.mkdirSync(path.join(outside, 'deep'))
+      fs.writeFileSync(path.join(outside, 'deep', 'b.txt'), 'outside b')
+      before = snapshot(outside)
+      swapOnce()
+      await files.delete('real/deep', { recursive: true })
+      expect(fs.existsSync(path.join(root, 'moved', 'deep'))).toBe(false)
+    })
+
+    it('mkdir makes its folders inside, or is refused', async () => {
+      swapOnce()
+      const made = await answer(files.mkdir('real/made/deeper'))
+      if ('value' in made) expect(fs.statSync(path.join(root, 'moved', 'made', 'deeper')).isDirectory()).toBe(true)
+      else expect(made).toEqual({ refused: 'outside-workspace' })
+    })
   })
 
   describe.skipIf(!symbolicLinks)('through a file symbolic link', () => {

@@ -23,10 +23,14 @@
  * the re-check is needed.
  *
  * Every refusal is `EXDEV`, a missing name `ENOENT`, a link loop `ELOOP`, on
- * both tiers and both platforms.
+ * both tiers and every platform.
+ *
+ * Windows runs the walk, with `OBJ_DONT_REPARSE` as its one-call shortcut.
+ * A junction's target is always absolute, so a junction is refused wherever
+ * it points, as an absolute symbolic link is everywhere.
  */
 import * as fs from 'fs'
-import { DARWIN_STAT_AT, factsOf, NativeCallError, type FileFacts, type NativeCalls } from './native-calls'
+import { DARWIN_STAT_AT, factsOf, NativeCallError, OPEN, type FileFacts, type NativeCalls } from './native-calls'
 import type { StorageCall } from './storage-observer'
 
 /** The most links one open follows before it is called a loop. Linux's own limit. */
@@ -127,7 +131,7 @@ export async function statBeneath(beneath: Beneath, rootFd: number, relativePath
     const unopenable = ['EACCES', 'EOPNOTSUPP', 'ENOTSUP', 'ENXIO'].includes(codeOf(error) ?? '')
     if (!calls.statAt || !unopenable || target === '.') throw error
     const cut = target.lastIndexOf('/')
-    const folder = await openBeneath(beneath, rootFd, cut === -1 ? '' : target.slice(0, cut), fs.constants.O_RDONLY | fs.constants.O_DIRECTORY).catch(() => {
+    const folder = await openBeneath(beneath, rootFd, cut === -1 ? '' : target.slice(0, cut), OPEN.O_RDONLY | OPEN.O_DIRECTORY).catch(() => {
       throw error
     })
     try {
@@ -152,7 +156,7 @@ export async function statBeneath(beneath: Beneath, rootFd: number, relativePath
 export async function statName(calls: NativeCalls, dirFd: number, name: string): Promise<FileFacts> {
   if (name === '' || name.includes('/')) throw new NativeCallError('fstatat', 'EINVAL', 0)
   if (calls.statAt) return calls.statAt(dirFd, name, DARWIN_STAT_AT.NO_FOLLOW)
-  const fd = await calls.openAt(dirFd, name, calls.LOOK_ONLY | fs.constants.O_NOFOLLOW)
+  const fd = await calls.openAt(dirFd, name, calls.LOOK_ONLY | OPEN.O_NOFOLLOW)
   try {
     return factsOf(await fstat(fd))
   } finally {
@@ -190,7 +194,7 @@ async function openByWalking(
   const todo = [...parts]
   let linksFollowed = 0
   try {
-    if (todo.length === 0) return await calls.openAt(rootFd, '.', flags | fs.constants.O_NOFOLLOW, mode, countAs)
+    if (todo.length === 0) return await calls.openAt(rootFd, '.', flags | OPEN.O_NOFOLLOW, mode, countAs)
     for (;;) {
       const name = todo.shift()
       if (name === undefined) throw new NativeCallError('openat', 'ENOENT', 0)
@@ -199,12 +203,12 @@ async function openByWalking(
         // Back up our own list, never the kernel's idea of a parent: above the root is outside.
         if (held.length === 1) throw refused('openat')
         await calls.close(held.pop()!)
-        if (todo.length === 0) return await calls.openAt(held[held.length - 1]!, '.', flags | fs.constants.O_NOFOLLOW, mode)
+        if (todo.length === 0) return await calls.openAt(held[held.length - 1]!, '.', flags | OPEN.O_NOFOLLOW, mode)
         continue
       }
       walkStepHook?.()
       const last = todo.length === 0
-      const stepFlags = last ? flags | fs.constants.O_NOFOLLOW : fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW
+      const stepFlags = last ? flags | OPEN.O_NOFOLLOW : OPEN.O_RDONLY | OPEN.O_DIRECTORY | OPEN.O_NOFOLLOW
       let opened: number
       try {
         opened = await calls.openAt(parent, name, stepFlags, last ? mode : undefined, last ? countAs : undefined)
@@ -214,7 +218,7 @@ async function openByWalking(
         if (++linksFollowed > MAX_LINKS_FOLLOWED) throw new NativeCallError('openat', 'ELOOP', 0)
         if (link.startsWith('/')) throw refused('readlinkat')
         todo.unshift(...link.split('/').filter((part) => part !== '' && part !== '.'))
-        if (todo.length === 0) return await calls.openAt(parent, '.', flags | fs.constants.O_NOFOLLOW, mode)
+        if (todo.length === 0) return await calls.openAt(parent, '.', flags | OPEN.O_NOFOLLOW, mode)
         continue
       }
       if (!last) {
@@ -228,7 +232,7 @@ async function openByWalking(
         if (++linksFollowed > MAX_LINKS_FOLLOWED) throw new NativeCallError('openat', 'ELOOP', 0)
         if (link.startsWith('/')) throw refused('readlinkat')
         todo.unshift(...link.split('/').filter((part) => part !== '' && part !== '.'))
-        if (todo.length === 0) return await calls.openAt(parent, '.', flags | fs.constants.O_NOFOLLOW, mode)
+        if (todo.length === 0) return await calls.openAt(parent, '.', flags | OPEN.O_NOFOLLOW, mode)
         continue
       }
       return opened

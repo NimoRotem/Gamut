@@ -53,6 +53,7 @@ import {
   FdFile,
   NativeCallError,
   onceMoreIfStale,
+  OPEN,
   openBeneath,
   openFolder,
   removeTree,
@@ -518,7 +519,7 @@ export class LocalFileOps implements StoreFileOps {
     // The look is made under the root with the open, so both are made again together if storage calls
     // the file stale: a look at a handle is where that shows.
     const { fd, stat } = await this.inRoot(root, async (held) => {
-      const fd = await openBeneath(beneath, held.fd, rel, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK, undefined, countAs)
+      const fd = await openBeneath(beneath, held.fd, rel, OPEN.O_RDONLY | OPEN.O_NONBLOCK, undefined, countAs)
       try {
         return { fd, stat: await fstatOf(fd) }
       } catch (error) {
@@ -778,7 +779,7 @@ export class LocalFileOps implements StoreFileOps {
     let entries: FolderEntry[]
     try {
       entries = await this.inRoot(root, async (held) => {
-        const folder = await openBeneath(beneath, held.fd, rel, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY, undefined, 'readdir')
+        const folder = await openBeneath(beneath, held.fd, rel, OPEN.O_RDONLY | OPEN.O_DIRECTORY, undefined, 'readdir')
         try {
           const listed = await calls.listFolder(folder)
           // A filesystem that does not say what an entry is: look at each such entry, in the held directory.
@@ -1117,7 +1118,7 @@ export class LocalFileOps implements StoreFileOps {
       const { rel, root } = this.absolute(workspacePath)
       const { calls } = beneath
       // Non-blocking, so a named pipe at the name with nobody reading it is refused instead of waited on.
-      const flags = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | fs.constants.O_NONBLOCK
+      const flags = OPEN.O_WRONLY | OPEN.O_APPEND | OPEN.O_CREAT | OPEN.O_NONBLOCK
       // False once bytes are on their way: an append made again would be there twice.
       let appending = false
       await appendSerialized(abs, () =>

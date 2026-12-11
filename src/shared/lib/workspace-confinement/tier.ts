@@ -6,9 +6,11 @@
  *     call that opens it. Linux 5.6+ (`openat2`), macOS 15.4+.
  *   - `walk`:   the kernel has no such call (or a container blocks it), so a
  *     path is opened one folder at a time from the held root. Same result,
- *     more calls.
- *   - `path`:   the native calls are not available at all (Windows, a build
- *     without koffi). Operations go by path. `LocalFileOps` first checks
+ *     more calls. Windows is always here: it has a call that refuses every
+ *     link in a path, which is the one-call shortcut, but none that follows
+ *     only the links that stay inside.
+ *   - `path`:   the native calls are not available at all (a build without
+ *     koffi, a Windows whose calls fail the self-test below). Operations go by path. `LocalFileOps` first checks
  *     where the path really leads and refuses one that leaves the workspace,
  *     so a link the agent planted is not followed; a link swapped in between
  *     that check and the operation still is. This is a fallback that keeps
@@ -18,7 +20,7 @@ import * as fs from 'fs'
 import * as os from 'os'
 import { captureException } from '@shared/lib/error-reporting'
 import * as path from 'path'
-import { DARWIN_STAT_AT, loadNativeCalls, NativeCallError, type NativeCalls, type NativeCallsLoad } from './native-calls'
+import { DARWIN_STAT_AT, loadNativeCalls, NativeCallError, OPEN, type NativeCalls, type NativeCallsLoad } from './native-calls'
 import { NO_SHORTCUTS, type ProvenShortcuts } from './open-beneath'
 
 export type ConfinementTier = 'kernel' | 'walk' | 'path'
@@ -67,6 +69,7 @@ interface ResolveDeps {
  * proves nothing; only the refusal does.
  */
 export async function probeConfinementTier(calls: NativeCalls, probeFolder: string = os.tmpdir()): Promise<{ tier: 'kernel' | 'walk'; reason: string }> {
+  if (calls.platform === 'win32') return { tier: 'walk', reason: 'Windows has no call that follows only the links that stay inside a folder' }
   let folder: number
   try {
     folder = fs.openSync(probeFolder, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY)
@@ -99,14 +102,14 @@ export async function probeConfinementTier(calls: NativeCalls, probeFolder: stri
  * not be made) leaves it unproven, and the slower way is used.
  */
 export async function proveShortcuts(calls: NativeCalls, scratchParent: string = os.tmpdir()): Promise<ProvenShortcuts> {
-  if (calls.platform !== 'darwin') return NO_SHORTCUTS
+  if (calls.platform === 'linux') return NO_SHORTCUTS
   let scratch: string | null = null
   let folder: number | null = null
   try {
     scratch = fs.mkdtempSync(path.join(scratchParent, 'workspace-confinement-probe-'))
     fs.mkdirSync(path.join(scratch, 'real'))
     fs.writeFileSync(path.join(scratch, 'real', 'file'), '')
-    fs.symlinkSync('real', path.join(scratch, 'link'))
+    plantLink(scratch)
     folder = fs.openSync(scratch, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY)
     const heldFolder = folder
     const refused = (attempt: Promise<unknown>, code: string): Promise<boolean> =>
@@ -125,7 +128,7 @@ export async function proveShortcuts(calls: NativeCalls, scratchParent: string =
         },
         () => false,
       )
-    const read = fs.constants.O_RDONLY | fs.constants.O_NONBLOCK
+    const read = OPEN.O_RDONLY | OPEN.O_NONBLOCK
     const noLinks = calls.O_NOFOLLOW_ANY
     const statAt = calls.statAt
     return {
@@ -139,6 +142,7 @@ export async function proveShortcuts(calls: NativeCalls, scratchParent: string =
         (await answered(statAt(heldFolder, 'real/file', DARWIN_STAT_AT.NO_LINKS))),
       statBeneath:
         statAt !== undefined &&
+        calls.platform === 'darwin' &&
         (await refused(statAt(heldFolder, '../', DARWIN_STAT_AT.BENEATH), 'EXDEV')) &&
         (await answered(statAt(heldFolder, 'link/file', DARWIN_STAT_AT.BENEATH))),
     }
@@ -146,6 +150,84 @@ export async function proveShortcuts(calls: NativeCalls, scratchParent: string =
     return NO_SHORTCUTS
   } finally {
     if (folder !== null) fs.closeSync(folder)
+    if (scratch !== null) fs.rmSync(scratch, { recursive: true, force: true })
+  }
+}
+
+/**
+ * `link`, in `scratch`, leading to the folder `real` beside it. A junction on
+ * Windows, which any user may make; a symbolic link needs Developer Mode or an
+ * administrator there.
+ */
+function plantLink(scratch: string): void {
+  if (process.platform === 'win32') fs.symlinkSync(path.join(scratch, 'real'), path.join(scratch, 'link'), 'junction')
+  else fs.symlinkSync('real', path.join(scratch, 'link'))
+}
+
+/**
+ * Windows only: that every call this module makes works here, and that a link
+ * is refused where it must be. These calls have no kernel probe to stand on,
+ * and Windows answers differently by version and by file system, so they are
+ * tried once, on a scratch folder, before anything relies on them. Null when
+ * all is well; otherwise what failed, and the process stays on the `path`
+ * tier.
+ */
+export async function proveWindowsCalls(calls: NativeCalls, scratchParent: string = os.tmpdir()): Promise<string | null> {
+  let scratch: string | null = null
+  const opened: number[] = []
+  const step = async <T>(what: string, attempt: () => Promise<T>): Promise<T> => {
+    try {
+      return await attempt()
+    } catch (error) {
+      throw new Error(`${what}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  const expect = (what: string, holds: boolean): void => {
+    if (!holds) throw new Error(what)
+  }
+  try {
+    scratch = fs.mkdtempSync(path.join(scratchParent, 'workspace-confinement-windows-'))
+    fs.mkdirSync(path.join(scratch, 'real'))
+    fs.writeFileSync(path.join(scratch, 'real', 'file'), 'old')
+    plantLink(scratch)
+    const root = fs.openSync(scratch, fs.constants.O_RDONLY)
+    opened.push(root)
+    const folderFlags = OPEN.O_RDONLY | OPEN.O_DIRECTORY | OPEN.O_NOFOLLOW
+    const linkOpen = await calls.openAt(root, 'link', folderFlags).then(
+      (fd) => (opened.push(fd), 'opened'),
+      (error: unknown) => (error instanceof NativeCallError ? error.code : String(error)),
+    )
+    expect(`a link at the name is refused (got ${linkOpen})`, linkOpen === 'ELOOP')
+    const real = await step('open a folder', () => calls.openAt(root, 'real', folderFlags))
+    opened.push(real)
+    const staged = await step('create a file', () => calls.openAt(real, 'staged', OPEN.O_WRONLY | OPEN.O_CREAT | OPEN.O_EXCL | OPEN.O_NOFOLLOW, 0o666))
+    fs.writeSync(staged, 'new')
+    fs.closeSync(staged)
+    await step('rename over a file', () => calls.renameAt(real, 'staged', real, 'file'))
+    expect('the renamed file has the new contents', fs.readFileSync(path.join(scratch, 'real', 'file'), 'utf8') === 'new')
+    await step('make a folder', () => calls.mkdirAt(real, 'sub', 0o777))
+    await step('remove a folder', () => calls.unlinkAt(real, 'sub', { directory: true }))
+    const listed = await step('list a folder', () => calls.listFolder(root))
+    expect('the listing names the folder and the link', listed.some((entry) => entry.name === 'real' && entry.kind === 'directory') && listed.some((entry) => entry.name === 'link' && entry.kind === 'link'))
+    const target = await step('read a link', () => calls.readLinkAt(root, 'link'))
+    expect('a junction reads as absolute', target.startsWith('/'))
+    const facts = await step('look at a link', () => calls.statAt!(root, 'link', DARWIN_STAT_AT.NO_FOLLOW))
+    expect('a link is looked at as the link', facts.kind === 'link')
+    const where = await step('locate a folder', () => calls.pathOf(real))
+    expect('a folder is located where it is', where.toLowerCase() === fs.realpathSync.native(path.join(scratch, 'real')).toLowerCase())
+    await step('remove a link', () => calls.unlinkAt(root, 'link'))
+    expect('removing a link leaves its target', fs.existsSync(path.join(scratch, 'real', 'file')))
+    return null
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error)
+  } finally {
+    for (const fd of opened.reverse()) {
+      try {
+        fs.closeSync(fd)
+      } catch {
+        // Already closed.
+      }
+    }
     if (scratch !== null) fs.rmSync(scratch, { recursive: true, force: true })
   }
 }
@@ -160,18 +242,26 @@ export async function resolveConfinement(deps: ResolveDeps): Promise<Confinement
   }
   const loaded = await deps.load()
   let state: ConfinementState
+  const windowsFailure = loaded.ok && loaded.calls.platform === 'win32' ? await proveWindowsCalls(loaded.calls) : null
   if (!loaded.ok) {
     state = { tier: 'path', reason: loaded.reason, calls: null, checksLinks: true }
+  } else if (windowsFailure !== null) {
+    state = { tier: 'path', reason: `a Windows file call does not work here: ${windowsFailure}`, calls: null, checksLinks: true }
   } else {
     state = { ...(await probeConfinementTier(loaded.calls)), calls: loaded.calls, shortcuts: await proveShortcuts(loaded.calls) }
   }
   if (override === 'walk' && state.tier === 'kernel') state = lowered(state, 'walk', `${OVERRIDE_VARIABLE}=walk`)
   // A Mac on the walk tier without its one-call flag opens every path folder by folder: worth knowing about.
-  if (state.tier === 'walk' && state.calls.platform === 'darwin' && !state.shortcuts.openRefusingLinks) {
+  if (state.tier === 'walk' && state.calls.platform !== 'linux' && !state.shortcuts.openRefusingLinks) {
     state = { ...state, reason: `${state.reason}; and no one-call open that refuses links` }
   }
-  if (state.tier !== 'kernel') deps.report({ tier: state.tier, reason: state.reason })
+  if (state.tier !== 'kernel' && !isBestTierOnWindows(state)) deps.report({ tier: state.tier, reason: state.reason })
   return state
+}
+
+/** Windows at its best: the walk, with the one-call shortcut. Nothing to report. */
+function isBestTierOnWindows(state: ConfinementState): boolean {
+  return state.tier === 'walk' && state.calls.platform === 'win32' && state.shortcuts.openRefusingLinks
 }
 
 function lowered(state: ConfinementState, tier: 'walk' | 'path', reason: string): ConfinementState {
@@ -187,8 +277,6 @@ function lowered(state: ConfinementState, tier: 'walk' | 'path', reason: string)
 function reportTier(report: ConfinementReport): void {
   const facts = { tier: report.tier, reason: report.reason, platform: process.platform, arch: process.arch, osRelease: os.release() }
   console.warn('[workspace-confinement] not on the kernel tier', facts)
-  // Windows has no native calls by design; only a platform that should have them is an error.
-  if (report.tier === 'path' && process.platform === 'win32') return
   captureException(new Error(`Workspace confinement is on the ${report.tier} tier: ${report.reason}`), {
     tags: { service: 'workspace-confinement', tier: report.tier, platform: process.platform, arch: process.arch },
     extra: { reason: report.reason, osRelease: os.release() },
@@ -206,7 +294,7 @@ export async function workspaceConfinement(): Promise<ConfinementState> {
   // since the probe opens a real folder.
   if (forced === 'path') return forcedPathChecksLinks ? FORCED_TO_CHECKED_PATH : FORCED_TO_PATH
   resolved ??= resolveConfinement({ load: loadNativeCalls, report: reportTier, override: process.env[OVERRIDE_VARIABLE] }).then((state) => {
-    if (state.tier === 'kernel') console.info('[workspace-confinement] kernel tier')
+    if (state.tier === 'kernel' || isBestTierOnWindows(state)) console.info(`[workspace-confinement] ${state.tier} tier`)
     return state
   })
   let state = await resolved
