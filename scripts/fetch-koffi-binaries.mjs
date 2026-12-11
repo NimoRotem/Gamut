@@ -8,6 +8,37 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import zlib from 'node:zlib'
+
+/**
+ * Unpack an npm package tarball into `target`, dropping its one top folder (`package/`). Done here rather
+ * than with `tar`: the one Git for Windows puts first on the path misreads Windows paths. npm tarballs are
+ * plain ustar, regular files and folders only; a name that would land outside `target` is refused.
+ */
+function extractPackage(gzipped, target) {
+  const archive = zlib.gunzipSync(gzipped)
+  const root = path.resolve(target)
+  const field = (at, length) => archive.toString('utf8', at, at + length).replace(/\0.*$/s, '')
+  for (let at = 0; at + 512 <= archive.length; ) {
+    const name = field(at, 100)
+    if (name === '') break
+    const prefix = field(at + 345, 155)
+    const size = parseInt(field(at + 124, 12).trim() || '0', 8)
+    const type = archive.toString('utf8', at + 156, at + 157)
+    const relative = (prefix ? `${prefix}/${name}` : name).split('/').slice(1).join('/')
+    const destination = path.resolve(root, relative)
+    if (relative !== '' && (type === '0' || type === '\0' || type === '5')) {
+      const within = path.relative(root, destination)
+      if (within === '' || within.split(path.sep)[0] === '..' || path.isAbsolute(within)) throw new Error(`refusing ${relative}: outside ${target}`)
+      if (type === '5') fs.mkdirSync(destination, { recursive: true })
+      else {
+        fs.mkdirSync(path.dirname(destination), { recursive: true })
+        fs.writeFileSync(destination, archive.subarray(at + 512, at + 512 + size))
+      }
+    }
+    at += 512 + Math.ceil(size / 512) * 512
+  }
+}
 
 const ARCHES = ['x64', 'arm64']
 /** A JSON file of this checkout; a build that cannot read one stops here, saying which. */
@@ -39,9 +70,7 @@ for (const arch of ARCHES) {
     const actual = crypto.createHash(algorithm).update(bytes).digest('base64')
     if (actual !== expected) throw new Error(`${name}: integrity does not match package-lock.json`)
     fs.mkdirSync(target, { recursive: true })
-    // npm tarballs hold one folder, `package/`. The archive is named from its own folder: GNU tar, which Git
-    // for Windows puts first on the path, reads a `C:` in an archive's path as a remote host.
-    execFileSync('tar', ['-xzf', tarball, '-C', path.resolve(target), '--strip-components=1'], { cwd: scratch })
+    extractPackage(bytes, target)
     console.log(`${name}@${koffiVersion}: added`)
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true })
