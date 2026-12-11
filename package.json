@@ -30,7 +30,7 @@
     "dist:mac": "PLATFORM_PROXY_URL=${PLATFORM_PROXY_URL:-https://platformproxy.gamutagents.com} concurrently --kill-others-on-fail --timings npm:download:lima npm:download:agent-image npm:build:mediaremote-adapter npm:build:spotlight-bridge npm:build:electron && electron-builder --mac --publish never",
     "dist:mas": "PLATFORM_PROXY_URL=${PLATFORM_PROXY_URL:-https://platformproxy.gamutagents.com} AGENT_IMAGE_REQUIRED=${AGENT_IMAGE_REQUIRED:-true} concurrently --kill-others-on-fail --timings npm:download:lima:mas npm:download:agent-image npm:build:spotlight-bridge npm:build:electron && electron-builder --config electron-builder.mas.cjs --mac mas --publish never",
     "dist:mas-dev": "PLATFORM_PROXY_URL=${PLATFORM_PROXY_URL:-https://platformproxy.gamutagents.com} concurrently --kill-others-on-fail --timings npm:download:lima:mas npm:download:agent-image npm:build:spotlight-bridge npm:build:electron && electron-builder --config electron-builder.mas.cjs --mac mas-dev --publish never",
-    "dist:win": "npm run download:wsl-rootfs && npm run build:electron && electron-builder --win --publish never",
+    "dist:win": "npm run download:wsl-rootfs && node scripts/fetch-koffi-binaries.mjs && npm run build:electron && electron-builder --win --publish never",
     "typecheck": "node node_modules/typescript-native/bin/tsc --noEmit",
     "lint": "eslint src e2e perf --ext .ts,.tsx",
     "lint:e2e": "eslint e2e --ext .ts",
