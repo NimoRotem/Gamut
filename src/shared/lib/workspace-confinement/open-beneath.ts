@@ -30,7 +30,7 @@
  * it points, as an absolute symbolic link is everywhere.
  */
 import * as fs from 'fs'
-import { DARWIN_STAT_AT, factsOf, NativeCallError, OPEN, type FileFacts, type NativeCalls } from './native-calls'
+import { DARWIN_STAT_AT, factsOf, NativeCallError, OPEN, type FileFacts, type FileMetadata, type NativeCalls } from './native-calls'
 import type { StorageCall } from './storage-observer'
 
 /** The most links one open follows before it is called a loop. Linux's own limit. */
@@ -103,17 +103,18 @@ export async function openBeneath(
  * `EXDEV`. Needs no permission to read the file itself, as a plain `stat`
  * does not.
  */
-export async function statBeneath(beneath: Beneath, rootFd: number, relativePath: string): Promise<FileFacts> {
+export async function statBeneath(beneath: Beneath, rootFd: number, relativePath: string): Promise<FileMetadata> {
   if (relativePath.startsWith('/')) throw refused('fstatat')
   const { calls } = beneath
   const target = relativePath === '' ? '.' : relativePath
-  if (calls.statAt) {
+  const statAt = calls.statMetadataAt ?? calls.statAt
+  if (statAt) {
     // macOS looks without opening: one call, and no read permission needed.
-    if (beneath.tier === 'kernel' && beneath.shortcuts?.statBeneath) return calls.statAt(rootFd, target, DARWIN_STAT_AT.BENEATH)
+    if (beneath.tier === 'kernel' && beneath.shortcuts?.statBeneath) return statAt(rootFd, target, DARWIN_STAT_AT.BENEATH)
     if (beneath.tier === 'walk' && beneath.shortcuts?.statRefusingLinks && !target.split('/').includes('..')) {
       try {
         // No link on the way and none at the end: it is what it says, and it is inside.
-        const facts = await calls.statAt(rootFd, target, DARWIN_STAT_AT.NO_LINKS)
+        const facts = await statAt(rootFd, target, DARWIN_STAT_AT.NO_LINKS)
         if (facts.kind !== 'link') return facts
       } catch (error) {
         if (codeOf(error) !== 'ELOOP') throw error

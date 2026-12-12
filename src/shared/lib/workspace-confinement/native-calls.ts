@@ -101,6 +101,8 @@ export interface NativeCalls {
    * `LOOK_ONLY` handle and `fstat` do the same job.
    */
   statAt: ((dirFd: number, path: string, flags: number) => Promise<FileFacts>) | undefined
+  /** Same flags and confinement as statAt. Windows can skip its separate volume lookup for metadata-only callers. */
+  statMetadataAt?: (dirFd: number, path: string, flags: number) => Promise<FileMetadata>
   /**
    * Refuses a link anywhere in the path, in one call (macOS `O_NOFOLLOW_ANY`,
    * Windows `OBJ_DONT_REPARSE`). Undefined where there is no such flag.
@@ -126,6 +128,9 @@ export interface FileFacts {
   dev: number
   ino: number
 }
+
+/** Public metadata lookups do not use the volume and file identifiers to compare identities. */
+export type FileMetadata = Omit<FileFacts, 'dev' | 'ino'>
 
 /** The same facts from Node's own stat of an open descriptor. */
 export function factsOf(stat: fs.Stats): FileFacts {

@@ -490,24 +490,27 @@ export async function bindWindows(): Promise<NativeCallsLoad> {
   /**
    * What `path` under the folder `dirFd` is, without opening it: macOS's
    * `fstatat`, for the two ways this module asks (`NO_FOLLOW`, `NO_LINKS`).
-   * A link at the last name is reported as the link. `dev` is the volume's
-   * serial number, as Node reports it for a descriptor, so the facts from
-   * here and from `fstat` can be compared.
+   * Only identity comparisons need the volume serial number alongside the
+   * file ID. Request it in parallel when the caller supplies its buffer.
    */
-  const statAt: NonNullable<NativeCalls['statAt']> = async (dirFd, path, flags) => {
+  const queryStat = async (dirFd: number, path: string, flags: number, volume?: Buffer) => {
     if (!(flags & (DARWIN_STAT_AT.NO_FOLLOW | DARWIN_STAT_AT.NO_LINKS))) throw invalidName('fstatat')
     const noLinks = (flags & DARWIN_STAT_AT.NO_LINKS) !== 0
     const name = checkedName('fstatat', path === '.' ? '' : path, noLinks)
     const folder = handleOf(dirFd)
     const info = Buffer.alloc(72)
-    const volume = Buffer.alloc(512)
     const attributes = objectAttributes(folder, name, OBJ_CASE_INSENSITIVE | (noLinks ? OBJ_DONT_REPARSE : 0))
     try {
-      await settleAll([
-        call('fstatat', ntQueryInformationByName, [attributes.pointer, Buffer.alloc(16), info, info.length, FILE_STAT_INFORMATION], noLinks ? 'stat' : 'lstat'),
+      const query = call('fstatat', ntQueryInformationByName, [attributes.pointer, Buffer.alloc(16), info, info.length, FILE_STAT_INFORMATION], noLinks ? 'stat' : 'lstat')
+      if (volume) {
         // The fixed part comes back even when the volume's label does not fit.
-        call('NtQueryVolumeInformationFile', ntQueryVolumeInformationFile, [folder, Buffer.alloc(16), volume, volume.length, FILE_FS_VOLUME_INFORMATION], null, [STATUS_BUFFER_OVERFLOW]),
-      ])
+        await settleAll([
+          query,
+          call('NtQueryVolumeInformationFile', ntQueryVolumeInformationFile, [folder, Buffer.alloc(16), volume, volume.length, FILE_FS_VOLUME_INFORMATION], null, [STATUS_BUFFER_OVERFLOW]),
+        ])
+      } else {
+        await query
+      }
     } finally {
       attributes.free()
     }
@@ -523,9 +526,14 @@ export async function bindWindows(): Promise<NativeCallsLoad> {
       mode: fileAttributes & FILE_ATTRIBUTE_READONLY ? 0o444 : 0o666,
       uid: 0,
       gid: 0,
-      dev: volume.readUInt32LE(8),
       ino: Number(info.readBigUInt64LE(0)),
-    } satisfies FileFacts
+    } satisfies Omit<FileFacts, 'dev'>
+  }
+
+  const statAt: NonNullable<NativeCalls['statAt']> = async (dirFd, path, flags) => {
+    const volume = Buffer.alloc(512)
+    const facts = await queryStat(dirFd, path, flags, volume)
+    return { ...facts, dev: volume.readUInt32LE(8) }
   }
 
   return {
@@ -543,6 +551,7 @@ export async function bindWindows(): Promise<NativeCallsLoad> {
       pathOf,
       LOOK_ONLY: WINDOWS_OPEN_FLAGS.LOOK_ONLY,
       statAt,
+      statMetadataAt: queryStat,
       O_NOFOLLOW_ANY: WINDOWS_OPEN_FLAGS.O_NOFOLLOW_ANY,
       O_PATH: undefined,
       observe: (next) => {

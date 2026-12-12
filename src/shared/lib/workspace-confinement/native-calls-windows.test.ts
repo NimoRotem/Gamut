@@ -2,6 +2,7 @@ import koffi from 'koffi'
 import { beforeEach, expect, it, vi } from 'vitest'
 import type { NativeCalls } from './native-calls'
 import { DARWIN_STAT_AT } from './native-calls'
+import { NO_SHORTCUTS, statBeneath } from './open-beneath'
 import { bindWindows } from './native-calls-windows'
 
 // Exercise the real encoder and memory allocation with stand-ins for the DLLs.
@@ -50,6 +51,24 @@ beforeEach(async () => {
   const loaded = await bindWindows()
   if (!loaded.ok) throw new Error(loaded.reason)
   calls = loaded.calls
+})
+
+it('reads ordinary metadata with one file query and requests the volume for file identity', async () => {
+  mocks.query.mockImplementation((_attributes, _status, info, _length, _class, done) => {
+    info.writeBigUInt64LE(1234n, 0)
+    info.writeBigInt64LE(42n, 48)
+    done(null, 0)
+  })
+  mocks.volume.mockImplementation((_folder, _status, volume, _length, _class, done) => {
+    volume.writeUInt32LE(5678, 8)
+    done(null, 0)
+  })
+  const beneath = { tier: 'walk' as const, calls, shortcuts: { ...NO_SHORTCUTS, statRefusingLinks: true } }
+  expect(await statBeneath(beneath, 1, 'notes')).toMatchObject({ kind: 'file', size: 42 })
+  expect(mocks.query).toHaveBeenCalledOnce()
+  expect(mocks.volume).not.toHaveBeenCalled()
+  expect(await calls.statAt!(1, 'notes', DARWIN_STAT_AT.NO_FOLLOW)).toMatchObject({ ino: 1234, dev: 5678 })
+  expect(mocks.volume).toHaveBeenCalledOnce()
 })
 
 it('owns the metadata arguments until both workers return, even when one query fails', async () => {
