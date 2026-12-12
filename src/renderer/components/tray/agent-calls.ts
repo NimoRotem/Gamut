@@ -1,4 +1,7 @@
-import type { ApiAgent, ApiMessageOrBoundary } from '@shared/lib/types/api'
+import type { UseQueryResult } from '@tanstack/react-query'
+import type { ApiAgent, ApiMessageOrBoundary, ApiSession } from '@shared/lib/types/api'
+import { calledSessionState } from '@renderer/components/agents/called-agent-avatar'
+import { sessionQuery } from '@renderer/hooks/query-options'
 import { resolveRouteAgentId } from '@renderer/hooks/use-agents'
 import { invokeAgentDef } from '@shared/lib/tools/x-agent-tools/definition'
 import { isTurnStartingUserMessage } from '@renderer/components/messages/pending-message'
@@ -15,10 +18,33 @@ export interface AgentCallEntry {
   sessionId: string | null
   /** What this session last asked of it. */
   prompt: string
-  /** The call has not returned yet. */
+  /** Neither the tool result nor a matching delivery receipt has arrived. */
   pending: boolean
   /** The call's own reported status, `running` or the target's final state, when it returned one. */
   reportedStatus: string | null
+}
+
+/** A follow-up already names its session, but until delivery it describes the previous turn. */
+export function invokedSessionQuery(slug: string, sessionId: string | null | undefined, currentTurn: boolean) {
+  return {
+    ...sessionQuery(slug, sessionId ?? ''),
+    enabled: !!slug && !!sessionId,
+    // Read once on delivery even if the previous turn's idle state is still fresh.
+    ...(currentTurn ? { staleTime: 0 } : {}),
+  }
+}
+
+/** A receipt may beat session_active. Ignore the cached idle while that first read is in flight. */
+export function invocationState(
+  query: UseQueryResult<ApiSession>,
+  { pending, reportedStatus }: Pick<AgentCallEntry, 'pending' | 'reportedStatus'>,
+  currentTurn: boolean,
+) {
+  if (pending) return 'working'
+  const running = reportedStatus === 'running'
+  const state = calledSessionState(query.data, running)
+  if (currentTurn && running && state === 'idle' && query.isFetching && !query.isFetchedAfterMount) return 'working'
+  return state
 }
 
 /**

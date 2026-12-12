@@ -2,11 +2,11 @@ import { useMemo } from 'react'
 import { useQueries } from '@tanstack/react-query'
 import { useInvocationList } from './use-invocations'
 import { useAgents } from '@renderer/hooks/use-agents'
-import { sessionQuery } from '@renderer/hooks/query-options'
-import { collectAgentCalls, currentTurnStart, findCalledAgent, type AgentCallEntry } from '@renderer/components/tray/agent-calls'
-import { calledSessionState } from '@renderer/components/agents/called-agent-avatar'
+import {
+  collectAgentCalls, currentTurnStart, findCalledAgent, invocationState, invokedSessionQuery, type AgentCallEntry,
+} from '@renderer/components/tray/agent-calls'
 import type { ActivityAgentCall } from '@renderer/components/messages/activity-card'
-import type { ApiAgent, ApiMessageOrBoundary, ApiSession, ApiWaitedOnSession } from '@shared/lib/types/api'
+import type { ApiAgent, ApiMessageOrBoundary, ApiWaitedOnSession } from '@shared/lib/types/api'
 
 /**
  * The other agents the current turn asked to work, each working for as long as
@@ -29,8 +29,17 @@ export function useTurnAgentCalls(messages: ApiMessageOrBoundary[] | undefined, 
         const slug = findCalledAgent(call.slug, agents)?.slug ?? call.slug
         return slug === receipt.agentSlug && call.sessionId === receipt.sessionId
       }
-      if (found.some(matches)) continue
-      // Pending sync calls have no id until they return. A recorded delivery already identifies their session.
+      const existing = found.findIndex(matches)
+      if (existing >= 0) {
+        // A follow-up names the session before delivery. Only this call's receipt
+        // can confirm it while parallel tools hold back the transcript result.
+        const call = found[existing]
+        if (call.pending && receipt.toolUseId === call.toolUseId) {
+          found[existing] = { ...call, pending: false, reportedStatus: 'running' }
+        }
+        continue
+      }
+      // A new call has no session id until its result or receipt arrives.
       const candidates = recent.filter(call => !call.sessionId && (receipt.toolUseId
         ? call.toolUseId === receipt.toolUseId
         : (findCalledAgent(call.slug, agents)?.slug ?? call.slug) === receipt.agentSlug && call.prompt.slice(0, 300) === receipt.prompt))
@@ -45,7 +54,7 @@ export function useTurnAgentCalls(messages: ApiMessageOrBoundary[] | undefined, 
     }
     return found
   }, [recent, receipts.data, start, agents])
-  return useAgentCallRows(calls, agents)
+  return useAgentCallRows(calls, agents, active)
 }
 
 const NO_WAITS: ApiWaitedOnSession[] = []
@@ -68,17 +77,15 @@ export function useWaitedOnAgentCalls(messages: ApiMessageOrBoundary[] | undefin
 }
 
 /** Each call as a row, working for as long as its session is. */
-function useAgentCallRows(calls: AgentCallEntry[], agents: ApiAgent[] | undefined): ActivityAgentCall[] {
+function useAgentCallRows(calls: AgentCallEntry[], agents: ApiAgent[] | undefined, currentTurn = false): ActivityAgentCall[] {
   const sessions = useQueries({
-    queries: calls.map((call) => ({
-      ...sessionQuery(findCalledAgent(call.slug, agents)?.slug ?? call.slug, call.sessionId ?? ''),
-      enabled: !!call.sessionId,
-    })),
+    queries: calls.map(call => invokedSessionQuery(
+      findCalledAgent(call.slug, agents)?.slug ?? call.slug, call.pending ? null : call.sessionId, currentTurn,
+    )),
   })
   return calls.map((call, index) => {
-    const session = sessions[index]?.data as ApiSession | undefined
     const agent = findCalledAgent(call.slug, agents)
-    const state = calledSessionState(session, call.pending || call.reportedStatus === 'running')
+    const state = invocationState(sessions[index], call, currentTurn)
     return {
       key: call.key,
       name: agent?.name ?? call.slug,

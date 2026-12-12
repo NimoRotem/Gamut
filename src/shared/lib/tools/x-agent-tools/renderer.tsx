@@ -9,11 +9,9 @@ import { ChevronDown, ChevronRight, PanelRight } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { useAgents } from '@renderer/hooks/use-agents'
 import { useInvocationList } from '@renderer/hooks/use-invocations'
-import { sessionQuery } from '@renderer/hooks/query-options'
-import { findCalledAgent } from '@renderer/components/tray/agent-calls'
-import { CalledAgentAvatar, calledSessionState } from '@renderer/components/agents/called-agent-avatar'
+import { findCalledAgent, invocationState, invokedSessionQuery } from '@renderer/components/tray/agent-calls'
+import { CalledAgentAvatar } from '@renderer/components/agents/called-agent-avatar'
 import type { ToolHeaderProps } from '../renderer-types'
-import type { ApiSession } from '@shared/lib/types/api'
 import {
   listAgentsDef,
   createAgentDef,
@@ -112,15 +110,20 @@ function InvokeAgentHeader({ input, result, isError, agentSlug, sessionId, toolU
   const { data: agents } = useAgents()
   const args = invokeAgentDef.parseInput(input)
   const returned = invokedSessionResult(result)
-  const awaitingDelivery = !isError && !result && !args.session_id && !!isSessionActive
-  const receipts = useInvocationList(agentSlug ?? '', sessionId ?? '', false, !!agentSlug && !!sessionId && awaitingDelivery)
-  const receipt = awaitingDelivery ? receipts.data?.find(call => call.toolUseId === toolUseId) : undefined
+  const awaitingResult = !isError && !result && !!isSessionActive
+  const receipts = useInvocationList(agentSlug ?? '', sessionId ?? '', false, !!agentSlug && !!sessionId && awaitingResult)
+  const receipt = awaitingResult ? receipts.data?.find(call => call.toolUseId === toolUseId) : undefined
   const requestedSlug = receipt?.agentSlug ?? args.slug ?? agentSlug
   const agent = requestedSlug ? findCalledAgent(requestedSlug, agents) : undefined
   const slug = agent?.slug ?? requestedSlug
   const childId = returned?.sessionId ?? args.session_id ?? receipt?.sessionId
-  const child = useQuery({ ...sessionQuery(slug ?? '', childId ?? ''), enabled: !isError && !!slug && !!childId, retry: false })
-  const state = calledSessionState(child.data as ApiSession | undefined, !isError && ((!result && !!isSessionActive) || returned?.status === 'running'))
+  const pending = awaitingResult && !receipt
+  const child = useQuery({
+    ...invokedSessionQuery(slug ?? '', isError || pending ? null : childId, !!isSessionActive),
+    retry: false,
+  })
+  const reportedStatus = !isError && returned ? returned.status : receipt ? 'running' : null
+  const state = invocationState(child, { pending, reportedStatus }, !!isSessionActive)
   const name = agent?.name ?? slug ?? 'agent'
   const open = tray && slug && childId && !isError ? () => tray.openUtility('invoked-agents', { slug, sessionId: childId }) : undefined
   const detailsLabel = `${expanded ? 'Collapse' : 'Expand'} invoke agent tool details`
