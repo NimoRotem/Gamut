@@ -23,9 +23,14 @@
  * a failure is a `NativeCallError` whose `code` is the errno name Node would
  * use, and a returned descriptor is the caller's to close.
  */
+import { win32 } from 'node:path'
+import pLimit from 'p-limit'
+import { retryRename } from '../utils/rename-retry'
+import { settleAll } from './settle-all'
 import * as fs from 'fs'
 import {
   DARWIN_STAT_AT,
+  MAX_CALLS_IN_FLIGHT,
   NativeCallError,
   type FileFacts,
   type FolderEntry,
@@ -157,13 +162,11 @@ function filetimeMs(value: bigint): number {
   return Number(value) / 10_000 - 11_644_473_600_000
 }
 
-/** As in `native-calls.ts`: koffi refuses a call when 256 are queued, so ours wait well below that. */
-const MAX_CALLS_IN_FLIGHT = 64
 const FOLDER_BATCH_BYTES = 64 * 1024
 /** `GetFinalPathNameByHandleW` takes a length in characters; the longest path Windows has. */
 const PATH_MAX_CHARS = 32 * 1024
 /** Where NTFS keeps a file removed with POSIX semantics while something still has it open. */
-const POSIX_DELETED_FOLDER = '\\$Extend\\$Deleted\\'
+const POSIX_DELETED_FOLDER = '$Extend\\$Deleted\\'
 
 type AsyncNative = { async: (...args: unknown[]) => void }
 type SyncNative = (...args: unknown[]) => unknown
@@ -211,24 +214,18 @@ export async function bindWindows(): Promise<NativeCallsLoad> {
   const uvOpenOsfhandle = host.func('int uv_open_osfhandle(int64 handle)') as unknown as SyncNative
 
   let observer: ((call: string) => void) | null = null
-  let inFlight = 0
-  const waiting: Array<() => void> = []
+  const limit = pLimit(MAX_CALLS_IN_FLIGHT)
 
   /** Make one native call on a worker thread and hand back what it returned. Queued as `native-calls.ts`'s are. */
   const callRaw = async (name: string, native: AsyncNative, args: unknown[], counted: StorageCall | null): Promise<number> => {
     const held = counted ? noteStorageCall(counted) : undefined
     if (held) await held
-    if (inFlight >= MAX_CALLS_IN_FLIGHT) await new Promise<void>((resolve) => waiting.push(resolve))
-    inFlight++
-    try {
+    return limit(() => {
       observer?.(name)
-      return await new Promise<number>((resolve, reject) => {
+      return new Promise<number>((resolve, reject) => {
         native.async(...args, (error: Error | null, raw: number | bigint) => (error ? reject(error) : resolve(Number(raw))))
       })
-    } finally {
-      inFlight--
-      waiting.shift()?.()
-    }
+    })
   }
 
   /** A call that answers with an NTSTATUS: a failure, unless listed in `tolerated`, is thrown. */
@@ -267,18 +264,25 @@ export async function bindWindows(): Promise<NativeCallsLoad> {
     const nameBytes = Buffer.from(name, 'utf16le')
     if (nameBytes.length > 0xfffe) throw new NativeCallError('NtCreateFile', 'ENAMETOOLONG', 0)
     const size = 64 + nameBytes.length + 2
+    // Electron disallows views over external memory. Encode a JS-owned
+    // buffer into stable native storage before handing it to the worker.
+    const memory = Buffer.alloc(size)
     const pointer = koffi.alloc('uint8', size)
-    const base = koffi.address(pointer)
-    const memory = Buffer.from(koffi.view(pointer, size))
-    memory.fill(0)
-    memory.writeUInt32LE(48, 0)
-    memory.writeBigUInt64LE(root, 8)
-    memory.writeBigUInt64LE(base + 48n, 16)
-    memory.writeUInt32LE(attributes, 24)
-    memory.writeUInt16LE(nameBytes.length, 48)
-    memory.writeUInt16LE(nameBytes.length, 50)
-    memory.writeBigUInt64LE(base + 64n, 56)
-    nameBytes.copy(memory, 64)
+    try {
+      const base = koffi.address(pointer)
+      memory.writeUInt32LE(48, 0)
+      memory.writeBigUInt64LE(root, 8)
+      memory.writeBigUInt64LE(base + 48n, 16)
+      memory.writeUInt32LE(attributes, 24)
+      memory.writeUInt16LE(nameBytes.length, 48)
+      memory.writeUInt16LE(nameBytes.length, 50)
+      memory.writeBigUInt64LE(base + 64n, 56)
+      nameBytes.copy(memory, 64)
+      koffi.encode(pointer, 'uint8', memory, size)
+    } catch (error) {
+      koffi.free(pointer)
+      throw error
+    }
     return { pointer, free: () => koffi.free(pointer) }
   }
 
@@ -428,15 +432,17 @@ export async function bindWindows(): Promise<NativeCallsLoad> {
       target.copy(info, 20)
       return info
     }
-    const handle = await openEntry('renameat', fromDirFd, fromName, DELETE, 0, 'rename')
+    // An indexer can briefly lock either name. Once opened, retain the staged
+    // handle across publish retries so we never reopen a different file.
+    const handle = await retryRename(() => openEntry('renameat', fromDirFd, fromName, DELETE, 0, 'rename'))
     try {
-      await setInformation(
+      await retryRename(() => setInformation(
         'renameat',
         handle,
         { info: information(RENAME_REPLACE_IF_EXISTS | RENAME_POSIX_SEMANTICS | RENAME_IGNORE_READONLY_ATTRIBUTE), infoClass: FILE_RENAME_INFORMATION_EX },
         // The older structure's first field is a one-byte "replace if it exists".
         { info: information(1), infoClass: FILE_RENAME_INFORMATION },
-      )
+      ))
     } finally {
       await closeHandle(handle)
     }
@@ -470,10 +476,15 @@ export async function bindWindows(): Promise<NativeCallsLoad> {
     // 0 is a failure; a length past the buffer is a path longer than any Windows has.
     if (length === 0 || length >= PATH_MAX_CHARS) throw new NativeCallError('GetFinalPathNameByHandleW', 'ENOENT', 0)
     const location = buffer.toString('utf16le', 0, length * 2)
-    // Removed since it was opened, and kept by NTFS only while it is open: it is nowhere, as Linux says of such a file.
-    if (location.includes(POSIX_DELETED_FOLDER)) throw new NativeCallError('GetFinalPathNameByHandleW', 'ENOENT', 0)
-    if (location.startsWith('\\\\?\\UNC\\')) return `\\\\${location.slice(8)}`
-    return location.startsWith('\\\\?\\') ? location.slice(4) : location
+    const dosPath = location.startsWith('\\\\?\\UNC\\') ? `\\\\${location.slice(8)}`
+      : location.startsWith('\\\\?\\') ? location.slice(4) : location
+    // NTFS moves an unlinked name into volume metadata. A workspace can
+    // legitimately contain folders with the same names further down its tree.
+    const volumeRoot = win32.parse(dosPath).root
+    if (dosPath.slice(volumeRoot.length).startsWith(POSIX_DELETED_FOLDER)) {
+      throw new NativeCallError('GetFinalPathNameByHandleW', 'ENOENT', 0)
+    }
+    return dosPath
   }
 
   /**
@@ -492,7 +503,7 @@ export async function bindWindows(): Promise<NativeCallsLoad> {
     const volume = Buffer.alloc(512)
     const attributes = objectAttributes(folder, name, OBJ_CASE_INSENSITIVE | (noLinks ? OBJ_DONT_REPARSE : 0))
     try {
-      await Promise.all([
+      await settleAll([
         call('fstatat', ntQueryInformationByName, [attributes.pointer, Buffer.alloc(16), info, info.length, FILE_STAT_INFORMATION], noLinks ? 'stat' : 'lstat'),
         // The fixed part comes back even when the volume's label does not fit.
         call('NtQueryVolumeInformationFile', ntQueryVolumeInformationFile, [folder, Buffer.alloc(16), volume, volume.length, FILE_FS_VOLUME_INFORMATION], null, [STATUS_BUFFER_OVERFLOW]),

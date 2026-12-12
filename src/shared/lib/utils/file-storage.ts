@@ -13,6 +13,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { Transform } from 'stream'
 import type { ZodType } from 'zod'
+import { RENAME_RETRY_CODES, retryRename } from './rename-retry'
 import pLimit from 'p-limit'
 import { getDataDir } from '@shared/lib/config/data-dir'
 import { assertPathWithinDir } from '@shared/lib/utils/path-safety'
@@ -731,26 +732,6 @@ function fsyncDirSync(dir: string): void {
   }
 }
 
-// Windows can transiently fail a rename-replace with EPERM/EACCES/EBUSY when an
-// external process (antivirus, Search indexer, backup) briefly holds the target
-// open WITHOUT FILE_SHARE_DELETE — POSIX renames don't hit this. Retry a few
-// times with a short backoff (mirrors npm `write-file-atomic`); a no-op on
-// platforms/filesystems where rename doesn't raise these codes.
-const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY'])
-
-async function renameWithRetry(from: string, to: string, attempts = 10): Promise<void> {
-  for (let i = 0; ; i++) {
-    try {
-      await fs.promises.rename(from, to)
-      return
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code
-      if (i >= attempts || !code || !RENAME_RETRY_CODES.has(code)) throw err
-      await new Promise((r) => setTimeout(r, 10 * (i + 1)))
-    }
-  }
-}
-
 /** Sync rename with bounded immediate retries (a sync sleep would block the
  *  event loop). Best-effort Windows resilience for the synchronous writers. */
 function renameWithRetrySync(from: string, to: string, attempts = 10): void {
@@ -933,7 +914,7 @@ async function writeFileAtomicWith(
         await fs.promises.writeFile(filePath, '', { flag: 'wx' })
         claimed = true
       }
-      await renameWithRetry(tmpPath, filePath)
+      await retryRename(() => fs.promises.rename(tmpPath, filePath))
     }
     await (lock ? lock(publish) : publish())
   } catch (err) {

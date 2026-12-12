@@ -48,7 +48,7 @@ jobs:
 
       - name: Links planted in a workspace
         shell: bash
-        run: npx vitest run src/shared/lib/agent-actor/local-file-ops.windows-links.test.ts
+        run: npx vitest run src/shared/lib/agent-actor/local-file-ops.windows-links.test.ts src/shared/lib/workspace-confinement/native-calls-windows.test.ts
 
       - name: Unit test summary
         if: always()

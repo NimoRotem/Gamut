@@ -288,7 +288,7 @@ const DELETED_MARK = ' (deleted)'
  * well below that, so a burst (a folder upload, a listing of every agent)
  * slows down rather than fails.
  */
-const MAX_CALLS_IN_FLIGHT = 64
+export const MAX_CALLS_IN_FLIGHT = 64
 
 type AsyncNative = { async: (...args: unknown[]) => void }
 

@@ -150,7 +150,18 @@ export async function proveShortcuts(calls: NativeCalls, scratchParent: string =
     return NO_SHORTCUTS
   } finally {
     if (folder !== null) fs.closeSync(folder)
-    if (scratch !== null) fs.rmSync(scratch, { recursive: true, force: true })
+    if (scratch !== null) await removeProbeFolder(scratch)
+  }
+}
+
+/** A transient Windows lock on the scratch directory must not poison the cached tier decision. */
+async function removeProbeFolder(folder: string): Promise<void> {
+  try {
+    await fs.promises.rm(folder, { recursive: true, force: true, maxRetries: 3 })
+  } catch {
+    captureException(new Error('Could not remove workspace confinement probe directory'), {
+      tags: { service: 'workspace-confinement' },
+    })
   }
 }
 
@@ -201,8 +212,11 @@ export async function proveWindowsCalls(calls: NativeCalls, scratchParent: strin
     const real = await step('open a folder', () => calls.openAt(root, 'real', folderFlags))
     opened.push(real)
     const staged = await step('create a file', () => calls.openAt(real, 'staged', OPEN.O_WRONLY | OPEN.O_CREAT | OPEN.O_EXCL | OPEN.O_NOFOLLOW, 0o666))
-    fs.writeSync(staged, 'new')
-    fs.closeSync(staged)
+    try {
+      fs.writeSync(staged, 'new')
+    } finally {
+      fs.closeSync(staged)
+    }
     await step('rename over a file', () => calls.renameAt(real, 'staged', real, 'file'))
     expect('the renamed file has the new contents', fs.readFileSync(path.join(scratch, 'real', 'file'), 'utf8') === 'new')
     await step('make a folder', () => calls.mkdirAt(real, 'sub', 0o777))
@@ -228,7 +242,7 @@ export async function proveWindowsCalls(calls: NativeCalls, scratchParent: strin
         // Already closed.
       }
     }
-    if (scratch !== null) fs.rmSync(scratch, { recursive: true, force: true })
+    if (scratch !== null) await removeProbeFolder(scratch)
   }
 }
 
