@@ -17,6 +17,7 @@ const platformAuthMock = vi.fn()
 vi.mock('@renderer/hooks/use-settings', () => ({
   useSettings: () => useSettingsMock(),
   useUpdateSettings: () => useUpdateSettingsMock(),
+  useContextSetupSaving: () => ({ isSaving: false, isSavingNow: () => false }),
 }))
 
 vi.mock('@renderer/hooks/use-platform-auth', () => ({

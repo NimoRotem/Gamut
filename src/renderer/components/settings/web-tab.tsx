@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@renderer/components/ui/select'
-import { useSettings, useUpdateSettings } from '@renderer/hooks/use-settings'
+import { useSettings, useUpdateSettings, useContextSetupSaving } from '@renderer/hooks/use-settings'
 import { usePlatformAuthStatus } from '@renderer/hooks/use-platform-auth'
 import type { WebFetchMode, WebProviderId } from '@shared/lib/config/settings'
 import { ProviderApiKeyInput } from './provider-api-key-input'
@@ -73,6 +73,7 @@ const WEB_PROVIDERS: {
 export function WebTab() {
   const { data: settings, isLoading } = useSettings()
   const updateSettings = useUpdateSettings()
+  const { isSaving: contextSetupSaving, isSavingNow: isContextSetupSaving } = useContextSetupSaving()
   const { data: platformAuth } = usePlatformAuthStatus()
   const isPlatformConnected = platformAuth?.connected ?? false
 
@@ -85,6 +86,7 @@ export function WebTab() {
   }, [contextConfigured, selected])
 
   function selectProvider(provider: WebProviderId) {
+    if (isContextSetupSaving()) return
     if (provider === 'context' && !contextConfigured) {
       setSettingUpContext(true)
       return
@@ -136,7 +138,7 @@ export function WebTab() {
                 }
                 selected={isSelected}
                 expanded={isSelected || (provider.value === 'context' && settingUpContext)}
-                disabled={gated || isLoading}
+                disabled={gated || isLoading || contextSetupSaving}
                 disabledReason={gated ? 'Requires Gamut account' : undefined}
                 onSelect={() => selectProvider(provider.value)}
               >
