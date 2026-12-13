@@ -81,7 +81,7 @@ export function AgentActivityIndicator({ sessionId, agentSlug }: AgentActivityIn
     (pendingUserRequests ?? []).some((r) => r.blocking && !r.autoApproved)
   const { data: messages } = useMessages(sessionId, agentSlug)
 
-  const turnCalls = useTurnAgentCalls(messages, agentSlug, sessionId, isActive)
+  const turnCalls = useTurnAgentCalls(messages, agentSlug, sessionId, isActive, pendingUserRequests)
   // The agents it waits on keep the card up, whichever turn invoked them: one row per session.
   const { data: session } = useSession(sessionId, agentSlug)
   const waitedOnCalls = useWaitedOnAgentCalls(messages, agentSlug, session?.waitingOn)

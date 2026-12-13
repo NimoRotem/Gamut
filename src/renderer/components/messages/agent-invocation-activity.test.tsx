@@ -17,7 +17,49 @@ vi.mock('@renderer/hooks/use-message-stream', () => ({
 }))
 vi.mock('@renderer/hooks/use-session-subagents', () => ({ useSessionSubagents: () => ({}) }))
 vi.mock('@renderer/hooks/use-settings', () => ({ useSettings: () => ({}) }))
-vi.mock('@shared/lib/tools/requests/use-pending-user-requests', () => ({ usePendingUserRequests: () => ({ data: [] }) }))
+
+it.each(['new call', 'follow-up', 'older host'])('keeps an invocation out of the working list until approval (%s)', async scenario => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })
+  const caller = { slug: 'caller', name: 'Caller' }
+  const prompt = 'Please reply with just: ping'
+  const call = createToolCall({
+    id: 'invoke', name: INVOKE_AGENT_TOOL, result: undefined,
+    input: { slug: 'helper', prompt, session_id: scenario === 'follow-up' ? 'existing' : undefined },
+  })
+  const requests = ['pending-user-requests', caller.slug, 'parent']
+  const review = {
+    kind: 'x_agent_review', id: 'review', blocking: true, autoApproved: false,
+    scope: { agentSlug: caller.slug, sessionId: 'parent' },
+    payload: { xAgent: { operation: 'invoke', targetAgentSlug: 'helper', preview: prompt,
+      toolUseId: scenario === 'older host' ? undefined : call.id } },
+  }
+  client.setQueryData(['agents'], [caller, { slug: 'helper', name: 'Invoke Helper' }])
+  client.setQueryData(['agents', caller.slug], caller)
+  client.setQueryData(['session', 'parent', caller.slug], { waitingOn: [] })
+  client.setQueryData(['invoked-sessions', 'parent', caller.slug, false], [])
+  client.setQueryData(['messages', 'parent', caller.slug], {
+    messages: [createUserMessage(), createAssistantMessage({ toolCalls: [call] })], nextCursor: null,
+  })
+  client.setQueryData(requests, [review])
+  render(
+    <QueryClientProvider client={client}>
+      <ToolCallItem toolCall={call} agentSlug="caller" sessionId="parent" isSessionActive />
+      <AgentActivityIndicator agentSlug="caller" sessionId="parent" />
+    </QueryClientProvider>,
+  )
+
+  const header = within(screen.getByTestId('invoke-agent-row'))
+  expect(screen.getByText('Waiting for input...')).toBeVisible()
+  expect(screen.queryByTestId('agent-call-activity-row')).toBeNull()
+  expect(header.getByLabelText('Waiting for input')).toBeVisible()
+
+  // Another call to the same agent can still be awaiting approval after ours is allowed.
+  const other = { ...review, id: 'other', payload: { xAgent: { ...review.payload.xAgent, toolUseId: 'other' } } }
+  act(() => { client.setQueryData(requests, scenario === 'older host' ? [] : [other]) })
+  const row = await screen.findByTestId('agent-call-activity-row')
+  expect(within(row).getByLabelText('Working')).toBeVisible()
+  expect(header.getByLabelText('Working')).toBeVisible()
+})
 
 it.each(['receipt', 'tool result'])('keeps a follow-up working through delivery by %s and checks it off only after its wait closes', async delivery => {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })
@@ -34,6 +76,7 @@ it.each(['receipt', 'tool result'])('keeps a follow-up working through delivery 
   vi.mocked(apiJson).mockReset().mockReturnValue(live.promise)
   client.setQueryData(['agents'], [caller, { slug: child.agentSlug, name: 'Analyst' }])
   client.setQueryData(['agents', caller.slug], caller)
+  client.setQueryData(['pending-user-requests', caller.slug, 'parent'], [])
   client.setQueryData(parentKey, { waitingOn: [] })
   client.setQueryData(['session', child.sessionId, child.agentSlug], { isActive: false })
   client.setQueryData(receiptsKey, [{ ...receipt, toolUseId: 'earlier' }])

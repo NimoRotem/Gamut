@@ -99,7 +99,7 @@ const createBodySchema = z.object({
 xAgent.post('/create', zValidator('json', createBodySchema), async (c) => {
   const callerSlug = getCallerSlug(c)
   const { _callerSessionId, ...body } = c.req.valid('json')
-  const policy = await checkAgentPolicy(callerSlug, 'create', null, body.name, body.name, undefined, _callerSessionId)
+  const policy = await checkAgentPolicy(callerSlug, 'create', null, body.name, { preview: body.name, callerSessionId: _callerSessionId })
   if (!policy.allowed) {
     return c.json({ error: policy.reason ?? 'Forbidden' }, 403)
   }

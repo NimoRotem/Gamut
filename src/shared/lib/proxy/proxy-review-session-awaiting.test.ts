@@ -208,11 +208,14 @@ describe('proxy review session awaiting', () => {
     it.each(['allow', 'deny'] as const)('keeps a scoped x-agent review awaiting after idle until %s', async decision => {
       const reviews = live.agents.get(AGENT_SLUG).reviews
       const promise = reviews.requestXAgent(
-        { targetAgentSlug: 'research', targetAgentName: 'Research', operation: 'invoke', callerSessionId: SESSION_ID },
+        { targetAgentSlug: 'research', targetAgentName: 'Research', operation: 'invoke', callerSessionId: SESSION_ID, toolUseId: 'invoke-tool' },
         { id: 'x-agent-review-1' },
       )
 
-      expect(userInputRequestManager.getOpenRequest(AGENT_SLUG, 'x-agent-review-1')?.scope).toEqual({ agentSlug: AGENT_SLUG, sessionId: SESSION_ID })
+      expect(userInputRequestManager.getOpenRequest(AGENT_SLUG, 'x-agent-review-1')).toMatchObject({
+        scope: { agentSlug: AGENT_SLUG, sessionId: SESSION_ID },
+        payload: { xAgent: { toolUseId: 'invoke-tool' } },
+      })
       expect(sessions().isAwaitingInput(OTHER_SESSION_ID)).toBe(false)
 
       sessions().markIdle(SESSION_ID)

@@ -9,7 +9,8 @@ import { ChevronDown, ChevronRight, PanelRight } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { useAgents } from '@renderer/hooks/use-agents'
 import { useInvocationList } from '@renderer/hooks/use-invocations'
-import { findCalledAgent, invocationState, invokedSessionQuery } from '@renderer/components/tray/agent-calls'
+import { awaitingInvokeApproval, findCalledAgent, invocationState, invokedSessionQuery } from '@renderer/components/tray/agent-calls'
+import { usePendingUserRequests } from '../requests/use-pending-user-requests'
 import { CalledAgentAvatar } from '@renderer/components/agents/called-agent-avatar'
 import type { ToolHeaderProps } from '../renderer-types'
 import {
@@ -118,12 +119,15 @@ function InvokeAgentHeader({ input, result, isError, agentSlug, sessionId, toolU
   const slug = agent?.slug ?? requestedSlug
   const childId = returned?.sessionId ?? args.session_id ?? receipt?.sessionId
   const pending = awaitingResult && !receipt
+  const { data: requests } = usePendingUserRequests(agentSlug ?? '', pending && agentSlug && sessionId ? sessionId : null)
   const child = useQuery({
     ...invokedSessionQuery(slug ?? '', isError || pending ? null : childId, !!isSessionActive),
     retry: false,
   })
   const reportedStatus = !isError && returned ? returned.status : receipt ? 'running' : null
-  const state = invocationState(child, { pending, reportedStatus }, !!isSessionActive)
+  const state = pending && awaitingInvokeApproval(requests, toolUseId, slug, args.prompt ?? '')
+    ? 'needs-input'
+    : invocationState(child, { pending, reportedStatus }, !!isSessionActive)
   const name = agent?.name ?? slug ?? 'agent'
   const open = tray && slug && childId && !isError ? () => tray.openUtility('invoked-agents', { slug, sessionId: childId }) : undefined
   const detailsLabel = `${expanded ? 'Collapse' : 'Expand'} invoke agent tool details`

@@ -3,17 +3,21 @@ import { useQueries } from '@tanstack/react-query'
 import { useInvocationList } from './use-invocations'
 import { useAgents } from '@renderer/hooks/use-agents'
 import {
-  collectAgentCalls, currentTurnStart, findCalledAgent, invocationState, invokedSessionQuery, type AgentCallEntry,
+  awaitingInvokeApproval, collectAgentCalls, currentTurnStart, findCalledAgent, invocationState, invokedSessionQuery, type AgentCallEntry,
 } from '@renderer/components/tray/agent-calls'
 import type { ActivityAgentCall } from '@renderer/components/messages/activity-card'
 import type { ApiAgent, ApiMessageOrBoundary, ApiWaitedOnSession } from '@shared/lib/types/api'
+import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
 
 /**
  * The other agents the current turn asked to work, each working for as long as
  * its own session is: an invoke_agent call returns at once, so the call alone
  * does not say whether the agent is still at it.
  */
-export function useTurnAgentCalls(messages: ApiMessageOrBoundary[] | undefined, agentSlug: string, sessionId: string, active: boolean): ActivityAgentCall[] {
+export function useTurnAgentCalls(
+  messages: ApiMessageOrBoundary[] | undefined, agentSlug: string, sessionId: string, active: boolean,
+  requests?: PendingUserInputRequest[],
+): ActivityAgentCall[] {
   const { data: agents } = useAgents()
   const recent = useMemo(
     () => collectAgentCalls(messages, agentSlug, currentTurnStart(messages)),
@@ -52,8 +56,10 @@ export function useTurnAgentCalls(messages: ApiMessageOrBoundary[] | undefined, 
       if (pending >= 0) found[pending] = entry
       else found.push(entry)
     }
-    return found
-  }, [recent, receipts.data, start, agents])
+    return found.filter(call => !call.pending || !awaitingInvokeApproval(
+      requests, call.toolUseId, findCalledAgent(call.slug, agents)?.slug ?? call.slug, call.prompt,
+    ))
+  }, [recent, receipts.data, start, agents, requests])
   return useAgentCallRows(calls, agents, active)
 }
 

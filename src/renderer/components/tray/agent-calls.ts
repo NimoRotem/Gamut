@@ -4,6 +4,7 @@ import { calledSessionState } from '@renderer/components/agents/called-agent-ava
 import { sessionQuery } from '@renderer/hooks/query-options'
 import { resolveRouteAgentId } from '@renderer/hooks/use-agents'
 import { invokeAgentDef } from '@shared/lib/tools/x-agent-tools/definition'
+import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
 import { isTurnStartingUserMessage } from '@renderer/components/messages/pending-message'
 
 import { INVOKE_AGENT_TOOL, invokedSessionResult } from '@shared/lib/services/x-agent/invoked-session-schema'
@@ -22,6 +23,20 @@ export interface AgentCallEntry {
   pending: boolean
   /** The call's own reported status, `running` or the target's final state, when it returned one. */
   reportedStatus: string | null
+}
+
+/** Only the invocation on the approval card is blocked. Other tools can run in parallel. */
+export function awaitingInvokeApproval(
+  requests: PendingUserInputRequest[] | undefined, toolUseId: string, slug: string | undefined, prompt: string,
+): boolean {
+  return requests?.some(request => {
+    if (request.kind !== 'x_agent_review' || !request.blocking || request.autoApproved) return false
+    const review = request.payload.xAgent
+    if (review?.operation !== 'invoke') return false
+    if (review.toolUseId) return review.toolUseId === toolUseId
+    // Older hosts only supply the target and the first 200 characters of the prompt.
+    return !!slug && review.targetAgentSlug === slug && review.preview?.trim() === prompt.trim().slice(0, 200).trimEnd()
+  }) ?? false
 }
 
 /** A follow-up already names its session, but until delivery it describes the previous turn. */

@@ -26,7 +26,7 @@ export type { SubagentRef } from './subagent-metadata'
  * (`live()`, `sessions.live()`): reads consumed together are taken together,
  * and a read → decide → write is one op, so no state changes between them.
  */
-import type { XAgentFileTransfer, XAgentRuntime } from '@shared/lib/proxy/x-agent-review'
+import type { XAgentReviewRequest } from '@shared/lib/proxy/x-agent-review'
 import type { AgentAvatar } from '@shared/lib/types/agent-avatar'
 import type {
   ContainerInfo,
@@ -882,16 +882,7 @@ export interface ReviewOps {
   request(details: ReviewRequest, options: { id: string; recheck?: boolean }): Promise<ReviewOutcome>
   /** `AgentReviews.requestXAgent` with this agent as the caller. */
   requestXAgent(
-    request: {
-      targetAgentSlug: string
-      targetAgentName: string
-      operation: 'list' | 'read' | 'invoke' | 'create'
-      preview?: string
-      fileTransfer?: XAgentFileTransfer
-      runtime?: XAgentRuntime
-      /** The session the call came from, when the request named one. */
-      callerSessionId?: string
-    },
+    request: XAgentReviewRequest,
     options: { id: string },
   ): Promise<ReviewOutcome>
   /** `AgentReviews.withdraw`: the caller is gone; close the card. */
