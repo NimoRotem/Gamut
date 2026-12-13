@@ -41,6 +41,7 @@ import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 import { SettingsHeaderActions } from './settings-page'
 import { PresetNumberSelect } from './preset-number-select'
 import { AgentImageSelect } from './agent-image-select'
+import { useStopRunningAgents } from '@renderer/hooks/use-stop-running-agents'
 
 function formatMinutes(minutes: number): string {
   if (minutes % 60 !== 0) return `${minutes} minutes`
@@ -106,6 +107,7 @@ const RUNTIME_SETTINGS: Record<string, RuntimeSettingField[]> = {
 export function RuntimeTab() {
   const { data: settings, isLoading } = useSettings()
   const { data: hasRunningAgents, isError: runningAgentsCheckFailed } = useHasRunningAgents()
+  const { stopAll, isStopping } = useStopRunningAgents()
   const updateSettings = useUpdateSettings()
   const startRunner = useStartRunner()
   const restartRunner = useRestartRunner()
@@ -491,9 +493,12 @@ export function RuntimeTab() {
       {hasRunningAgents && (
         <div className="flex items-start gap-2 p-3 text-sm bg-yellow-500/10 border border-yellow-500/20 rounded-card">
           <AlertCircle className="h-4 w-4 text-yellow-500 mt-0.5 shrink-0" />
-          <p className="text-yellow-700 dark:text-yellow-400">
+          <p className="flex-1 text-yellow-700 dark:text-yellow-400">
             Some settings cannot be changed while agents are running. Stop all agents to modify container runtime or resource limits.
           </p>
+          <Button size="sm" variant="soft" className="shrink-0" disabled={isStopping} onClick={() => void stopAll()}>
+            {isStopping ? 'Stopping…' : 'Stop all'}
+          </Button>
         </div>
       )}
 
