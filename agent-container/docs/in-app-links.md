@@ -41,7 +41,7 @@ browser host).
 | `voice` | Voice | Everyone | "Voice Provider", "API Key", "Default Voice", "Speed", "Hold sound in voice mode" |
 | `usage` | Usage | Everyone | "Usage period", spend and token charts, "Breakdown" |
 | `skillsets` | Skillsets | Admins | Add, refresh, or remove skillset repositories; "Repository token (optional)" |
-| `web` | Web Search | Admins | "Web provider" (Gamut / Native / Exa / Parallel / Context.dev / You.com / Tavily / Firecrawl / Keenable), "Exa API Key (optional)", "Context.dev API Key", "You.com API Key (optional)", "Tavily API Key (optional)", "Firecrawl API Key (optional)", "Keenable API Key (optional)", "Allowed sites", "Blocked sites" |
+| `web` | Web Search | Admins | "Web provider" (Gamut / Exa / Parallel / You.com / Tavily / Firecrawl / Keenable / Context.dev / Native), "Exa API Key (optional)", "You.com API Key (optional)", "Tavily API Key (optional)", "Firecrawl API Key (optional)", "Keenable API Key (optional)", "Context.dev API Key", "Save and switch", "Allowed sites", "Blocked sites" |
 | `browser` | Browser Use | Admins | "Browser Agent Model", "Max Browser Tabs", Password Managers, "Browser host" (Container (built-in) / Google Chrome / Browserbase / Platform); under Google Chrome: "Headless Mode"; under Browserbase or Platform: "Advanced Stealth Mode", "Enable Proxies", "Operating System" |
 | `computer-use` | Computer Use | Admins, local app only | "Persistent Permissions" |
 | `capabilities` | Subagents | Admins | "Launch policies" for Task-tool subagents and Workflow multi-agent runs, the global default; an agent's owners can override it on the agent home |

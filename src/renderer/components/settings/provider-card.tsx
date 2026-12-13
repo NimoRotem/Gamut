@@ -10,6 +10,8 @@ interface ProviderCardProps {
   nameSuffix?: ReactNode
   description?: ReactNode
   selected: boolean
+  /** Show setup before a provider with a required key can be selected. */
+  expanded?: boolean
   disabled?: boolean
   disabledReason?: string
   onSelect: () => void
@@ -24,6 +26,7 @@ export function ProviderCard({
   nameSuffix,
   description,
   selected,
+  expanded = selected,
   disabled = false,
   disabledReason,
   onSelect,
@@ -81,16 +84,16 @@ export function ProviderCard({
         </div>
       </div>
 
-      {/* Expanded settings area when selected */}
+      {/* Expanded settings area */}
       <div
         className={`grid transition-all duration-200 ease-in-out ${
-          selected && children ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
+          expanded && children ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
         }`}
       >
         <div className="overflow-hidden">
-          {/* Only mount when selected: a collapsed grid-rows-[0fr] still leaves
+          {/* Only mount when expanded: a collapsed grid-rows-[0fr] still leaves
               inputs in the DOM and keyboard tab order, so render conditionally. */}
-          {selected && children && (
+          {expanded && children && (
             <div className="px-4 pb-6 pt-5 border-t border-border/50">{children}</div>
           )}
         </div>

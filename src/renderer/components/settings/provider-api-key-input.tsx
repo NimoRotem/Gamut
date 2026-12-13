@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Label } from '@renderer/components/ui/label'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -14,7 +14,7 @@ import {
 import { PasswordInput } from '@renderer/components/ui/password-input'
 import { RequestError } from '@shared/lib/tools/requests/request-error'
 import { cn } from '@shared/lib/utils/cn'
-import { useSettings, useUpdateSettings } from '@renderer/hooks/use-settings'
+import { useSettings, useUpdateSettings, type UpdateSettingsParams } from '@renderer/hooks/use-settings'
 import { apiFetch } from '@renderer/lib/api'
 import { AlertTriangle, Check, Loader2 } from 'lucide-react'
 import type { ApiKeyStatus, LlmProviderId } from '@shared/lib/config/settings'
@@ -31,12 +31,15 @@ interface ProviderApiKeyInputProps {
   validationEndpoint?: string
   /** Build the validation request body. Receives the trimmed key. Defaults to `{ provider, apiKey }`. */
   validationBody?: (apiKey: string) => Record<string, unknown>
+  /** Commit a pending provider choice in the same write as its validated key. */
+  settingsOnSave?: UpdateSettingsParams
   showSourceIndicator?: boolean
   showNotConfiguredAlert?: boolean
   showHelpText?: boolean
   showRemoveButton?: boolean
   /** Whether to show a confirmation dialog before removing. */
   showRemoveConfirm?: boolean
+  removeDescription?: string
   /** Custom help text node. When provided, replaces the default help text. */
   helpText?: ReactNode
   /** Custom label for the validate button. Defaults to "Save" (validation
@@ -57,11 +60,13 @@ export function ProviderApiKeyInput({
   apiKeyStatusKey,
   validationEndpoint = '/api/settings/validate-llm-key',
   validationBody,
+  settingsOnSave,
   showSourceIndicator = true,
   showNotConfiguredAlert = true,
   showHelpText = true,
   showRemoveButton = true,
   showRemoveConfirm = true,
+  removeDescription,
   helpText,
   validateButtonLabel = 'Save',
   disabled = false,
@@ -75,6 +80,8 @@ export function ProviderApiKeyInput({
   const [validationResult, setValidationResult] = useState<{ valid: boolean; error?: string } | null>(null)
   const [isRemoving, setIsRemoving] = useState(false)
   const [showRemoveDialog, setShowRemoveDialog] = useState(false)
+  const pendingSelection = useRef<AbortController | null>(null)
+  useEffect(() => () => pendingSelection.current?.abort(), [])
 
   const statusMap = settings?.apiKeyStatus as Record<string, ApiKeyStatus> | undefined
   const apiKeyStatus: ApiKeyStatus | undefined = statusMap?.[apiKeyStatusKey ?? providerId]
@@ -88,20 +95,26 @@ export function ProviderApiKeyInput({
       const body = validationBody
         ? validationBody(apiKeyInput.trim())
         : { provider: providerId, apiKey: apiKeyInput.trim() }
+      // Leaving setup for a different provider must invalidate any late validation response.
+      const controller = settingsOnSave ? new AbortController() : null
+      pendingSelection.current = controller
       const res = await apiFetch(validationEndpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        signal: controller?.signal,
       })
       const result = await res.json()
-      setValidationResult(result)
+      if (controller?.signal.aborted) return
 
       if (result.valid) {
         await updateSettings.mutateAsync({
+          ...settingsOnSave,
           apiKeys: { [apiKeySettingsField]: apiKeyInput.trim() },
         })
         setApiKeyInput('')
       }
+      setValidationResult(result)
     } catch {
       setValidationResult({ valid: false, error: 'Failed to validate API key' })
     } finally {
@@ -268,7 +281,7 @@ export function ProviderApiKeyInput({
             <AlertDialogHeader>
               <AlertDialogTitle>Remove Saved Key</AlertDialogTitle>
               <AlertDialogDescription>
-                Are you sure you want to remove the saved API key? This will disable agent features until a new key is configured.
+                {removeDescription ?? 'Are you sure you want to remove the saved API key? This will disable agent features until a new key is configured.'}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

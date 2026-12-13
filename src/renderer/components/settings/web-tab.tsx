@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@renderer/components/ui/select'
 import { useSettings, useUpdateSettings } from '@renderer/hooks/use-settings'
 import { usePlatformAuthStatus } from '@renderer/hooks/use-platform-auth'
@@ -33,12 +34,6 @@ const WEB_PROVIDERS: {
     docsUrl: 'https://docs.parallel.ai/integrations/mcp/search-mcp',
   },
   {
-    value: 'context',
-    label: 'Context.dev',
-    note: 'Web search with relevant Highlights. Requires a Context.dev API key. Agents read pages with native WebFetch.',
-    docsUrl: 'https://docs.context.dev/search/overview',
-  },
-  {
     value: 'youcom',
     label: 'You.com',
     note: 'Up to 100 searches a day without a key. Add an API key to use your You.com account’s billing and rate limits. Agents read pages with native WebFetch.',
@@ -63,6 +58,12 @@ const WEB_PROVIDERS: {
     docsUrl: 'https://docs.keenable.ai',
   },
   {
+    value: 'context',
+    label: 'Context.dev',
+    note: 'Context.dev receives search queries and uses credits from your account. Requires an API key. Agents read pages with native WebFetch.',
+    docsUrl: 'https://docs.context.dev/search/overview',
+  },
+  {
     value: 'native',
     label: 'Native',
     note: 'Uses the model provider’s native search and the agent’s built-in WebFetch. Native search support varies by model.',
@@ -77,6 +78,21 @@ export function WebTab() {
 
   const selected: WebProviderId = settings?.webProvider ?? 'native'
   const isDefault = settings?.webProviderIsDefault ?? true
+  const [settingUpContext, setSettingUpContext] = useState(false)
+  const contextConfigured = settings?.apiKeyStatus?.context?.isConfigured
+  useEffect(() => {
+    if (contextConfigured || selected === 'context') setSettingUpContext(false)
+  }, [contextConfigured, selected])
+
+  function selectProvider(provider: WebProviderId) {
+    if (provider === 'context' && !contextConfigured) {
+      setSettingUpContext(true)
+      return
+    }
+    setSettingUpContext(false)
+    if (settingUpContext && provider === selected) return
+    updateSettings.mutate({ webProvider: provider })
+  }
 
   return (
     <div className="space-y-6">
@@ -119,9 +135,10 @@ export function WebTab() {
                   </>
                 }
                 selected={isSelected}
+                expanded={isSelected || (provider.value === 'context' && settingUpContext)}
                 disabled={gated || isLoading}
                 disabledReason={gated ? 'Requires Gamut account' : undefined}
-                onSelect={() => updateSettings.mutate({ webProvider: provider.value })}
+                onSelect={() => selectProvider(provider.value)}
               >
                 {provider.value !== 'native' && (
                   <div className="space-y-4">
@@ -164,11 +181,15 @@ export function WebTab() {
                         providerId="context"
                         label="Context.dev API Key"
                         apiKeySettingsField="contextApiKey"
-                        apiKeyStatusKey="context"
                         validationEndpoint="/api/settings/validate-web-key"
-                        validationBody={(apiKey) => ({ provider: 'context', apiKey })}
+                        settingsOnSave={isSelected ? undefined : { webProvider: 'context' }}
+                        validateButtonLabel={isSelected ? 'Save' : 'Save and switch'}
                         envVarName="CONTEXT_DEV_API_KEY"
-                        helpText="Saving a key runs a search and uses Context credits."
+                        showNotConfiguredAlert={isSelected}
+                        helpText={isSelected
+                          ? 'Saving a key runs a one-result search and uses a credit.'
+                          : 'Your current provider stays active until you save a valid key. Verification uses one search credit.'}
+                        removeDescription="Web search will use the CONTEXT_DEV_API_KEY environment variable if set. Otherwise it will return to the default provider."
                         placeholder="Enter your Context.dev API key"
                       />
                     ) : provider.value === 'youcom' ? (

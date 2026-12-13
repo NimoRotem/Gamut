@@ -17,6 +17,5 @@ export const ContextSearchResponseSchema = z.object({
     url: httpUrl,
     title: z.string(),
     description: z.string(),
-    highlights: z.object({ code: z.string(), highlights: z.array(z.string()).nullish() }).optional(),
   })),
 })

@@ -19,7 +19,7 @@ import webSearch from './web-search'
 const KEY = "fixture-'\\-key"
 const API = 'https://api.context.dev/v1/web/search'
 const nativeFetch = globalThis.fetch
-const hit = { url: 'https://example.org/guide', title: 'Guide', description: 'Basic excerpt', highlights: { code: 'SUCCESS', highlights: ['Relevant passage'] } }
+const hit = { url: 'https://example.org/guide', title: 'Guide', description: 'Basic excerpt' }
 let fixture: Server
 let fixtureUrl: string
 let mode: string
@@ -40,10 +40,13 @@ beforeAll(async () => {
     if (mode === 'many') payload = { results: Array.from({ length: 30 }, (_, i) => ({ ...hit, url: `https://example.org/${i}` })) }
     if (mode === 'policy') payload = { results: [hit, { ...hit, url: 'https://blocked.test/page' }] }
     if (mode === 'domains') payload = { results: [hit, { ...hit, url: 'https://docs.example.org/guide' }, { ...hit, url: 'https://other.test/guide' }, { ...hit, url: 'https://example.org.evil.test/guide' }] }
-    if (mode === 'highlight-failure') payload = { results: [{ ...hit, highlights: { code: 'TIMEOUT', highlights: null } }] }
-    if (mode === 'highlight-omitted-payload') payload = { results: [{ ...hit, highlights: { code: 'TIMEOUT' } }] }
-    if (mode === 'highlight-whitespace') payload = { results: [{ ...hit, highlights: { code: 'SUCCESS', highlights: ['  ', '\n\t'] } }] }
-    if (mode === 'missing-highlights') payload = { results: [{ url: hit.url, title: hit.title, description: hit.description }] }
+    if (mode === 'long-description') payload = { results: [{ ...hit, description: 'a'.repeat(1000) }] }
+    if (mode === 'dominant-source') {
+      const { excludeDomains, numResults } = calls[0].body
+      const excluded = Array.isArray(excludeDomains) && excludeDomains.includes('blocked.test')
+      const first = { ...hit, url: 'https://blocked.test/post' }
+      payload = { results: (excluded ? [hit] : [...Array(25).fill(first), hit]).slice(0, Number(numResults)) }
+    }
     if (mode === 'unsafe') payload = { results: [{ ...hit, url: `https://user:${encodeURIComponent(KEY)}@example.org` }] }
     if (mode === 'non-http') payload = { results: [{ ...hit, url: 'file:///etc/passwd' }] }
     if (mode === 'partial') payload = { results: [hit], partial: true }
@@ -99,9 +102,11 @@ it('routes a saved Context choice through the native factory, HTTP transport and
   expect(activeWebFetchProviderFrom(await getSettings())).toBeNull()
   const response = await request({ query: 'search fixture', numResults: 2 })
   expect(response.status).toBe(200)
-  expect(await response.json()).toEqual({ hits: [{ url: hit.url, title: hit.title, snippet: 'Relevant passage' }], warnings: ['1 result removed by your allowed-sites policy'] })
+  expect(await response.json()).toEqual({ hits: [{ url: hit.url, title: hit.title, snippet: hit.description }], warnings: ['1 result removed by your allowed-sites policy'] })
   expect(calls).toHaveLength(1)
-  expect(calls[0].body).toMatchObject({ query: 'search fixture', numResults: 10, highlightsOptions: { enabled: true } })
+  expect(calls[0].body).toMatchObject({ query: 'search fixture', numResults: 2, descriptionMaxCharacters: 800 })
+  expect(calls[0].body).not.toHaveProperty('highlightsOptions')
+  expect(calls[0].body).not.toHaveProperty('markdownOptions')
   expect(new Headers(calls[0].init.headers).get('Authorization')).toBe(`Bearer ${KEY}`)
   expect(calls[0].init.redirect).toBe('manual')
 })
@@ -123,7 +128,7 @@ it.each([1, 5, 25, 100])('bounds the API count and locally returns the requested
   const response = await request({ query: 'count fixture', numResults: count })
   expect(response.status).toBe(200)
   expect((await response.json()).hits).toHaveLength(Math.min(count, 25))
-  expect(calls[0].body.numResults).toBe(Math.max(10, Math.min(count, 25)))
+  expect(calls[0].body.numResults).toBe(Math.min(count, 25))
 })
 
 it('keeps empty search distinct from a failed response', async () => { mode = 'empty'; const response = await request(); expect(response.status).toBe(200); expect(await response.json()).toEqual({ hits: [] }) })
@@ -139,13 +144,22 @@ it.each(['partial', 'partial-null', 'partial-zero', 'partial-string', 'malformed
   expect(visible).not.toContain('ZodError')
 })
 
-it.each(['highlight-failure', 'missing-highlights', 'highlight-omitted-payload', 'highlight-whitespace'])('labels %s instead of presenting basic descriptions as Highlights', async (scenario) => {
-  mode = scenario
-  const response = await request()
-  expect(response.status).toBe(200)
-  const body = await response.json()
-  expect(body.hits[0].snippet).toBe('Basic excerpt')
-  expect(body.warnings.join(' ')).toMatch(/highlight/i)
+it('validates the supplied key with one basic result, even when another key is already saved', async () => {
+  const provider = findWebProvider('context')!
+  expect(await provider.validateKey('')).toMatchObject({ valid: false })
+  expect(await provider.validateKey('replacement')).toEqual({ valid: true })
+  expect(calls).toHaveLength(1)
+  expect(new Headers(calls[0].init.headers).get('Authorization')).toBe('Bearer replacement')
+  expect(calls[0].body.numResults).toBe(1)
+  expect(calls[0].body).not.toHaveProperty('highlightsOptions')
+  expect(calls[0].body).not.toHaveProperty('markdownOptions')
+})
+
+it('caps descriptions even when the response exceeds the requested snippet length', async () => {
+  mode = 'long-description'
+  const body = await (await request()).json()
+  expect(body.hits[0].snippet).toHaveLength(800)
+  expect(body.warnings).toBeUndefined()
 })
 
 it.each([401, 403, 429, 500])('reports HTTP%i without reflecting a provider error body', async (status) => {
@@ -180,20 +194,65 @@ it('fails a pinned missing key instead of using anonymous search', async () => {
   expect((await response.json()).error).toMatch(/API key/i)
 })
 
-it('rejects overlong queries, exact dates and path filters without billing an unsupported request', async () => {
-  for (const body of [{ query: '𐐷'.repeat(501) }, { query: 'test', startPublishedDate: '2026-01-01' }, { query: 'test', includeDomains: ['example.org/path'] }]) {
+it('rejects overlong queries and invalid date ranges before billing', async () => {
+  for (const body of [
+    { query: '𐐷'.repeat(501) },
+    { query: 'test', startPublishedDate: '2026-02-30' },
+    { query: 'test', startPublishedDate: '2026-01-02', endPublishedDate: '2026-01-01' },
+    { query: 'test', endPublishedDate: 'not-a-date' },
+  ]) {
     expect((await request(body)).status).toBe(502)
   }
   expect(calls).toHaveLength(0)
 })
 
-it('forwards only bare domains and enforces include/exclude intent locally', async () => {
+it.each([
+  [0.5, 'last_24_hours'], [3, 'last_week'], [14, 'last_month'], [120, 'last_year'], [400, undefined],
+] as const)('uses a covering freshness window for a start %d days ago and labels the dates as unverified', async (days, freshness) => {
+  const startPublishedDate = new Date(Date.now() - days * 86_400_000).toISOString()
+  const endPublishedDate = new Date().toISOString().slice(0, 10)
+  const response = await request({ query: 'updates', startPublishedDate, endPublishedDate })
+  expect(response.status).toBe(200)
+  expect(calls[0].body.freshness).toBe(freshness)
+  expect(calls[0].body.query).toContain(startPublishedDate)
+  expect(calls[0].body.query).toContain(endPublishedDate)
+  expect((await response.json()).warnings.join(' ')).toMatch(/cannot verify exact publication dates/i)
+})
+
+it('passes an end-only constraint without adding an unrelated freshness window', async () => {
+  const response = await request({ query: 'archives', endPublishedDate: '2021-01-01' })
+  expect(response.status).toBe(200)
+  expect(calls[0].body.freshness).toBeUndefined()
+  expect(calls[0].body.query).toContain('Published on or before 2021-01-01.')
+})
+
+it('keeps a full-length query intact and reports that the dates did not fit', async () => {
+  const query = 'a'.repeat(500)
+  const response = await request({ query, endPublishedDate: '2021-01-01' })
+  expect(calls[0].body.query).toBe(query)
+  expect((await response.json()).warnings.join(' ')).toMatch(/dates did not fit/)
+})
+
+it('avoids a billed search for a range entirely in the future', async () => {
+  const response = await request({ query: 'upcoming', startPublishedDate: '9999-01-01' })
+  expect(await response.json()).toEqual({ hits: [] })
+  expect(calls).toHaveLength(0)
+})
+
+it('excludes a dominant source upstream before limiting to one result', async () => {
+  mode = 'dominant-source'
+  const response = await request({ query: 'guide', excludeDomains: ['blocked.test'], numResults: 1 })
+  expect(calls[0].body).toMatchObject({ numResults: 1, excludeDomains: ['blocked.test'] })
+  expect((await response.json()).hits).toMatchObject([{ url: hit.url }])
+})
+
+it('forwards both domain lists and rechecks the returned hosts locally', async () => {
   mode = 'domains'
   const response = await request({ query: 'domain fixture', includeDomains: ['example.org'], excludeDomains: ['other.test'], numResults: 5 })
   expect(response.status).toBe(200)
   expect((await response.json()).hits.map((x: { url: string }) => x.url)).toEqual(['https://example.org/guide', 'https://docs.example.org/guide'])
   expect(calls[0].body.includeDomains).toEqual(['example.org'])
-  expect(calls[0].body.excludeDomains).toBeUndefined()
+  expect(calls[0].body.excludeDomains).toEqual(['other.test'])
 })
 
 it('model domain exclusions cover the host and subdomains, not suffix-spoof hosts', async () => {
@@ -201,7 +260,23 @@ it('model domain exclusions cover the host and subdomains, not suffix-spoof host
   const response = await request({ query: 'domain fixture', excludeDomains: ['example.org'], numResults: 5 })
   expect(response.status).toBe(200)
   expect((await response.json()).hits.map((x: { url: string }) => x.url)).toEqual(['https://other.test/guide', 'https://example.org.evil.test/guide'])
-  expect(calls[0].body.excludeDomains).toBeUndefined()
+  expect(calls[0].body.excludeDomains).toEqual(['example.org'])
+})
+
+it('narrows wildcard includes upstream and keeps only subdomains locally', async () => {
+  mode = 'domains'
+  const response = await request({ query: 'guide', includeDomains: ['*.Example.org'] })
+  expect(calls[0].body.includeDomains).toEqual(['example.org'])
+  expect((await response.json()).hits).toMatchObject([{ url: 'https://docs.example.org/guide' }])
+})
+
+it('keeps the apex for wildcard exclusions and still sends bare exclusions', async () => {
+  mode = 'domains'
+  const response = await request({ query: 'guide', excludeDomains: ['*.example.org', 'OTHER.test'] })
+  expect(calls[0].body.excludeDomains).toEqual(['other.test'])
+  const body = await response.json()
+  expect(body.hits).toMatchObject([{ url: hit.url }, { url: 'https://example.org.evil.test/guide' }])
+  expect(body.warnings).toContain('Results outside the requested domains were removed.')
 })
 
 it('operator bare-host policy stays exact and distinct from model domain intent', async () => {
@@ -212,7 +287,7 @@ it('operator bare-host policy stays exact and distinct from model domain intent'
   expect((await response.json()).hits.map((x: { url: string }) => x.url)).toEqual(['https://docs.example.org/guide', 'https://other.test/guide', 'https://example.org.evil.test/guide'])
 })
 
-it.each(['*.example.org', 'https://example.org', 'example.org/path'])('rejects unsupported domain form %s without widening it', async (domain) => {
+it.each(['*example.org', 'https://example.org', 'example.org/path'])('rejects unsupported domain form %s without widening it', async (domain) => {
   const response = await request({ query: 'domain fixture', excludeDomains: [domain] })
   expect(response.status).toBe(502)
   expect(calls).toHaveLength(0)

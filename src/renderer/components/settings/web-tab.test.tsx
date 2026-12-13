@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { apiFetch } from '@renderer/lib/api'
 
 Element.prototype.scrollIntoView = vi.fn()
 Element.prototype.hasPointerCapture = vi.fn(() => false)
@@ -10,6 +11,7 @@ Element.prototype.releasePointerCapture = vi.fn()
 const useSettingsMock = vi.fn()
 const useUpdateSettingsMock = vi.fn()
 const mutateMock = vi.fn()
+const mutateAsyncMock = vi.fn()
 const platformAuthMock = vi.fn()
 
 vi.mock('@renderer/hooks/use-settings', () => ({
@@ -21,18 +23,17 @@ vi.mock('@renderer/hooks/use-platform-auth', () => ({
   usePlatformAuthStatus: () => platformAuthMock(),
 }))
 
-vi.mock('./provider-api-key-input', () => ({
-  ProviderApiKeyInput: ({ layout, label, showNotConfiguredAlert = true }: {
-    layout?: 'stacked' | 'rows'
-    label: string
-    showNotConfiguredAlert?: boolean
-  }) => (
-    <div data-testid="api-key-input" data-layout={layout ?? 'stacked'}>
-      {label}
-      {showNotConfiguredAlert && ' (not configured alert)'}
-    </div>
-  ),
-}))
+vi.mock('@renderer/lib/api', () => ({ apiFetch: vi.fn() }))
+vi.mock(import('./provider-api-key-input'), async (importOriginal) => {
+  const { ProviderApiKeyInput } = await importOriginal()
+  return {
+    ProviderApiKeyInput: (props) => (
+      <div data-testid="api-key-input" data-layout={props.layout ?? 'stacked'}>
+        <ProviderApiKeyInput {...props} />
+      </div>
+    ),
+  }
+})
 
 import { WebTab } from './web-tab'
 
@@ -42,6 +43,7 @@ function setup(options?: {
   webFetchMode?: 'provider' | 'native'
   webAllowedSites?: string[]
   webBlockedSites?: string[]
+  contextConfigured?: boolean
   connected?: boolean
 }) {
   useSettingsMock.mockReturnValue({
@@ -52,6 +54,7 @@ function setup(options?: {
       webFetchMode: options?.webFetchMode,
       webAllowedSites: options?.webAllowedSites,
       webBlockedSites: options?.webBlockedSites,
+      apiKeyStatus: { context: { isConfigured: !!options?.contextConfigured, source: options?.contextConfigured ? 'env' : 'none' } },
     },
   })
   platformAuthMock.mockReturnValue({ data: { connected: options?.connected ?? false } })
@@ -60,7 +63,7 @@ function setup(options?: {
 describe('WebTab', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    useUpdateSettingsMock.mockReturnValue({ mutate: mutateMock })
+    useUpdateSettingsMock.mockReturnValue({ mutate: mutateMock, mutateAsync: mutateAsyncMock })
   })
 
   it('shows saved tags, adds sites by button or Enter, and saves removals', async () => {
@@ -209,7 +212,8 @@ describe('WebTab', () => {
     setup({ webProvider: 'exa', webProviderIsDefault: false, connected: false })
     render(<WebTab />)
     expect(screen.getByText(/No key needed up to Exa’s free limit/)).toBeInTheDocument()
-    expect(screen.getByTestId('api-key-input')).toHaveTextContent(/^Exa API Key \(optional\)$/)
+    expect(screen.getByLabelText('Exa API Key (optional)')).toBeInTheDocument()
+    expect(screen.queryByText(/No API key configured/)).not.toBeInTheDocument()
   })
 
   it('selects Tavily without a Gamut account and shows an optional key field', async () => {
@@ -308,15 +312,56 @@ describe('WebTab', () => {
     expect(screen.getByTestId('api-key-input')).toHaveAttribute('data-layout', 'stacked')
   })
 
-  it('offers Context neutrally with a required key and leaves page reading Native', async () => {
-    setup({ webProvider: 'context', webProviderIsDefault: false, connected: false })
+  it('keeps the active selection through a rejected key and saves a valid key and selection in one write', async () => {
+    setup({ webProvider: 'native' })
     const user = userEvent.setup()
     render(<WebTab />)
-    const card = screen.getByTestId('web-provider-card-context')
-    expect(card).toBeInTheDocument()
-    expect(screen.getByText(/Context.dev API Key/)).toBeInTheDocument()
-    expect(screen.queryByLabelText('Read pages with')).not.toBeInTheDocument()
+    const context = screen.getByRole('radio', { name: /Context.dev/ })
+    await user.click(context)
+    expect(mutateMock).not.toHaveBeenCalled()
+    expect(context).not.toBeChecked()
+    const field = screen.getByLabelText('Context.dev API Key')
+    vi.mocked(apiFetch).mockResolvedValueOnce(Response.json({ valid: false, error: 'Rejected key' }))
+    await user.type(field, 'bad')
+    const save = screen.getByRole('button', { name: 'Save and switch' })
+    await user.click(save)
+    expect(await screen.findByText(/Rejected key/)).toBeVisible()
+    expect(screen.getByRole('radio', { name: /^Native/ })).toBeChecked()
+    expect(mutateAsyncMock).not.toHaveBeenCalled()
+
+    vi.mocked(apiFetch).mockResolvedValueOnce(Response.json({ valid: true }))
+    await user.clear(field)
+    await user.type(field, ' good ')
+    await user.click(save)
+    expect(apiFetch).toHaveBeenLastCalledWith('/api/settings/validate-web-key', expect.objectContaining({
+      body: JSON.stringify({ provider: 'context', apiKey: 'good' }),
+    }))
+    expect(mutateAsyncMock).toHaveBeenCalledExactlyOnceWith({ webProvider: 'context', apiKeys: { contextApiKey: 'good' } })
+  })
+
+  it('ignores a late validation response after choosing another provider', async () => {
+    setup({ webProvider: 'native' })
+    const user = userEvent.setup()
+    render(<WebTab />)
+    const validation = Promise.withResolvers<Response>()
+    vi.mocked(apiFetch).mockReturnValueOnce(validation.promise)
     await user.click(screen.getByRole('radio', { name: /Context.dev/ }))
+    await user.type(screen.getByLabelText('Context.dev API Key'), 'good')
+    await user.click(screen.getByRole('button', { name: 'Save and switch' }))
+    await user.click(screen.getByRole('radio', { name: /^Parallel/ }))
+    await act(async () => { validation.resolve(Response.json({ valid: true })) })
+    expect(mutateMock).toHaveBeenCalledExactlyOnceWith({ webProvider: 'parallel' })
+    expect(mutateAsyncMock).not.toHaveBeenCalled()
+  })
+
+  it('selects an already configured Context immediately and leaves page reading native', async () => {
+    setup({ webProvider: 'native', contextConfigured: true })
+    const { rerender } = render(<WebTab />)
+    await userEvent.click(screen.getByRole('radio', { name: /Context.dev/ }))
     expect(mutateMock).toHaveBeenCalledWith({ webProvider: 'context' })
+    setup({ webProvider: 'context', webProviderIsDefault: false, contextConfigured: true })
+    rerender(<WebTab />)
+    expect(screen.getByText('Using environment variable')).toBeVisible()
+    expect(screen.queryByLabelText('Read pages with')).not.toBeInTheDocument()
   })
 })
