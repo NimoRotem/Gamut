@@ -3,7 +3,6 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Dialog, DialogContent } from '@renderer/components/ui/dialog'
-import type { PublicSlackDelivery } from '@shared/lib/chat-integrations/public'
 import { makeChatIntegration } from './test-factories'
 import { fakeLoginWindow } from '@renderer/test/fake-login-window'
 
@@ -24,7 +23,7 @@ vi.mock('@renderer/lib/api', () => {
   return { apiFetch, apiJson: async (url: string) => (await apiFetch(url)).json() }
 })
 vi.mock('@renderer/lib/oauth-popup', () => import('@renderer/test/fake-login-window'))
-import { SlackConnectionSettings, SlackSetup } from './slack-setup'
+import { SlackSetup } from './slack-setup'
 import { slackBackgroundColor } from './slack-app-identity'
 import { SlackAppAppearanceCard } from './slack-app-appearance'
 import { avatarSource } from '@renderer/components/agents/agent-avatar/avatar-source'
@@ -48,6 +47,20 @@ const goTo = (name: string) => fireEvent.click(screen.getByRole('button', { name
 const step = () => screen.getByTestId('integration-setup-step')
 
 describe('SlackSetup', () => {
+  it('resumes a by-hand setup after the app was created, keeps its saved options, and finishes the saved row', async () => {
+    const saved = makeChatIntegration({ id: 'int-5', provider: 'slack', status: 'disconnected', hasCredentials: false, settings: { onlyMentioned: false },
+      slack: { botTokenSaved: false, appTokenSaved: false, signingSecretSaved: false, webhook: { url: 'https://relay.test/v1/hooks/whep_5', status: 'pending' } } })
+    render(<Dialog open><DialogContent><SlackSetup agentSlug="a" onClose={onClose} integration={saved} /></DialogContent></Dialog>, { wrapper })
+    fireEvent.change(await screen.findByLabelText('Signing Secret'), { target: { value: 'secret' } })
+    expect(step()).toHaveAttribute('data-step', '2')
+    fireEvent.change(screen.getByLabelText('Bot Token'), { target: { value: 'xoxb-1' } })
+    goTo('Review settings')
+    expect(screen.getByRole('switch', { name: /Only respond when @mentioned/ })).not.toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+    await waitFor(() => expect(state.requests).toHaveLength(1))
+    expect(state.requests[0]).toMatchObject({ url: '/api/agent-integrations/int-5', method: 'PATCH' })
+  })
+
   it('sends an explicit off for threading turned off at setup, so the server default does not turn it back on', async () => {
     setup()
     fireEvent.click(await screen.findByTestId('slack-create-app'))
@@ -252,25 +265,6 @@ describe('SlackSetup', () => {
     expect(step()).toHaveAttribute('data-step', '4')
     expect(step()).toHaveTextContent('and set the background color')
     expect(screen.getByText(color)).toBeInTheDocument()
-  })
-})
-
-describe('SlackConnectionSettings', () => {
-  const integration = (delivery: Partial<PublicSlackDelivery>) => makeChatIntegration({ id: 'int-9', name: 'Helper', provider: 'slack',
-    slack: { botTokenSaved: false, appTokenSaved: false, signingSecretSaved: false, webhook: { url: 'https://relay.test/v1/hooks/whep_1', status: 'pending' }, ...delivery } })
-
-  it('finishes an installation whose app setup stopped partway', async () => {
-    render(<SlackConnectionSettings integration={integration({})} />, { wrapper })
-    expect(screen.getByRole('link', { name: 'Create app in Slack' }).getAttribute('href')).toContain('manifest_json=')
-    fireEvent.change(screen.getByLabelText('Signing Secret'), { target: { value: 'secret' } })
-    fireEvent.change(screen.getByLabelText('Bot Token'), { target: { value: 'xoxb-1' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
-    await waitFor(() => expect(state.requests).toEqual([{ url: '/api/agent-integrations/int-9', method: 'PATCH', body: { status: 'active', config: { botToken: 'xoxb-1', signingSecret: 'secret' } } }]))
-  })
-
-  it('shows nothing once the app is connected', () => {
-    const { container } = render(<SlackConnectionSettings integration={integration({ botTokenSaved: true })} />, { wrapper })
-    expect(container).toBeEmptyDOMElement()
   })
 })
 

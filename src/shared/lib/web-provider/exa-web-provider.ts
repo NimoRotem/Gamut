@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import type { ApiKeySettings } from '../config/settings'
 import { NonRetryableError } from '../utils/retry'
 import { BaseWebProvider, TransientStatusError, type WebProviderSettings } from './base-web-provider'
 import { ExaContentsResponseSchema } from './exa-contents-response-schema'
@@ -143,8 +142,6 @@ export class ExaWebProvider extends BaseWebProvider {
   readonly id: WebProviderId = 'exa'
   readonly name = 'Exa'
 
-  protected readonly settingsKeyField: keyof ApiKeySettings = 'exaApiKey'
-  protected readonly envVarName = 'EXA_API_KEY'
 
   async search(query: string, opts: WebSearchOptions, settings?: WebProviderSettings): Promise<WebSearchResponse> {
     const apiKey = await this.apiKeyFor(settings)

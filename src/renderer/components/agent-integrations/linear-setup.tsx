@@ -19,15 +19,16 @@ import type { IntegrationSetupProps } from './setup-types'
 import { useIntegrationSetupName } from './use-integration-setup-name'
 
 /** OAuth changes the connection step, while the setup frame remains shared. */
-export function LinearSetupForm({ agentSlug, onClose, initial }: IntegrationSetupProps) {
+export function LinearSetupForm({ agentSlug, onClose, initial, integration: resumed }: IntegrationSetupProps) {
   const { data: agent } = useAgent(agentSlug)
-  const name = useIntegrationSetupName(agent?.name || agentSlug, initial?.name, 80)
+  const name = useIntegrationSetupName(agent?.name || agentSlug, resumed?.name ?? initial?.name, 80)
   const displayName = name.effective
   const setup = useAgentIntegrationSetup(agentSlug, 'linear', displayName || undefined)
   const create = useCreateAgentIntegration()
   const authorization = useAuthorizeAgentIntegration()
   const { open: openLogin, close: closeLogin } = useLoginWindow()
-  const [created, setCreated] = useState<PublicAgentIntegration | null>(null)
+  const [created, setCreated] = useState<PublicAgentIntegration | null>(resumed ?? null)
+  const resumedLinear = resumed && isPublicLinearIntegration(resumed) ? resumed.linear : undefined
   const integrationId = created?.id ?? null
   const { data: refreshed, error: refreshError } = useAgentIntegration(integrationId)
   const integration = refreshed ?? created
@@ -35,11 +36,12 @@ export function LinearSetupForm({ agentSlug, onClose, initial }: IntegrationSetu
   const [clientId, setClientId] = useState('')
   const [clientSecret, setClientSecret] = useState('')
   const [webhookSecret, setWebhookSecret] = useState('')
-  const [credentialsSaved, setCredentialsSaved] = useState(false)
+  const [credentialsSaved, setCredentialsSaved] = useState(!!resumedLinear?.canReconnect)
   const [authUrl, setAuthUrl] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [step, setStep] = useState(0)
+  // Resumed at the keys, or with them saved, at Connect.
+  const [step, setStep] = useState(!resumedLinear ? 0 : resumedLinear.canReconnect && resumedLinear.webhook ? 2 : 1)
   // Linear's form has been opened from here: the step's own button has done its job and gives way to Next.
   const [openedDirectName, setOpenedDirectName] = useState<string | null>(null)
   const connecting = useRef(false)

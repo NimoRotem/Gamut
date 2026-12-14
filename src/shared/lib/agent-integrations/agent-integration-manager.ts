@@ -15,6 +15,7 @@ import { containerPendingInputsSchema, integrationRequestEventSchema } from './r
 import { IntegrationNeedsAttentionError, type AgentIntegration } from './agent-integration'
 import type { AgentIntegrationRecord, IntegrationStatus, IntegrationInputEvent, IntegrationInputResult, IntegrationRoute, IntegrationSessionContext, IntegrationOutput, IntegrationResponseEvent, PreparedIntegrationInput } from './types'
 import { agentIntegrationRegistry, type AgentIntegrationRegistry } from './registry'
+import type { IntegrationProviderSetup } from './setup-types'
 import { integrationRelays } from './relay-transport'
 import type { IntegrationRelayHost, IntegrationTransport } from './transport'
 import { type AgentReference, agents, type AgentOperations, type SessionEvent } from '@shared/lib/agent-actor'
@@ -22,6 +23,7 @@ import { answeredWayLabel, pickLoginWay } from '@shared/lib/browser-vault/login-
 import { deliveryFailure } from '@shared/lib/agent-actor/delivery-errors'
 import {
   listStartupIntegrations,
+  listIntegrations,
   getIntegration,
   updateIntegrationStatus,
   getIntegrationSession,
@@ -47,6 +49,8 @@ import { buildOutboundChatNotice } from '@shared/lib/utils/outbound-chat-message
 import type { CreateSessionOptions } from '@shared/lib/container/types'
 import { continuationPrompt } from './continuation-prompt'
 import { answerSetupRequests } from './setup-request'
+import { clearCompletedChannel } from './finished-setup'
+import { toPublicAgentIntegration } from './serialization'
 // ── Sentry helpers ─────────────────────────────────────────────────────
 
 const COMPONENT = 'agent-integration'
@@ -220,6 +224,10 @@ export class AgentIntegrationManager implements Service {
   // resume follow-ups) can overlap when a connect hangs; this keeps any one
   // integration from being torn down by one pass while another is mid-connect.
   private reconcilingIds: Set<string> = new Set()
+  // Setups waiting on someone outside Gamut with a provider check in flight: a stuck check holds up only its own setup.
+  private finishingIds: Set<string> = new Set()
+  // Setups whose last check failed: reported once until a check succeeds.
+  private failedFinishIds: Set<string> = new Set()
   // Per-integration lifecycle generation. Every PUBLIC lifecycle mutation
   // (add/remove/pause/resume — and config update, which is remove+add) bumps
   // it; background work (rebuilds, in-flight connects) captures the value up
@@ -401,6 +409,8 @@ export class AgentIntegrationManager implements Service {
     for (const timer of this.retryTimers.values()) clearTimeout(timer)
     this.retryTimers.clear()
     this.reconcilingIds.clear()
+    this.finishingIds.clear()
+    this.failedFinishIds.clear()
     this.generations.clear()
     this.connecting.clear()
     this.lostVersions.clear()
@@ -1233,6 +1243,7 @@ export class AgentIntegrationManager implements Service {
   // ── Health monitoring ───────────────────────────────────────────────
 
   private async runHealthChecks(): Promise<void> {
+    await this.finishWaitingSetups()
     for (const session of [...this.chatSessions.values()]) {
       const starts = this.sessionStarts
       if (await this.isSettled(session)) {
@@ -1254,6 +1265,33 @@ export class AgentIntegrationManager implements Service {
     }
 
     await this.reconcileIntegrations({ force: false })
+  }
+
+  /** A setup waiting on someone outside Gamut connects once its provider confirms they acted. */
+  private async finishWaitingSetups(): Promise<void> {
+    for (const row of await listIntegrations()) {
+      if (!this.isRunning) return
+      const setup = this.registry.getDefinition(row.provider) ? this.registry.getProvider(row.provider).setup : undefined
+      if (!setup?.finish || row.status === 'paused' || this.finishingIds.has(row.id)) continue
+      this.finishingIds.add(row.id)
+      background(this.finishSetup(row, setup.finish)
+        .then(() => this.failedFinishIds.delete(row.id), (error) => {
+          if (!this.failedFinishIds.has(row.id)) reportError(error, 'finish-setup', { integrationId: row.id, provider: row.provider })
+          this.failedFinishIds.add(row.id)
+        })
+        .finally(() => this.finishingIds.delete(row.id)), { name: 'integration-manager.finish-setup' })
+    }
+  }
+
+  private async finishSetup(record: AgentIntegrationRecord, finish: NonNullable<IntegrationProviderSetup['finish']>): Promise<void> {
+    // A pause, delete or edit during the check owns the integration from then on.
+    const generation = this.generationOf(record.id)
+    if (await finish(record) !== 'finished') return
+    const row = await getIntegration(record.id)
+    // A stop clears generations: the resume then leaves the row active for the next start.
+    if (!row || row.status === 'paused' || this.pausedIds.has(row.id) || (this.isRunning && this.generationOf(row.id) !== generation)) return
+    clearCompletedChannel(toPublicAgentIntegration(row))
+    await this.resumeIntegration(row.id)
   }
 
   /**

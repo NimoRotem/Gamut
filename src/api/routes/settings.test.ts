@@ -2027,6 +2027,38 @@ describe('settings route', () => {
       expect(mockUpdateSettings.mock.calls[0][0].webProvider).toBe('platform')
     })
 
+    describe('Context.dev key and selection', () => {
+      beforeEach(() => { vi.stubEnv('CONTEXT_DEV_API_KEY', '') })
+      afterEach(() => { vi.unstubAllEnvs() })
+
+      it('does not displace the active provider with an unconfigured one', async () => {
+        mockGetSettings.mockReturnValue({ ...defaultSettings(), webProvider: 'exa' })
+        expect((await putSettings({ webProvider: 'context' })).status).toBe(400)
+        expect((await putSettings({ webProvider: 'context', apiKeys: { contextApiKey: '  ' } })).status).toBe(400)
+        expect(mockUpdateSettings).not.toHaveBeenCalled()
+      })
+
+      it('saves and selects together, then restores automatic selection when the last key is removed', async () => {
+        const saved = await (await putSettings({ webProvider: 'context', apiKeys: { contextApiKey: 'fixture-key' } })).json()
+        expect(saved).toMatchObject({
+          webProvider: 'context', webFetchMode: 'native', webProviderIsDefault: false,
+          apiKeyStatus: { context: { isConfigured: true, source: 'settings' } },
+        })
+        expect(JSON.stringify(saved)).not.toContain('fixture-key')
+        const removed = await (await putSettings({ apiKeys: { contextApiKey: '' } })).json()
+        expect(removed).toMatchObject({ webProviderIsDefault: true, apiKeyStatus: { context: { isConfigured: false } } })
+        expect(removed.webProvider).not.toBe('context')
+      })
+
+      it('allows an environment key to activate Context and to take over when a saved key is removed', async () => {
+        vi.stubEnv('CONTEXT_DEV_API_KEY', 'env-fixture')
+        expect((await putSettings({ webProvider: 'context' })).status).toBe(200)
+        await putSettings({ apiKeys: { contextApiKey: 'override' } })
+        const removed = await (await putSettings({ apiKeys: { contextApiKey: '' } })).json()
+        expect(removed).toMatchObject({ webProvider: 'context', apiKeyStatus: { context: { source: 'env' } } })
+      })
+    })
+
     it('returns saved web site lists after editing and reopening settings', async () => {
       const lists = { webAllowedSites: ['example.com'], webBlockedSites: ['*.example.net'] }
       const saved = await putSettings(lists)

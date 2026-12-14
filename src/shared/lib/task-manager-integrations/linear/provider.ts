@@ -24,10 +24,12 @@ export const linearProvider: IntegrationProvider = {
   serialize(record): PublicLinearIntegration {
     const { config: _config, ...fields } = record
     const linear = publicLinearIntegration(record as ChatIntegration)
-    return { ...fields, provider: 'linear', hasCredentials: linear.authorized,
+    const connectedBefore = !!parseTaskJson(linearConfigSchema, record.config).authorizedAt
+    return { ...fields, provider: 'linear', hasCredentials: linear.authorized, connectedBefore,
       settings: { runOnStatusChange: linear.runOnStatusChange },
       healthMessage: linear.outbound.message ?? undefined,
-      reconnectRequired: linear.authorizationState === 'reconnect_needed',
+      // Before its first authorization it is unfinished setup, not a lost connection.
+      reconnectRequired: linear.authorizationState === 'reconnect_needed' && connectedBefore,
       authorizationPendingUntil: linear.authorizationPendingUntil, refreshIntervalMs: 30000, linear }
   },
   async updateSettings(record, input) {

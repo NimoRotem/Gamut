@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AppSettings } from './settings'
+import { WEB_PROVIDER_KEYS, webProviderKey, type WebApiKeyProviderId } from '../web-provider/api-keys'
 import {
   applySettingsPatch,
   settingsPatchSchema,
@@ -56,7 +57,13 @@ function currentSettings(): AppSettings {
   }
 }
 
+function hasWebProviderKey(id: WebApiKeyProviderId, settings: AppSettings) {
+  const key = webProviderKey(id)
+  return !!key && !!settings.apiKeys?.[key.field]
+}
+
 const applyContext: SettingsApplyContext = {
+  hasWebProviderKey,
   now: new Date('2026-08-03T12:34:56.000Z'),
   getProviderDefaultModels: vi.fn(() => ({
     summarizerModel: 'new-haiku',
@@ -67,6 +74,7 @@ const applyContext: SettingsApplyContext = {
 }
 
 const transitionContext: SettingsTransitionContext = {
+  hasWebProviderKey,
   hasRunningAgents: false,
   hostTotalMemoryBytes: 64 * 1024 ** 3,
   supportsCustomAgentImage: (runner) => runner !== 'lambda-microvm',
@@ -249,6 +257,29 @@ describe('validateSettingsTransition', () => {
       context: { ...transitionContext, ...context },
     })
   }
+
+  it.each(WEB_PROVIDER_KEYS)('uses the declared key policy for $id', ({ id, field, requiresApiKey }) => {
+    const before = currentSettings()
+    const problems = problemsFor(before, { webProvider: id })
+    expect(problems.map(p => p.status)).toEqual(requiresApiKey ? [400] : [])
+
+    const setup = { webProvider: id, apiKeys: { [field]: 'fixture' } }
+    expect(problemsFor(before, setup)).toEqual([])
+    const active = applySettingsPatch(before, parsePatch(setup), applyContext)
+    const cleared = applySettingsPatch(active, parsePatch({ apiKeys: { [field]: '' } }), applyContext)
+    expect(cleared.webProvider).toBe(requiresApiKey ? undefined : id)
+    expect(active.webProvider).toBe(id)
+  })
+
+  it('keeps a pin with missing credentials through unrelated edits and respects an explicit replacement', () => {
+    const before: AppSettings = { ...currentSettings(), webProvider: 'context' }
+    const unrelated = { apiKeys: { exaApiKey: '' } }
+    expect(problemsFor(before, unrelated)).toEqual([])
+    expect(applySettingsPatch(before, unrelated, applyContext).webProvider).toBe('context')
+    const remove = { apiKeys: { contextApiKey: '' } }
+    expect(problemsFor(before, { ...remove, webProvider: 'context' })).toMatchObject([{ status: 400 }])
+    expect(applySettingsPatch(before, { ...remove, webProvider: 'native' }, applyContext).webProvider).toBe('native')
+  })
 
   it('allows an unchanged merged resource limit while agents are running', () => {
     expect(

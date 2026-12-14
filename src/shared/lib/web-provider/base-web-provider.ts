@@ -1,7 +1,5 @@
-import { getSettings, type ApiKeySettings, type ApiKeyStatus, type AppSettings } from '../config/settings'
-
-/** The settings a web provider's credentials come from. */
-export type WebProviderSettings = Pick<AppSettings, 'apiKeys' | 'platformAuth'>
+import { getSettings, type ApiKeyStatus, type AppSettings } from '../config/settings'
+import { webProviderKey } from './api-keys'
 import { NonRetryableError, withRetry } from '../utils/retry'
 import type {
   WebFetchOptions,
@@ -10,6 +8,9 @@ import type {
   WebSearchOptions,
   WebSearchResponse,
 } from './types'
+
+/** The settings a web provider's credentials come from. */
+export type WebProviderSettings = Pick<AppSettings, 'apiKeys' | 'platformAuth'>
 
 // Shared host limits for every web vendor (search + fetch). Vendors bill per request and native
 // tools have implicit resilience that a vendor swap removes (§13), so all vendors get one retry on
@@ -39,9 +40,7 @@ export class TransientStatusError extends Error {
 }
 
 /**
- * Host-side base for a swappable web vendor. The credential plumbing
- * (settingsKeyField / envVarName / getApiKeyStatus / getEffectiveApiKey) is a verbatim copy of
- * BaseLlmProvider / BaseVoiceProvider — settings take precedence over env. The shared transport
+ * Host-side base for a swappable web vendor. Saved keys take precedence over env. The shared transport
  * (timeout + retry + status classification) and key validation live here too; a concrete vendor
  * only builds its request and maps its response.
  *
@@ -53,8 +52,6 @@ export class TransientStatusError extends Error {
 export abstract class BaseWebProvider {
   abstract readonly name: string
   abstract readonly id: WebProviderId
-  protected abstract readonly settingsKeyField: keyof ApiKeySettings | undefined
-  protected abstract readonly envVarName: string | undefined
 
   /**
    * Run a ranked web search and return normalized hits. Throws on a whole-request failure.
@@ -73,15 +70,19 @@ export abstract class BaseWebProvider {
     return this.apiKeyStatusFrom(await getSettings())
   }
 
+  private configuredKey(settings: WebProviderSettings) {
+    const key = webProviderKey(this.id)
+    if (!key) return undefined
+    const saved = settings.apiKeys?.[key.field]
+    const value = saved || process.env[key.env]
+    if (!value || (key.requiresApiKey && !value.trim())) return undefined
+    return { value, source: saved ? 'settings' : 'env' } as const
+  }
+
   /** {@link getApiKeyStatus} from settings the caller already read. */
   apiKeyStatusFrom(settings: WebProviderSettings): ApiKeyStatus {
-    if (this.settingsKeyField && settings.apiKeys?.[this.settingsKeyField]) {
-      return { isConfigured: true, source: 'settings' }
-    }
-    if (this.envVarName && process.env[this.envVarName]) {
-      return { isConfigured: true, source: 'env' }
-    }
-    return { isConfigured: false, source: 'none' }
+    const key = this.configuredKey(settings)
+    return { isConfigured: !!key, source: key?.source ?? 'none' }
   }
 
   /** Get the effective API key (settings take precedence over env var). */
@@ -91,9 +92,7 @@ export abstract class BaseWebProvider {
 
   /** {@link getEffectiveApiKey} from settings the caller already read. */
   effectiveApiKeyFrom(settings: WebProviderSettings): string | undefined {
-    const fromSettings = this.settingsKeyField ? settings.apiKeys?.[this.settingsKeyField] : undefined
-    if (fromSettings) return fromSettings
-    return this.envVarName ? process.env[this.envVarName] : undefined
+    return this.configuredKey(settings)?.value
   }
 
   /** The effective key from `settings` when the caller read them, else read now. */

@@ -16,6 +16,10 @@ export const githubConfigSchema = z.object({
   installation: z.object({ id: z.number().int().positive(), account: githubSlugSchema, botId: z.number().int().positive() }).optional(),
   authorizationVersion: z.string().optional(),
   authorizationError: z.string().optional(),
+  /** First successful install: a later failure reads as reconnect, an earlier one as unfinished setup. */
+  connectedAt: z.number().optional(),
+  /** A non-owner asked the organization's owners to install the app. */
+  installationRequested: z.boolean().optional(),
   pending: z.object({ stateHash: z.string(), expiresAt: z.number(), phase: z.enum(['manifest', 'installation']), claimed: z.boolean().default(false) }).optional(),
   mcp: z.object({ available: z.boolean(), checkedAt: z.number(), tools: githubToolsSchema.optional() }).optional(),
 })

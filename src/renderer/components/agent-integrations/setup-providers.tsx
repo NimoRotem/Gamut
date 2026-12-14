@@ -18,7 +18,7 @@ import { IMessageIntegrationMessage } from './messages/imessage-message'
 import { IMessageDeliveryCard } from './imessage-delivery-card'
 import { TelegramDeliveryCard } from './telegram-delivery-card'
 import { SlackDeliveryCard } from './slack-delivery-card'
-import { SlackConnectionSettings, SlackSetup } from './slack-setup'
+import { SlackSetup } from './slack-setup'
 import { SlackAppAppearanceCard } from './slack-app-appearance'
 import { LinearIntegrationMessage } from './messages/linear-message'
 import { RecallSetupForm } from './recall-setup-form'
@@ -45,7 +45,7 @@ export const integrationSetupProviders: readonly IntegrationSetupProvider[] = [
     <ChatIntegrationSettingsCard {...props} />
     <SlackDeliveryCard integration={props.integration} />
     <SlackAppAppearanceCard integration={props.integration} />
-  </>), Setup: SlackSetup, ConnectionSettings: SlackConnectionSettings },
+  </>), Setup: SlackSetup },
   { slug: 'teams', label: 'Microsoft Teams', description: 'Talk to this agent in Microsoft Teams.',
     Setup: TeamsSetup, Settings: ChatIntegrationSettingsCard, ConnectionSettings: TeamsConnectionSettings, Message: TeamsIntegrationMessage },
   chatProvider('imessage', 'iMessage', IMessageIntegrationMessage, props => <>
