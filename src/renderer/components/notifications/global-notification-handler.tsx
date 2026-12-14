@@ -738,8 +738,8 @@ export function GlobalNotificationHandler() {
           }
 
           case 'session_updated': {
-            // A pending wake can be created, cancelled or fired while viewing
-            // another session. Update the sidebar and any cached session detail.
+            // Wakes and waits can change while viewing another session.
+            // Update the sidebar and any cached session detail.
             const agentSlug = data.agentSlug as string | undefined
             const sessionId = data.sessionId as string | undefined
             if (agentSlug) {

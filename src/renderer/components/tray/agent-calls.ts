@@ -5,13 +5,10 @@ import { sessionQuery } from '@renderer/hooks/query-options'
 import { resolveRouteAgentId } from '@renderer/hooks/use-agents'
 import { invokeAgentDef } from '@shared/lib/tools/x-agent-tools/definition'
 import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
-import { isTurnStartingUserMessage } from '@renderer/components/messages/pending-message'
 
 import { INVOKE_AGENT_TOOL, invokedSessionResult } from '@shared/lib/services/x-agent/invoked-session-schema'
 
-export interface AgentCallEntry {
-  /** One row per called session, or per call still waiting for its session id. */
-  key: string
+interface AgentCallEntry {
   toolUseId: string
   /** The called agent: the call's `slug`, or this session's own agent when it named none. */
   slug: string
@@ -19,10 +16,6 @@ export interface AgentCallEntry {
   sessionId: string | null
   /** What this session last asked of it. */
   prompt: string
-  /** Neither the tool result nor a matching delivery receipt has arrived. */
-  pending: boolean
-  /** The call's own reported status, `running` or the target's final state, when it returned one. */
-  reportedStatus: string | null
 }
 
 /** Only the invocation on the approval card is blocked. Other tools can run in parallel. */
@@ -52,7 +45,7 @@ export function invokedSessionQuery(slug: string, sessionId: string | null | und
 /** A receipt may beat session_active. Ignore the cached idle while that first read is in flight. */
 export function invocationState(
   query: UseQueryResult<ApiSession>,
-  { pending, reportedStatus }: Pick<AgentCallEntry, 'pending' | 'reportedStatus'>,
+  { pending, reportedStatus }: { pending: boolean; reportedStatus: string | null },
   currentTurn: boolean,
 ) {
   if (pending) return 'working'
@@ -63,50 +56,30 @@ export function invocationState(
 }
 
 /**
- * The conversations a session started or continued with other agents through
- * invoke_agent, most recent first, each called session once at its latest
- * message. `since` limits it to the messages from that index on (the current
- * turn, say). Failed calls are left out: no conversation came of them.
+ * Invocations from newest to oldest, including those whose result has not
+ * arrived. Each can supply the prompt on an open wait.
  */
 export function collectAgentCalls(
   messages: ApiMessageOrBoundary[] | undefined,
   selfSlug: string,
-  since = 0,
 ): AgentCallEntry[] {
   if (!messages) return []
-  const byKey = new Map<string, AgentCallEntry>()
-  for (let index = since; index < messages.length; index++) {
-    const message = messages[index]
+  const calls: AgentCallEntry[] = []
+  for (const message of messages) {
     if (message.type !== 'assistant' && message.type !== 'user') continue
     for (const call of message.toolCalls ?? []) {
       if (call.name !== INVOKE_AGENT_TOOL || call.isError) continue
       const input = invokeAgentDef.parseInput(call.input)
       const result = invokedSessionResult(call.result)
-      const sessionId = result?.sessionId ?? input.session_id ?? null
-      const slug = input.slug ?? selfSlug
-      const key = sessionId ? `${slug}:${sessionId}` : `pending:${call.id}`
-      // Re-inserting moves the session to the end, which is the newest.
-      byKey.delete(key)
-      byKey.set(key, {
-        key, toolUseId: call.id,
-        slug,
-        sessionId,
+      calls.push({
+        toolUseId: call.id,
+        slug: input.slug ?? selfSlug,
+        sessionId: result?.sessionId ?? null,
         prompt: (input.prompt ?? '').trim(),
-        pending: call.result == null,
-        reportedStatus: result?.status ?? null,
       })
     }
   }
-  return [...byKey.values()].reverse()
-}
-
-/** Where the current turn begins: the last message a person sent that started one. */
-export function currentTurnStart(messages: ApiMessageOrBoundary[] | undefined): number {
-  if (!messages) return 0
-  for (let index = messages.length - 1; index >= 0; index--) {
-    if (isTurnStartingUserMessage(messages[index])) return index
-  }
-  return 0
+  return calls.reverse()
 }
 
 /**

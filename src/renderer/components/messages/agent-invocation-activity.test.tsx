@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { applySessionActivityStatus } from '@renderer/lib/agent-cache'
+import { invalidateSnapshot } from '@renderer/lib/query-snapshot'
 import { apiJson } from '@renderer/lib/api'
 import { createAssistantMessage, createToolCall, createUserMessage } from '@renderer/test/factories'
 import { INVOKE_AGENT_TOOL } from '@shared/lib/services/x-agent/invoked-session-schema'
@@ -18,7 +19,7 @@ vi.mock('@renderer/hooks/use-message-stream', () => ({
 vi.mock('@renderer/hooks/use-session-subagents', () => ({ useSessionSubagents: () => ({}) }))
 vi.mock('@renderer/hooks/use-settings', () => ({ useSettings: () => ({}) }))
 
-it.each(['new call', 'follow-up', 'older host'])('keeps an invocation out of the working list until approval (%s)', async scenario => {
+it.each(['new call', 'follow-up', 'older host'])('keeps an invocation out of the working list until the wait opens (%s)', async scenario => {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })
   const caller = { slug: 'caller', name: 'Caller' }
   const prompt = 'Please reply with just: ping'
@@ -40,7 +41,7 @@ it.each(['new call', 'follow-up', 'older host'])('keeps an invocation out of the
   client.setQueryData(['messages', 'parent', caller.slug], {
     messages: [createUserMessage(), createAssistantMessage({ toolCalls: [call] })], nextCursor: null,
   })
-  client.setQueryData(requests, [review])
+  client.setQueryData(requests, [])
   render(
     <QueryClientProvider client={client}>
       <ToolCallItem toolCall={call} agentSlug="caller" sessionId="parent" isSessionActive />
@@ -49,19 +50,20 @@ it.each(['new call', 'follow-up', 'older host'])('keeps an invocation out of the
   )
 
   const header = within(screen.getByTestId('invoke-agent-row'))
-  expect(screen.getByText('Waiting for input...')).toBeVisible()
+  expect(screen.queryByTestId('agent-call-activity-row')).toBeNull()
+  act(() => { client.setQueryData(requests, [review]) })
+  expect(await screen.findByText('Waiting for input...')).toBeVisible()
   expect(screen.queryByTestId('agent-call-activity-row')).toBeNull()
   expect(header.getByLabelText('Waiting for input')).toBeVisible()
 
   // Another call to the same agent can still be awaiting approval after ours is allowed.
   const other = { ...review, id: 'other', payload: { xAgent: { ...review.payload.xAgent, toolUseId: 'other' } } }
   act(() => { client.setQueryData(requests, scenario === 'older host' ? [] : [other]) })
-  const row = await screen.findByTestId('agent-call-activity-row')
-  expect(within(row).getByLabelText('Working')).toBeVisible()
-  expect(header.getByLabelText('Working')).toBeVisible()
+  expect(await header.findByLabelText('Working')).toBeVisible()
+  expect(screen.queryByTestId('agent-call-activity-row')).toBeNull()
 })
 
-it.each(['receipt', 'tool result'])('keeps a follow-up working through delivery by %s and checks it off only after its wait closes', async delivery => {
+it.each(['receipt', 'tool result'])('requires an open wait even if the %s arrives first, and checks off the wait when it closes', async delivery => {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })
   const caller = { slug: 'caller', name: 'Caller' }
   const child = { agentSlug: 'analyst', sessionId: 'existing' }
@@ -72,8 +74,12 @@ it.each(['receipt', 'tool result'])('keeps a follow-up working through delivery 
     input: { slug: 'analyst', session_id: 'existing', prompt: 'Check again' }, result: undefined,
   })
   const receipt = { ...child, prompt: 'Check again', calledAt: '2025-01-01T00:00:02Z' }
-  const live = Promise.withResolvers<{ isActive: boolean }>()
-  vi.mocked(apiJson).mockReset().mockReturnValue(live.promise)
+  const wait = { ...child, waitId: 'w', openedAt: receipt.calledAt, toolUseId: call.id }
+  let waitingOn: Array<typeof wait> = []
+  let childActive = true
+  vi.mocked(apiJson).mockReset().mockImplementation(async path => (
+    path === '/api/agents/caller/sessions/parent' ? { waitingOn } : { isActive: childActive }
+  ))
   client.setQueryData(['agents'], [caller, { slug: child.agentSlug, name: 'Analyst' }])
   client.setQueryData(['agents', caller.slug], caller)
   client.setQueryData(['pending-user-requests', caller.slug, 'parent'], [])
@@ -87,16 +93,16 @@ it.each(['receipt', 'tool result'])('keeps a follow-up working through delivery 
       <AgentActivityIndicator agentSlug="caller" sessionId="parent" />
     </QueryClientProvider>
   )
+  const user = createUserMessage()
   const transcript = (toolCall: typeof call) => client.setQueryData(['messages', 'parent', 'caller'], {
-    messages: [createUserMessage(), createAssistantMessage({ toolCalls: [toolCall] })], nextCursor: null,
+    messages: [user, createAssistantMessage({ toolCalls: [toolCall] })], nextCursor: null,
   })
   transcript(call)
   const view = render(thread(call))
   const row = () => screen.getByTestId('agent-call-activity-row')
   const header = screen.getByTestId('invoke-agent-row')
   // The target still reports the previous turn. No new delivery or wait yet.
-  expect(row()).not.toHaveTextContent('✓')
-  expect(within(row()).getByLabelText('Working')).toBeVisible()
+  expect(screen.queryByTestId('agent-call-activity-row')).toBeNull()
   expect(within(header).getByLabelText('Working')).toBeVisible()
   expect(apiJson).not.toHaveBeenCalled()
 
@@ -110,21 +116,22 @@ it.each(['receipt', 'tool result'])('keeps a follow-up working through delivery 
     view.rerender(thread(delivered))
   }
   await waitFor(() => expect(apiJson).toHaveBeenCalledWith('/api/agents/analyst/sessions/existing'))
-  expect(row()).not.toHaveTextContent('✓')
+  expect(screen.queryByTestId('agent-call-activity-row')).toBeNull()
   expect(within(header).getByLabelText('Working')).toBeVisible()
 
-  await act(async () => { live.resolve({ isActive: true }) })
-  act(() => {
-    client.setQueryData(parentKey, { waitingOn: [{ ...child, waitId: 'w', openedAt: receipt.calledAt }] })
-  })
+  // The session_updated handler refreshes the caller's detail snapshot.
+  waitingOn = [wait]
+  await act(() => invalidateSnapshot(client, ['session', 'parent']))
   await screen.findByRole('button', { name: 'Stop waiting for Analyst' })
   expect(within(row()).getByLabelText('Working')).toBeVisible()
 
+  childActive = false
   act(() => { applySessionActivityStatus(client, child.agentSlug, child.sessionId, { isActive: false }) })
   await waitFor(() => expect(within(row()).getByLabelText('Paused')).toBeVisible())
   expect(row()).not.toHaveTextContent('✓')
   expect(within(header).getByLabelText('Idle')).toBeVisible()
 
-  act(() => { client.setQueryData(parentKey, { waitingOn: [] }) })
+  waitingOn = []
+  await act(() => invalidateSnapshot(client, ['session', 'parent']))
   await waitFor(() => expect(row()).toHaveTextContent('✓'))
 })

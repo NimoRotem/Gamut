@@ -4,7 +4,7 @@ import { useMessages, useSendMessage, useUploadFile, useUploadFolder, useInterru
 import { useMessageStream } from '@renderer/hooks/use-message-stream'
 import { labelBackgroundTasks } from '@renderer/lib/background-task-label'
 import { StopSessionDialog } from './stop-session-dialog'
-import { useWaitedOnAgentCalls } from '@renderer/hooks/use-turn-agent-calls'
+import { useWaitedOnAgentCalls } from '@renderer/hooks/use-waited-on-agent-calls'
 import { WifiOff } from 'lucide-react'
 import { useIsOnline } from '@renderer/context/connectivity-context'
 import { useUser } from '@renderer/context/user-context'
