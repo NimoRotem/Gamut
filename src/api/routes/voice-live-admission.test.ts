@@ -28,7 +28,7 @@ vi.mock('../middleware/auth', () => ({
   getAgentId: (c: Context) => c.get('agentId'),
 }))
 // The route reads the settings once per request: the selected provider and the capability policies.
-vi.mock('@shared/lib/config/settings', () => ({ getSettings: async () => ({ voice: { sttProvider: mocks.selected }, agentCapabilities: {} }) }))
+vi.mock('@shared/lib/config/settings', () => ({ getSettings: async () => ({ voice: { routing: { stt: mocks.selected, tts: mocks.selected, conversation: mocks.selected } }, agentCapabilities: {} }) }))
 vi.mock('@shared/lib/voice', () => ({
   getVoiceProvider: (id: string) => ({
     id,

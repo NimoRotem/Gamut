@@ -92,8 +92,7 @@ test.describe('read-aloud at the live edge', () => {
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
-          configured: true,
-          supportsTts: true,
+          capabilities: { stt: true, tts: true, conversation: 'chained' },
           voices: [{ id: 'aura-2-thalia-en', label: 'Thalia', description: 'Clear, confident, energetic' }],
           defaultVoice: 'aura-2-thalia-en',
         }),

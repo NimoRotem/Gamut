@@ -32,6 +32,8 @@ import { useUnreadNotificationCount } from '@renderer/hooks/use-notifications'
 import { usePlatformUnreadCount } from '@renderer/hooks/use-platform-notifications'
 import { useUserSettings } from '@renderer/hooks/use-user-settings'
 import { WEBHOOK_RELAY_QUERY_KEY } from '@renderer/hooks/use-webhook-relay'
+import { VOICE_CONNECTIONS_QUERY_KEY } from '@renderer/hooks/use-voice-connections'
+import { VOICE_CONNECTIONS_CHANGED } from '@shared/lib/voice/connection-types'
 import {
   agentDetailQueryKeys,
   applyDashboardRuntimeStatus,
@@ -356,6 +358,13 @@ export function GlobalNotificationHandler() {
 
           case 'session_mention_withdrawn': {
             invalidateNotificationCaches(queryClient, typeof data.agentSlug === 'string' ? data.agentSlug : undefined)
+            break
+          }
+
+          case VOICE_CONNECTIONS_CHANGED: {
+            // A voice model download moved on, or a model landed or went (`capabilities`).
+            queryClient.invalidateQueries({ queryKey: VOICE_CONNECTIONS_QUERY_KEY })
+            if (data.capabilities) queryClient.invalidateQueries({ queryKey: ['voice-configured'] })
             break
           }
 

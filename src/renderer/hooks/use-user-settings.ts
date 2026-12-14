@@ -1,7 +1,10 @@
 import { useCallback } from 'react'
 import { apiFetch } from '@renderer/lib/api'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import type { UserSettingsData, UserSettingsWrite } from '@shared/lib/services/user-settings-service'
+import type { UserSettingsResponse, UserSettingsWrite } from '@shared/lib/services/user-settings-service'
+
+/** The settings as the API answers them (one active read-aloud voice, `voice.ttsVoice`). */
+type UserSettingsData = UserSettingsResponse
 
 export type { UserSettingsData, UserSettingsWrite }
 

@@ -18,7 +18,6 @@ interface GlobalSettingsSnapshot {
   customEnvVars: Record<string, string>
   shareAnalytics: boolean
   voice?: {
-    sttProvider?: VoiceProvider
     routing?: { stt: VoiceProvider | null; tts: VoiceProvider | null; conversation: VoiceProvider | 'chained' | null }
   }
 }
@@ -325,21 +324,32 @@ test.describe('Settings persistence', () => {
     }
   })
 
+  const OPENAI_VOICE = { stt: 'openai', tts: 'openai', conversation: 'openai' } as const
+
   test('Voice tab: the three provider selections persist independently', async ({ page, request }) => {
-    await saveSettings(request, { voice: { sttProvider: 'openai' }, apiKeys: { openaiApiKey: 'sk-e2e-voice' } })
-    await page.route('**/api/settings/validate-stt-key', route => route.fulfill({ json: { valid: true } }))
+    await saveSettings(request, { voice: { routing: OPENAI_VOICE }, apiKeys: { openaiApiKey: 'sk-e2e-voice' } })
+    // The connection save tries a key with the vendor on the host, which the
+    // browser cannot mock: stand in for an accepted save by storing the key as
+    // it would (voice-connections.test.ts covers the save itself).
+    await page.route('**/api/voice/connections/deepgram', async (route) => {
+      if (route.request().method() !== 'PUT') return route.continue()
+      await saveSettings(request, { apiKeys: { deepgramApiKey: 'deepgram-e2e-voice' } })
+      await route.fulfill({ json: { id: 'deepgram', name: 'Deepgram', roles: { stt: { ready: true }, tts: { ready: true } }, credential: { source: 'settings', envVar: 'DEEPGRAM_API_KEY' } } })
+    })
     await appPage.reload()
+    const deepgram = page.locator('[data-testid="voice-connection-deepgram"]')
 
     try {
       await openSettings(page)
       await goToTab(page, 'voice')
 
       await expect(page.locator('#stt-provider')).toContainText('OpenAI')
-      // Connect the second provider before selecting it. Saving a key keeps all three choices.
+      // Connect the second provider before selecting it, in its own section. Saving a key keeps all three choices.
+      await expect(deepgram).toContainText('No API key')
+      await page.locator('[data-testid="voice-connection-deepgram"] > button').click()
       await page.locator('#deepgram-api-key').fill('deepgram-e2e-voice')
-      const keySave = waitForSettingsSave(page)
-      await page.getByRole('button', { name: 'Validate & save' }).click()
-      await keySave
+      await deepgram.getByRole('button', { name: 'Save' }).click()
+      await expect(deepgram).toContainText('API key saved')
       await expect(page.locator('#stt-provider')).toContainText('OpenAI')
 
       const savePromise = waitForSettingsSave(page)
@@ -347,7 +357,8 @@ test.describe('Settings persistence', () => {
       await savePromise
 
       await expect(page.locator('#stt-provider')).toContainText('Deepgram')
-      await expect(page.locator('#deepgram-api-key')).toBeVisible()
+      // Its section names the role it now serves.
+      await expect(deepgram).toContainText('Speech-to-text')
       await expect(page.locator('#tts-provider')).toContainText('OpenAI')
       await expect(page.locator('#conversation-provider')).toContainText('OpenAI')
       const modeSave = waitForSettingsSave(page)
@@ -358,10 +369,9 @@ test.describe('Settings persistence', () => {
       await openSettings(page)
       await goToTab(page, 'voice')
       await expect(page.locator('#stt-provider')).toContainText('Deepgram')
-      await expect(page.locator('#deepgram-api-key')).toBeVisible()
+      await expect(deepgram).toContainText('API key saved')
 
       const persisted = await settings(request)
-      expect(persisted.voice?.sttProvider).toBe('deepgram')
       expect(persisted.voice?.routing).toEqual({ stt: 'deepgram', tts: 'openai', conversation: 'chained' })
       await expect(page.locator('#conversation-provider')).toContainText('Chained')
       await expect(page.locator('#tts-provider')).toContainText('OpenAI')
@@ -371,7 +381,7 @@ test.describe('Settings persistence', () => {
       expect((await settings(request)).voice?.routing).toEqual({ stt: 'deepgram', tts: null, conversation: 'chained' })
       await expect(page.getByText('Choose both speech providers to use this mode.')).toBeVisible()
     } finally {
-      await saveSettings(request, { voice: { sttProvider: 'openai' }, apiKeys: { openaiApiKey: '', deepgramApiKey: '' } })
+      await saveSettings(request, { voice: { routing: OPENAI_VOICE }, apiKeys: { openaiApiKey: '', deepgramApiKey: '' } })
     }
   })
 
@@ -757,13 +767,18 @@ test.describe('Settings deep-link reset', () => {
       })
       agent = await createRes.json() as { slug: string; displaySlug: string }
 
+      // Voice unconfigured, whatever a test running beside this one sets up on
+      // the shared server (the Voice tab tests save keys and providers).
+      await page.route('**/api/voice/configured', (route) => route.fulfill({
+        json: { capabilities: { stt: false, tts: false, conversation: null }, configured: false, voices: [], liveVoices: [] },
+      }))
       const appPage = new AppPage(page)
       await appPage.goto()
       await appPage.waitForAgentsLoaded()
       await page.locator(`[data-testid="agent-item-${agent.slug}"]`).click()
       await expect(page.locator('[data-testid="home-message-input"]')).toBeVisible()
 
-      // Voice provider is unconfigured in mock mode → clicking the mic deep-links to the Voice section.
+      // Voice provider is unconfigured → clicking the mic deep-links to the Voice section.
       await page.locator('[data-testid="voice-input-button"]').click()
       await expect(page.locator('[data-testid="global-settings-page"]')).toBeVisible()
       await expect(page.locator('[data-testid="settings-nav-voice"]')).toHaveAttribute('data-active', 'true')

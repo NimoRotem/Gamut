@@ -32,7 +32,7 @@ async function seedHostedSettings() {
   await insertRecordIfAbsent(SETTINGS_RECORD_KEY, JSON.stringify({
     llmProvider: 'platform',
     app: { hostBrowserProvider: 'platform', setupCompleted: true },
-    voice: { sttProvider: 'platform' },
+    voice: { routing: { stt: 'platform', tts: 'platform', conversation: 'platform' } },
     container: { containerRunner: 'lambda-microvm' },
   }))
 }
@@ -51,6 +51,7 @@ it('provisions a hosted install without any legacy data migration', async () => 
     llmSummarizer: { llmProviderId: rows[0].id, model: 'haiku' },
     app: { setupCompleted: true },
     container: { containerRunner: 'lambda-microvm' },
+    voice: { routing: { stt: 'platform', tts: 'platform', conversation: 'platform' } },
   })
   expect(await resolveExecutionSelection()).toMatchObject({ llmProviderId: rows[0].id, model: 'sonnet' })
   expect(await resolveHelperSelection()).toMatchObject({ llmProviderId: rows[0].id, model: 'haiku' })

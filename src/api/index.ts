@@ -50,6 +50,7 @@ import runtimeStatusRouter from './routes/runtime-status'
 import webhookRelayRouter from './routes/webhook-relay'
 import firewallRouter from './routes/firewall'
 import voiceRouter from './routes/voice'
+import voiceConnectionsRouter from './routes/voice-connections'
 import llmRouter from './routes/llm'
 import llmRuntimeRouter from './routes/llm-runtime'
 import llmConnectionsRouter from './routes/llm-connections'
@@ -314,10 +315,12 @@ if (isAuthMode()) {
   app.route('/auth', platformSsoStart)
 }
 app.route('/api/voice/agents/:id/sessions/:sessionId/transcripts', voiceTranscripts)
+app.route('/api/voice/connections', voiceConnectionsRouter)
 app.route('/api/voice', voiceRouter)
 // Legacy prefix: the polyfill is cached for an hour in browsers and fetches
 // its token from the prefix it was built with, and third-party dashboards
-// may have the old paths baked in. Same router, same handlers.
+// may have the old paths baked in, and the watch app reads /api/stt/configured
+// (its fields: `voice/mobile-compat.ts`). Same router, same handlers.
 app.route('/api/stt', voiceRouter)
 app.route('/api/llm', llmRouter)
 app.route('/api/llm-runtime', llmRuntimeRouter)

@@ -38,9 +38,9 @@ describe('voice routes answer under both prefixes', () => {
   it.each([
     ['deepgram', 'chained', 'deepgram'],
     ['openai', 'openai-live', 'openai-realtime'],
-  ] as const)('preserves the iOS and watch contract on upgrade from %s', async (sttProvider, engine, protocol) => {
+  ] as const)('keeps the iOS and watch contract with %s for every role', async (sttProvider, engine, protocol) => {
     await mutateSettings(s => {
-      s.voice = { sttProvider }
+      s.voice = { routing: { stt: sttProvider, tts: sttProvider, conversation: sttProvider === 'deepgram' ? 'chained' : sttProvider } }
       s.apiKeys = { openaiApiKey: 'private-key', deepgramApiKey: 'private-key' }
     })
     vi.spyOn(getVoiceProvider(sttProvider), 'mintEphemeralToken').mockResolvedValue('short-lived')
@@ -83,7 +83,9 @@ describe('voice routes answer under both prefixes', () => {
     })
     await switchTts('deepgram')
     expect((await save('aura-2-thalia-en')).status).toBe(200)
-    expect((await (await app.request('/api/voice/tts-token')).json()).voice).toBe('aura-2-thalia-en')
+    expect((await (await app.request('/api/voice/tts-session')).json()).voice).toBe('aura-2-thalia-en')
+    // The old token-only read-aloud route is gone: every client uses /tts-session.
+    expect((await app.request('/api/voice/tts-token')).status).toBe(404)
     await switchTts('openai')
     expect((await (await app.request('/api/user-settings')).json()).voice).toEqual({ ttsVoice: 'cedar' })
     expect((await save(null)).status).toBe(200)

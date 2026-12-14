@@ -159,15 +159,16 @@ interface UseVoiceInputOptions {
 
 type SttCredentials = VoiceTokenResponse
 
+/**
+ * `GET /api/voice/configured`. The renderer reads `capabilities`; the flat
+ * `configured`, `conversationEngine` and `supportsTts` beside it are the
+ * shipped iOS and watch apps' (`voice/mobile-compat.ts`).
+ */
 interface VoiceConfiguredStatus {
-  /** New hosts report each capability independently. The flat fields serve older clients. */
-  capabilities?: { stt: boolean; tts: boolean; conversation: VoiceConversationEngine | null }
-  /** The dictation provider and its wire protocol. Absent on an older host. */
+  capabilities: { stt: boolean; tts: boolean; conversation: VoiceConversationEngine | null }
+  /** The dictation provider and its wire protocol, when dictation is ready. */
   sttProvider?: VoiceProvider
   sttProtocol?: SttProtocol
-  conversationEngine?: VoiceConversationEngine | null
-  configured: boolean
-  supportsTts: boolean
   /** Read-aloud voices the configured provider offers; empty when it cannot speak. */
   voices: TtsVoiceInfo[]
   /** The deployment's default among them (for anyone without their own pick). */
@@ -177,7 +178,7 @@ interface VoiceConfiguredStatus {
   liveDefaultVoice?: string
 }
 
-const NOT_CONFIGURED: VoiceConfiguredStatus = { configured: false, supportsTts: false, voices: [] }
+const NOT_CONFIGURED: VoiceConfiguredStatus = { capabilities: { stt: false, tts: false, conversation: null }, voices: [] }
 const NO_VOICES: TtsVoiceInfo[] = []
 
 function useVoiceConfiguredQuery() {
@@ -192,20 +193,19 @@ function useVoiceConfiguredQuery() {
   })
 }
 
-/** Until the status is in, or when it cannot be loaded, voice counts as not configured. */
+/**
+ * Until the status is in, or when it cannot be loaded, voice counts as not
+ * configured; so does a host too old to report `capabilities`.
+ */
 function useVoiceConfiguredStatus(): VoiceConfiguredStatus {
-  return useVoiceConfiguredQuery().data ?? NOT_CONFIGURED
-}
-
-function conversationEngineOf(status: VoiceConfiguredStatus): VoiceConversationEngine | null {
-  if (status.capabilities) return status.capabilities.conversation
-  return status.conversationEngine ?? (status.configured && status.supportsTts ? 'chained' : null)
+  const { data } = useVoiceConfiguredQuery()
+  return data?.capabilities ? data : NOT_CONFIGURED
 }
 
 /** Hook to check whether voice input is fully configured (provider + API key). */
 export function useIsVoiceConfigured(): boolean {
   const status = useVoiceConfiguredStatus()
-  return status.capabilities?.stt ?? status.configured
+  return status.capabilities.stt
 }
 
 /**
@@ -214,7 +214,7 @@ export function useIsVoiceConfigured(): boolean {
  */
 export function useIsTtsConfigured(): boolean {
   const status = useVoiceConfiguredStatus()
-  return status.capabilities?.tts ?? status.supportsTts
+  return status.capabilities.tts
 }
 
 /**
@@ -241,12 +241,12 @@ export function useLiveVoices(): { voices: TtsVoiceInfo[]; defaultVoice: string 
 export function useCanUseVoiceMode(): boolean {
   const status = useVoiceConfiguredStatus()
   const hasMic = typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getUserMedia
-  return hasMic && !!conversationEngineOf(status)
+  return hasMic && !!status.capabilities.conversation
 }
 
 /** The transport for in-session voice, separate from dictation and read-aloud. */
 export function useVoiceConversationEngine(): VoiceConversationEngine | null {
-  return conversationEngineOf(useVoiceConfiguredStatus())
+  return useVoiceConfiguredStatus().capabilities.conversation
 }
 
 /**
@@ -256,7 +256,7 @@ export function useVoiceConversationEngine(): VoiceConversationEngine | null {
  */
 export function useVoiceConversationProblem(): string | null {
   const { data, error } = useVoiceConfiguredQuery()
-  if (data) return conversationEngineOf(data) ? null : 'Voice is not set up on this host (Settings → Voice).'
+  if (data) return data.capabilities.conversation ? null : 'Voice is not set up on this host (Settings → Voice).'
   return error?.message ?? null
 }
 

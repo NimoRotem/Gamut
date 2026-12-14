@@ -9,17 +9,18 @@ import {
   updateUserSettings,
   userVoiceSettingsWriteSchema,
   type UserSettingsData,
+  type UserSettingsResponse,
 } from '@shared/lib/services/user-settings-service'
 import { getSettings } from '@shared/lib/config/settings'
 import { getVoiceProvider } from '@shared/lib/voice'
 import { personalTtsVoice, voiceRouting } from '@shared/lib/voice/routing'
 
-// The personal settings API still reads and writes one active voice, including on iOS.
-async function forClient(settings: UserSettingsData) {
-  if (!settings.voice?.ttsVoices && !settings.voice?.ttsVoice) return settings
-  const voice = { ...settings.voice, ttsVoice: personalTtsVoice((await getSettings()).voice, settings.voice) }
-  delete voice.ttsVoices
-  return { ...settings, voice }
+// The personal settings API reads and writes one active voice, including on iOS.
+async function forClient(settings: UserSettingsData): Promise<UserSettingsResponse> {
+  if (!settings.voice) return { ...settings, voice: undefined }
+  const { ttsVoices, ...voice } = settings.voice
+  if (!ttsVoices) return { ...settings, voice }
+  return { ...settings, voice: { ...voice, ttsVoice: personalTtsVoice((await getSettings()).voice, settings.voice) } }
 }
 
 const userSettingsRouter = new Hono()
@@ -62,7 +63,7 @@ userSettingsRouter.put('/', async (c) => {
     const settings = await getSettings()
     const { tts } = voiceRouting(settings.voice)
     const provider = tts && getVoiceProvider(tts)
-    if (!provider?.apiKeyStatusFrom(settings).isConfigured || !provider.hasTtsVoice(ttsVoice)) {
+    if (!provider?.isReadyFor('tts', settings) || !provider.hasTtsVoice(ttsVoice)) {
       return c.json({ error: 'Unknown text-to-speech voice' }, 400)
     }
   }

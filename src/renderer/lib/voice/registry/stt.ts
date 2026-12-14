@@ -4,12 +4,14 @@ import { voiceMessagesFor } from '@shared/lib/voice/openai-voice-messages'
 import type { SttAdapter } from '../contracts/stt'
 import { DeepgramSttAdapter } from '../providers/deepgram/transcription'
 import { OpenAISttAdapter } from '../providers/openai/transcription'
+import { LocalSttAdapter } from '../providers/local/transcription'
 
 // Exhaustive by protocol: a new STT protocol without an entry here is a compile
 // error, not a throw on the first mic press.
 const adapters = {
   deepgram: (_owner: VoiceProvider) => new DeepgramSttAdapter(),
   'openai-realtime': (owner: VoiceProvider) => new OpenAISttAdapter(voiceMessagesFor(owner).quotaExceeded),
+  local: (_owner: VoiceProvider) => new LocalSttAdapter(),
 } satisfies Record<SttProtocol, (owner: VoiceProvider) => SttAdapter>
 
 export function createSttAdapter(protocol: SttProtocol, owner: VoiceProvider = 'openai'): SttAdapter {

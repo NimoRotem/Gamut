@@ -75,6 +75,12 @@ const mockRefreshAvailability = {
   isPending: false,
 }
 
+const mockStopRunningAgents = { stopAll: vi.fn().mockResolvedValue(undefined), isStopping: false }
+
+vi.mock('@renderer/hooks/use-stop-running-agents', () => ({
+  useStopRunningAgents: () => mockStopRunningAgents,
+}))
+
 vi.mock('@renderer/hooks/use-settings', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@renderer/hooks/use-settings')>()),
   useSettings: () => mockSettings,
@@ -120,6 +126,13 @@ describe('RuntimeTab', () => {
     }
     const warning = screen.queryByText(/Some settings cannot be changed while agents are running/)
     expect(warning !== null).toBe(running === true)
+  })
+
+  it('offers Stop all while agents are running', async () => {
+    mockRunningAgents.data = true
+    renderWithProviders(<RuntimeTab />)
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Stop all' }))
+    expect(mockStopRunningAgents.stopAll).toHaveBeenCalledTimes(1)
   })
 
   it('explains the locked controls when the status check fails', () => {

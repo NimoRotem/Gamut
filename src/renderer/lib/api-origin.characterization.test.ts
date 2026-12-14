@@ -99,11 +99,16 @@ const PINNED_CALL_SITES: Record<string, string> = {
     'getApiBaseUrl() (the same address the <img> refs load from)',
   // Not third-party — this one IS our API, reached over ws:// instead of http://.
   'hooks/use-browser-stream.ts::useBrowserStream::WebSocket(wsUrl)':
-    'the only site that does scheme surgery: it splits getApiBaseUrl() into a ' +
+    'one of two sites that do scheme surgery (the Local dictation socket below is the other): it splits getApiBaseUrl() into a ' +
     "literal 'ws'/'wss' scheme and a host, so no single leading expression " +
     'derives the origin even though the host does. The `window.location.host` ' +
     'fallback is correct — getApiBaseUrl() is empty in web mode, where ' +
     'same-origin is the right answer. Re-read this if the API origin ever moves.',
+  'lib/voice/providers/local/transcription.ts::LocalSttAdapter.createSocket::WebSocket(url)':
+    'this API, not a vendor: the Local provider\'s dictation socket. Splits getApiBaseUrl() into a ' +
+    "literal 'ws'/'wss' scheme and a host exactly as use-browser-stream.ts does, with the same " +
+    '`window.location.host` fallback for web mode. Authenticated by the one-time token in the query, ' +
+    'since a WebSocket cannot carry a header. Re-read this if the API origin ever moves.',
   'lib/voice/providers/deepgram/transcription.ts::DeepgramSttAdapter.createSocket::WebSocket(url)':
     'third-party Deepgram STT endpoint, not this API — must NOT follow the API origin',
   'lib/voice/providers/openai/transcription.ts::OpenAISttAdapter.createSocket::WebSocket(url)':
@@ -155,6 +160,7 @@ const DIRECT_BASE_URL_CONSUMERS: Record<string, string> = {
     'EventSource — global notification stream, opened at sign-in',
   'hooks/use-message-stream.ts': 'EventSource — per-session message stream',
   'hooks/use-browser-stream.ts': 'WebSocket — browser view frames',
+  'lib/voice/providers/local/transcription.ts': 'WebSocket — Local dictation audio to this API, token in the query',
   'components/meeting/meeting-participant-page.tsx':
     'EventSource — the meeting bot\'s roster stream, token-gated by query because the bot\'s browser has no session',
 }

@@ -1,5 +1,8 @@
+import type { z } from 'zod'
 import { VoiceProviderError } from './provider-error'
 import { getSettings, type ApiKeySettings, type ApiKeyStatus, type AppSettings, type VoiceProvider } from '../config/settings'
+import { voiceConnectionSaveSchema, type VoiceAvailability, type VoiceConnectionSave, type VoiceConnectionView, type VoiceModelsView, type VoiceRole } from './connection-types'
+import { patchVoiceConnection } from './routing'
 import type { TtsConnection, TtsSynthesisProvider } from './tts-types'
 import type { LiveConversationProvider } from './live-types'
 import type { VoiceConversationEngine } from './conversation-types'
@@ -10,7 +13,26 @@ import type { SttProtocol, VoiceTokenResponse } from './stt-protocol'
  * The global settings a voice provider reads its key from. Methods that take
  * them use the settings the request already read, and read them when absent.
  */
-export type VoiceProviderSettings = Pick<AppSettings, 'apiKeys' | 'platformAuth'>
+export type VoiceProviderSettings = Pick<AppSettings, 'apiKeys' | 'platformAuth' | 'voice'>
+
+/**
+ * A checked save, applied inside the settings compare-and-set: synchronous and
+ * free of side effects, since it may run more than once. Answers why it refuses, if it does.
+ */
+export type VoiceConnectionWrite = (draft: AppSettings) => string | undefined
+
+/**
+ * A connection with models of its own to download and run (Local), served by
+ * the generic `/api/voice/connections/:id/models` routes. Each throws a
+ * VoiceProviderError with what to tell the person when it refuses.
+ */
+export interface VoiceModelStore {
+  view(settings: VoiceProviderSettings): Promise<VoiceModelsView>
+  download(modelId: string): Promise<void>
+  /** Stop a running download, or dismiss a failed one. */
+  cancelDownload(modelId: string): Promise<void>
+  delete(modelId: string): Promise<void>
+}
 
 export interface SttProvider {
   getSttProtocol(): SttProtocol
@@ -36,10 +58,10 @@ export abstract class BaseVoiceProvider {
   abstract readonly id: VoiceProvider
   abstract readonly name: string
 
-  /** Which field in ApiKeySettings stores this provider's key. */
-  protected abstract readonly settingsKeyField: keyof ApiKeySettings
-  /** Environment variable name for this provider's key. */
-  protected abstract readonly envVarName: string
+  /** Which field in ApiKeySettings stores this provider's key; absent for a provider that needs none. */
+  protected readonly settingsKeyField?: keyof ApiKeySettings
+  /** Environment variable name for this provider's key; absent for a provider that needs none. */
+  protected readonly envVarName?: string
 
   /** Check whether an API key is configured and its source. */
   async getApiKeyStatus(settings?: VoiceProviderSettings): Promise<ApiKeyStatus> {
@@ -48,10 +70,10 @@ export abstract class BaseVoiceProvider {
 
   /** {@link getApiKeyStatus} from settings already read. */
   apiKeyStatusFrom(settings: VoiceProviderSettings): ApiKeyStatus {
-    if (settings.apiKeys?.[this.settingsKeyField]) {
+    if (this.settingsKeyField && settings.apiKeys?.[this.settingsKeyField]) {
       return { isConfigured: true, source: 'settings' }
     }
-    if (process.env[this.envVarName]) {
+    if (this.envVarName && process.env[this.envVarName]) {
       return { isConfigured: true, source: 'env' }
     }
     return { isConfigured: false, source: 'none' }
@@ -64,9 +86,9 @@ export abstract class BaseVoiceProvider {
 
   /** {@link getEffectiveApiKey} from settings already read. */
   effectiveApiKeyFrom(settings: VoiceProviderSettings): string | undefined {
-    const fromSettings = settings.apiKeys?.[this.settingsKeyField]
+    const fromSettings = this.settingsKeyField ? settings.apiKeys?.[this.settingsKeyField] : undefined
     if (fromSettings) return fromSettings
-    return process.env[this.envVarName]
+    return this.envVarName ? process.env[this.envVarName] : undefined
   }
 
   /** Validate an API key. Returns { valid: true } or { valid: false, error: string }. */
@@ -74,6 +96,80 @@ export abstract class BaseVoiceProvider {
 
   protected missingCredentialMessage(): string {
     return `No API key configured for ${this.name}. Add one in Settings > Voice.`
+  }
+
+  /** What a save may set on this connection: by default its key and its default voice. */
+  readonly connectionSaveSchema: z.ZodType<VoiceConnectionSave> = voiceConnectionSaveSchema.pick({ apiKey: true, ttsVoice: true })
+
+  /** Models of its own to download, for a connection that runs them (Local). */
+  readonly models?: VoiceModelStore
+
+  /** Whether this host can use the connection at all; one it cannot is left out of settings. */
+  isOffered(): boolean {
+    return true
+  }
+
+  /**
+   * Whether this connection can take a role now, and if not, what it needs.
+   * A keyed connection is ready for every role once it has a key; one with
+   * per-role requirements (models of its own) answers per role.
+   */
+  availability(_role: VoiceRole, settings: VoiceProviderSettings): VoiceAvailability {
+    return this.apiKeyStatusFrom(settings).isConfigured ? { ready: true } : { ready: false, reason: 'Requires API key' }
+  }
+
+  isReadyFor(role: VoiceRole, settings: VoiceProviderSettings): boolean {
+    return this.availability(role, settings).ready
+  }
+
+  /** Where this connection's key comes from; none for a connection without a key of its own. */
+  protected credentialView(settings: VoiceProviderSettings): VoiceConnectionView['credential'] {
+    return this.envVarName ? { source: this.apiKeyStatusFrom(settings).source, envVar: this.envVarName } : undefined
+  }
+
+  /** This connection as settings show it, for the roles it offers. */
+  connectionView(settings: VoiceProviderSettings, roles: readonly VoiceRole[]): VoiceConnectionView {
+    return {
+      id: this.id,
+      name: this.name,
+      roles: Object.fromEntries(roles.map((role) => [role, this.availability(role, settings)])),
+      credential: this.credentialView(settings),
+    }
+  }
+
+  /** Whether this connection offers a read-aloud voice. */
+  hasTtsVoice(_id: unknown): boolean {
+    return false
+  }
+
+  /**
+   * Check a save (a new key is tried with the provider) before anything is
+   * stored, and answer the write to apply. Throws a VoiceProviderError with
+   * what to tell the person when the save is refused.
+   */
+  async prepareConnectionSave(input: VoiceConnectionSave): Promise<VoiceConnectionWrite> {
+    if (typeof input.apiKey === 'string') {
+      let check: { valid: boolean; error?: string }
+      try {
+        check = await this.validateKey(input.apiKey)
+      } catch (error) {
+        throw new VoiceProviderError(`Could not check the key with ${this.name}: ${error instanceof Error ? error.message : 'request failed'}`, 502)
+      }
+      if (!check.valid) throw new VoiceProviderError(check.error || 'Invalid API key', 400)
+    }
+    return (draft) => {
+      if (input.ttsVoice !== undefined) {
+        if (!this.hasTtsVoice(input.ttsVoice)) return `${this.name} does not offer that voice.`
+        draft.voice = patchVoiceConnection(draft.voice, this.id, { ttsVoice: input.ttsVoice })
+      }
+      if (input.apiKey !== undefined && this.settingsKeyField) {
+        const apiKeys = { ...draft.apiKeys }
+        if (input.apiKey === null) delete apiKeys[this.settingsKeyField]
+        else apiKeys[this.settingsKeyField] = input.apiKey
+        draft.apiKeys = Object.keys(apiKeys).length > 0 ? apiKeys : undefined
+      }
+      return undefined
+    }
   }
 
   getLiveConversation(): LiveConversationProvider | null {

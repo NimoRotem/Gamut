@@ -28,6 +28,8 @@ export default defineConfig({
           index: path.resolve(__dirname, 'src/main/entry.ts'),
           main: path.resolve(__dirname, 'src/main/index.ts'),
           'heic-preview-worker': path.resolve(__dirname, 'src/shared/lib/images/heic-preview-worker.mjs'),
+          // The Local voice provider's worker, run as a utility process (worker-host.ts).
+          'voice-worker': path.resolve(__dirname, 'src/shared/lib/voice/local/voice-worker.ts'),
         },
         output: {
           entryFileNames: chunk => chunk.name === 'heic-preview-worker' ? '[name].cjs' : '[name].js',
