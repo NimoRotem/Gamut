@@ -33,7 +33,8 @@ vi.mock('@shared/lib/auth/config', () => ({ getCurrentUserId: () => 'owner' }))
 vi.mock('@shared/lib/services/audit-log-service', () => ({ logAuditEvent: vi.fn() }))
 vi.mock('@shared/lib/error-reporting', () => ({ captureException: vi.fn() }))
 const manager = vi.hoisted(() => ({ getConnector: vi.fn(), isIntegrationConnected: vi.fn(() => false), integrationTransport: () => null,
-  addIntegration: vi.fn(), pauseIntegration: vi.fn(), resumeIntegration: vi.fn(), removeIntegration: vi.fn(), clearSessionById: vi.fn(), integrationCreated: vi.fn() }))
+  addIntegration: vi.fn(), pauseIntegration: vi.fn(), resumeIntegration: vi.fn(), removeIntegration: vi.fn(), clearSessionById: vi.fn(), integrationCreated: vi.fn(),
+  finishWaitingSetup: vi.fn(), awaitSetup: vi.fn() }))
 vi.mock('@shared/lib/agent-integrations/agent-integration-manager', () => ({ agentIntegrationManager: manager }))
 const cleanup = vi.hoisted(() => vi.fn())
 vi.mock('@shared/lib/agent-integrations/registry', async importOriginal => {
@@ -282,6 +283,20 @@ describe('shared integration API', () => {
     expect(captureException).not.toHaveBeenCalled()
     expect(manager.resumeIntegration).not.toHaveBeenCalled()
     expect(fetch).toHaveBeenCalledTimes(failure === 'rejected-code' ? 1 : 0)
+  })
+
+  it('checks a waiting setup now for whoever manages it, without reporting a provider outage', async () => {
+    const check = () => app.request(`/api/agent-integrations/${id}/finish-setup`, { method: 'POST' })
+    auth.role = 'user'
+    expect((await check()).status).toBe(403)
+    auth.role = 'owner'
+    const response = await check()
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ id, provider: 'linear' })
+    expect(manager.finishWaitingSetup).toHaveBeenCalledWith(id)
+    manager.finishWaitingSetup.mockRejectedValueOnce(new Error('GitHub request failed (503)'))
+    expect((await check()).status).toBe(502)
+    expect(captureException).not.toHaveBeenCalled()
   })
 
   it('keeps successful authorization when the initial connection fails transiently', async () => {
