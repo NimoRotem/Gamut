@@ -37,25 +37,20 @@ export interface SessionRoster {
 
 /** Exported for tests of the statement's shape. */
 export function sessionRostersQuery(agentSlug: string, ids: ReadonlySet<string>) {
-  // One statement and at most two bound parameters however many sessions there
+  // One statement and at most three bound parameters however many sessions there
   // are (Cloudflare D1 allows 100 per statement): the ids travel as one JSON
   // array read with `json_each` (`inList`).
   const named = ids.size <= MAX_SESSION_IDS_IN_STATEMENT
-  // One row per message, each carrying its writer's first instant in that
-  // session and its own place among that writer's messages there, newest
-  // first. SQLite groups NULLs together in a window's partition, as it does in
-  // GROUP BY, so a person (no agent slug) and an agent (no user id) each get
-  // their own partition. The id breaks a tie between two messages of one instant.
-  const writer = sql`partition by ${messageAuthor.sessionId}, ${messageAuthor.userId}, ${messageAuthor.authorAgentSlug}`
-  const messages = db
+  // Group the history before sorting. The covering index keeps each writer's
+  // messages together, including the NULL half of a person or agent identity.
+  const writers = db
     .select({
+      agentSlug: messageAuthor.agentSlug,
       sessionId: messageAuthor.sessionId,
       userId: messageAuthor.userId,
       authorAgentSlug: messageAuthor.authorAgentSlug,
-      messageId: messageAuthor.id,
-      createdAt: messageAuthor.createdAt,
-      firstAt: sql<number>`min(${messageAuthor.createdAt}) over (${writer})`.as('first_at'),
-      recency: sql<number>`row_number() over (${writer} order by ${messageAuthor.createdAt} desc, ${messageAuthor.id} desc)`.as('recency'),
+      firstAt: sql<number>`min(${messageAuthor.createdAt})`.as('first_at'),
+      lastAt: sql`max(${messageAuthor.createdAt})`.mapWith(messageAuthor.createdAt).as('last_at'),
     })
     .from(messageAuthor)
     .where(and(
@@ -65,22 +60,33 @@ export function sessionRostersQuery(agentSlug: string, ids: ReadonlySet<string>)
       // participant of its own session, whatever wrote the row.
       or(isNotNull(messageAuthor.userId), ne(messageAuthor.authorAgentSlug, agentSlug)),
     ))
-    .as('messages')
-  // Each writer's newest message is the one row kept, so each is looked up once per session.
+    .groupBy(messageAuthor.agentSlug, messageAuthor.sessionId, messageAuthor.userId, messageAuthor.authorAgentSlug)
+    .as('writers')
+
+  // IS matches the NULL identity column. The final two index columns let
+  // each writer seek directly to the largest id among ties at last_at.
+  const lastMessageId = sql<string>`(
+    select latest.id from message_author as latest
+    where latest.agent_slug = ${writers.agentSlug}
+      and latest.session_id = ${writers.sessionId}
+      and latest.user_id is ${writers.userId}
+      and latest.author_agent_slug is ${writers.authorAgentSlug}
+      and latest.created_at = ${writers.lastAt}
+    order by latest.id desc limit 1
+  )`
   return db
     .select({
-      sessionId: messages.sessionId,
-      authorAgentSlug: messages.authorAgentSlug,
-      lastMessageId: messages.messageId,
-      lastWroteAt: messages.createdAt,
+      sessionId: writers.sessionId,
+      authorAgentSlug: writers.authorAgentSlug,
+      lastMessageId,
+      lastWroteAt: writers.lastAt,
       profile: userProfileFields(),
       agent: { name: agents.name, color: agents.avatarColor, shape: agents.avatarShape },
     })
-    .from(messages)
-    .leftJoin(user, eq(user.id, messages.userId))
-    .leftJoin(agents, eq(agents.slug, messages.authorAgentSlug))
-    .where(eq(messages.recency, 1))
-    .orderBy(asc(messages.firstAt), asc(messages.userId), asc(messages.authorAgentSlug))
+    .from(writers)
+    .leftJoin(user, eq(user.id, writers.userId))
+    .leftJoin(agents, eq(agents.slug, writers.authorAgentSlug))
+    .orderBy(asc(writers.firstAt), asc(writers.userId), asc(writers.authorAgentSlug))
 }
 
 /**

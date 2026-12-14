@@ -226,23 +226,24 @@ describe('getSessionRosters', () => {
     expect(shape(result)).toEqual(shape(await participantsBeforeSingleRead('agent-a', ids)))
   })
 
-  // Cloudflare D1 allows 100 bound parameters per statement. The agent is bound
-  // twice (its rows, and "not its own messages"), then the newest-message rank.
-  it.each([1, 100])('binds the agent, one JSON array and the rank for %i session ids', (count) => {
+  // The writer lookup reuses the grouped agent slug. D1 allows 100 bound parameters.
+  it.each([1, 100])('binds one JSON array for %i session ids', (count) => {
     const ids = Array.from({ length: count }, (_, i) => `s-${i}`)
-    expect(sessionRostersQuery('agent-a', new Set(ids)).toSQL().params).toEqual(['agent-a', JSON.stringify(ids), 'agent-a', 1])
+    expect(sessionRostersQuery('agent-a', new Set(ids)).toSQL().params).toEqual(['agent-a', JSON.stringify(ids), 'agent-a'])
   })
 
   it.each([101, 5000])('binds no session ids for %i of them', (count) => {
     const ids = new Set(Array.from({ length: count }, (_, i) => `s-${i}`))
-    expect(sessionRostersQuery('agent-a', ids).toSQL().params).toEqual(['agent-a', 'agent-a', 1])
+    expect(sessionRostersQuery('agent-a', ids).toSQL().params).toEqual(['agent-a', 'agent-a'])
   })
 
-  it.each([1, 100, 101])('finds the agent\'s rows through the primary key, not a table scan (%i ids)', async (count) => {
+  it.each([1, 100, 101])('uses the covering index to group writers and seek each latest message (%i ids)', async (count) => {
     const ids = new Set(Array.from({ length: count }, (_, i) => `s-${i}`))
     const plan = await testDb.all<{ detail: string }>(sql`explain query plan ${sessionRostersQuery('agent-a', ids).getSQL()}`)
     const details = plan.map(row => row.detail)
-    expect(details.some(detail => /^SEARCH message_author USING .*INDEX sqlite_autoindex_message_author_1 \(agent_slug=\?/.test(detail))).toBe(true)
+    expect(details).toContainEqual(expect.stringContaining('SEARCH message_author USING COVERING INDEX message_author_writer_latest_idx (agent_slug=?'))
+    expect(details).toContainEqual(expect.stringContaining('SEARCH latest USING COVERING INDEX message_author_writer_latest_idx (agent_slug=? AND session_id=? AND user_id=? AND author_agent_slug=? AND created_at=?)'))
+    expect(details.filter(detail => detail.includes('TEMP B-TREE'))).toEqual(['USE TEMP B-TREE FOR ORDER BY'])
     expect(details.some(detail => /^SEARCH user USING INDEX sqlite_autoindex_user_1 \(id=\?\)/.test(detail))).toBe(true)
     expect(details.some(detail => detail.startsWith('SCAN message_author') || detail.startsWith('SCAN user') || detail.startsWith('SCAN agents'))).toBe(false)
   })
@@ -277,6 +278,22 @@ describe('getSessionRosters', () => {
       ['ann', new Date(200).toISOString(), `m-${seq - 2}`],
     ])
     expect(roster.agents.map(a => [a.slug, a.lastWroteAt, a.lastMessageId])).toEqual([['agent-b', new Date(400).toISOString(), agentLast]])
+  })
+
+  it('seeks the latest message only within the same agent, session and writer, even at a tied time', async () => {
+    const common = { agentSlug: 'agent-a', sessionId: 's1', createdAt: new Date(100) }
+    await testDb.insert(schema.messageAuthor).values([
+      { ...common, id: 'a', userId: 'ann' },
+      { ...common, id: 'b', authorAgentSlug: 'agent-b' },
+      { ...common, id: 'c', authorAgentSlug: 'agent-b' },
+      { ...common, id: 'd', userId: 'ann', agentSlug: 'agent-b' },
+      { ...common, id: 'e', userId: 'ann', sessionId: 's2' },
+      { ...common, id: 'f', userId: 'bob' },
+    ]).run()
+
+    const roster = await rosterOf('agent-a', 's1')
+    expect(roster.people.map(person => person.lastMessageId)).toEqual(['a', 'f'])
+    expect(roster.agents.map(agent => agent.lastMessageId)).toEqual(['c'])
   })
 
   it('names one last message when two were written in the same instant', async () => {
