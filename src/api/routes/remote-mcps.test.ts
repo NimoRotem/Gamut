@@ -1409,6 +1409,39 @@ describe('SSRF protection', () => {
       expect(await res.json()).toMatchObject({ liveRefresh: true })
       expect(mockSyncAgentsAssignedRemoteMcp).toHaveBeenCalledWith('mcp-1')
     })
+
+    // A later refresh must not bring the former OAuth account back (PR #2572 review).
+    const patch = async (existing: Record<string, unknown>, body: Record<string, unknown>) => {
+      mockDbFrom.mockReturnValue({ where: mockWhere })
+      mockWhere.mockReturnValue({ limit: mockLimit })
+      mockLimit.mockResolvedValueOnce([{ id: 'mcp-1', name: 'Tracker', url: 'https://mcp.example.com', ...existing }])
+        .mockResolvedValueOnce([{ id: 'mcp-1', name: 'Tracker', url: 'https://mcp.example.com', toolsJson: '[]' }])
+      mockSet.mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) })
+      const res = await app.request('http://localhost/api/remote-mcps/mcp-1', {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      })
+      expect(res.status).toBe(200)
+      return mockSet.mock.calls.at(-1)![0]
+    }
+
+    it('clears the OAuth grant when the connection switches to a manual bearer token', async () => {
+      expect(await patch({ authType: 'oauth' }, { authType: 'bearer', accessToken: 'manual-token' })).toMatchObject({
+        authType: 'bearer', accessToken: 'manual-token', refreshToken: null, tokenExpiresAt: null,
+        oauthTokenEndpoint: null, oauthClientId: null, oauthClientSecret: null, oauthResource: null,
+      })
+    })
+
+    it('drops the refresh token when an OAuth connection gets a replacement access token', async () => {
+      const updates = await patch({ authType: 'oauth' }, { accessToken: 'pasted-token' })
+      expect(updates).toMatchObject({ accessToken: 'pasted-token', refreshToken: null, tokenExpiresAt: null })
+      expect(updates).not.toHaveProperty('oauthClientId')
+    })
+
+    it('keeps the OAuth grant when only the name changes', async () => {
+      const updates = await patch({ authType: 'oauth' }, { name: 'Renamed' })
+      expect(updates).not.toHaveProperty('refreshToken')
+      expect(updates).not.toHaveProperty('oauthTokenEndpoint')
+    })
   })
 })
 

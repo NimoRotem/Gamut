@@ -3,8 +3,8 @@ import type { McpToolInfo } from './types'
 
 export const mcpRefreshResponseSchema = z.object({
   access_token: z.string().min(1),
-  refresh_token: z.string().optional(),
-  expires_in: z.number().optional(),
+  refresh_token: z.string().nullish(),
+  expires_in: z.coerce.number().positive().nullish().catch(undefined),
 })
 
 const cachedToolSchema = z.object({

@@ -509,6 +509,15 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
     if (!reauthResult.ok) return reauthFailureResponse(reauthResult)
   }
 
+  // No reconnect card: the stored refresh token may still work, so only this call fails.
+  const refreshUnavailableResponse = async () => {
+    const message = 'The MCP server\'s sign-in could not be refreshed because its token endpoint did not answer. Try the call again.'
+    await logMcpAuditEntry({ agentSlug, remoteMcpId: mcpId, remoteMcpName: mcp.descriptor.name,
+      method, requestPath: mcpMethodInfo, statusCode: 503, errorMessage: message,
+      durationMs: Date.now() - startTime, matchedTool: toolName ?? undefined })
+    return c.json({ error: 'mcp_token_refresh_unavailable', message }, 503)
+  }
+
   // Resolve credentials through the source, preserving cached protocol replies
   // and one bounded recovery when refresh discovers that reconnect is needed.
   const prepareAuthorization = async (): Promise<Extract<McpAuthorization, { ok: true }> | Response> => {
@@ -516,14 +525,7 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
     if (authorization.ok) return authorization
     const protocolResponse = await authRequiredProtocolResponse()
     if (protocolResponse) return protocolResponse
-    if ('reason' in authorization) {
-      // No reconnect card: the stored refresh token is still good, so only this call fails.
-      const message = 'The MCP server\'s sign-in could not be refreshed because its token endpoint did not answer. Try the call again.'
-      await logMcpAuditEntry({ agentSlug, remoteMcpId: mcpId, remoteMcpName: mcp.descriptor.name,
-        method, requestPath: mcpMethodInfo, statusCode: 503, errorMessage: message,
-        durationMs: Date.now() - startTime, matchedTool: toolName ?? undefined })
-      return c.json({ error: 'mcp_token_refresh_unavailable', message }, 503)
-    }
+    if ('reason' in authorization) return refreshUnavailableResponse()
     const recovered = await mcp.recoverAuthorization(c.req.raw.signal, callerSessionId)
     if (!recovered.ok) return reauthFailureResponse(recovered)
     const refreshed = await mcp.authorization()
@@ -559,6 +561,10 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
   let forwardedOn: string | null = null
   // Whether an earlier request opened that session, so it may be gone by now.
   let reusedSession = false
+  // The token the last forwarded request carried, so a 401 says which one the upstream rejected.
+  let sentToken: string | null = null
+  // The last forward's 401 came from re-initializing the session, before the request itself was sent.
+  let handshakeRejected = false
 
   // Only failures while talking to the upstream affect its health. Parent
   // authorization, local lifecycle changes and cancelled callers do not.
@@ -578,17 +584,29 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
 
     const headers = new Headers(forwardHeaders)
     if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`)
+    sentToken = accessToken
+    handshakeRejected = false
     if (syntheticSession && clientMcpSessionId) {
-      const { upstreamSessionId, handshake } = await requestUpstream(() => upstreamSessionFor({
-        actor,
-        mcpId,
-        sessionId: clientMcpSessionId,
-        protocolVersion: syntheticSession.protocolVersion,
-        targetUrl,
-        accessToken,
-        headers,
-        signal: c.req.raw.signal,
-      }))
+      let session: Awaited<ReturnType<typeof upstreamSessionFor>>
+      try {
+        session = await requestUpstream(() => upstreamSessionFor({
+          actor,
+          mcpId,
+          sessionId: clientMcpSessionId,
+          protocolVersion: syntheticSession.protocolVersion,
+          targetUrl,
+          accessToken,
+          headers,
+          signal: c.req.raw.signal,
+        }))
+      } catch (error) {
+        if (!(error instanceof McpSessionInitializationError) || error.status !== 401) throw error
+        // Recovered like a 401 to the request itself: nothing was bound, and the queued call was not sent.
+        handshakeRejected = true
+        forwardedOn = null
+        return new Response(null, { status: 401 })
+      }
+      const { upstreamSessionId, handshake } = session
       forwardedOn = upstreamSessionId
       reusedSession = upstreamSessionId !== null && !handshake
       headers.delete('Mcp-Session-Id')
@@ -603,6 +621,7 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
         if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`)
       }
     }
+    sentToken = accessToken
     const init: RequestInit = { method, headers, signal: c.req.raw.signal }
     if (bodyBuffer) init.body = bodyBuffer
     c.req.raw.signal.throwIfAborted()
@@ -624,6 +643,28 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
       response = await forwardRequest(authorization)
     }
 
+    // An access token can stop working before its stored expiry, or have none
+    // stored. When a refresh token can replace it, refresh and retry once
+    // before asking the user to reconnect.
+    if (response.status === 401) {
+      const refreshed = await mcp.refreshAfterUnauthorized(sentToken)
+      if (refreshed.ok || refreshed.reason !== 'reconnect') {
+        await response.body?.cancel().catch(() => undefined)
+        // The upstream session was opened with the rejected token.
+        if (syntheticSession && clientMcpSessionId) await actor.mcpSessions.unbind(clientMcpSessionId, forwardedOn)
+      }
+      if (refreshed.ok) response = await forwardRequest(refreshed)
+      else if (refreshed.reason === 'refresh_unavailable') return refreshUnavailableResponse()
+      else if (refreshed.reason === 'superseded') {
+        // Deleted, or its credentials replaced, while refreshing: the next call reads the current connection.
+        const message = 'The MCP server was removed or its credentials changed while this call was being retried. Try the call again.'
+        await logMcpAuditEntry({ agentSlug, remoteMcpId: mcpId, remoteMcpName: mcp.descriptor.name,
+          method, requestPath: mcpMethodInfo, statusCode: 409, errorMessage: message,
+          durationMs: Date.now() - startTime, matchedTool: toolName ?? undefined })
+        return c.json({ error: 'mcp_credentials_changed', message }, 409)
+      }
+    }
+
     // A live server can discover token revocation only when it handles the
     // request. Hold the original call, reconnect, then retry it exactly once.
     if (response.status === 401) {
@@ -643,6 +684,7 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
       if (!refreshed.ok) return reauthFailureResponse({ ok: false, reason: 'inactive' })
       response = await forwardRequest(refreshed)
     }
+    if (handshakeRejected) throw new McpSessionInitializationError('MCP session re-initialization failed with status 401', 401)
 
     if (method === 'POST' && !c.req.raw.signal.aborted) await mcp.reportHealth(response.status < 500).catch(() => {})
     const durationMs = Date.now() - startTime

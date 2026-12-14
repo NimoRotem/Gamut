@@ -23,6 +23,9 @@ import { analyticsUrlOrigin } from '@shared/lib/analytics/url-origin'
 import { logAuditEvent } from '@shared/lib/services/audit-log-service'
 import { validateMcpDiscoveryUrl } from '@shared/lib/utils/url-safety'
 import { discoverTools, McpDiscoveryError } from '@shared/lib/mcp/discover-tools'
+import { withMcpAccessToken } from '@shared/lib/mcp/account-connection'
+
+const isUnauthorizedDiscovery = (error: unknown) => error instanceof McpDiscoveryError && error.status === 401
 import {
   findAgentsAssignedRemoteMcp,
   resumeMcpReauthWaits,
@@ -587,6 +590,18 @@ remoteMcps.patch('/:id', Or(UsersMcpServer(), IsAdmin()), async (c) => {
   if (body.url !== undefined) updates.url = body.url.trim()
   if (body.authType !== undefined) updates.authType = body.authType
   if (body.accessToken !== undefined) updates.accessToken = body.accessToken
+  // A replaced credential ends the OAuth grant: a later refresh must not bring the old account back.
+  const authType = body.authType ?? existing.authType
+  if (body.accessToken !== undefined || authType !== 'oauth') {
+    updates.refreshToken = null
+    updates.tokenExpiresAt = null
+  }
+  if (authType !== 'oauth') {
+    updates.oauthTokenEndpoint = null
+    updates.oauthClientId = null
+    updates.oauthClientSecret = null
+    updates.oauthResource = null
+  }
   if (body.status !== undefined) updates.status = body.status
 
   await db
@@ -656,7 +671,7 @@ remoteMcps.post('/:id/discover-tools', Or(UsersMcpServer(), IsAdmin()), async (c
   }
 
   try {
-    const tools = await discoverTools(server.url, server.accessToken)
+    const tools = await withMcpAccessToken(server, token => discoverTools(server.url, token), isUnauthorizedDiscovery)
 
     const now = new Date()
     await db
@@ -707,7 +722,7 @@ remoteMcps.post('/:id/test-connection', Or(UsersMcpServer(), IsAdmin()), async (
     await validateMcpServerUrl(server.url)
 
     try {
-      await discoverTools(server.url, server.accessToken)
+      await withMcpAccessToken(server, token => discoverTools(server.url, token), isUnauthorizedDiscovery)
     } catch (error) {
       if (!(error instanceof McpDiscoveryError) || error.status !== 401) throw error
       await db

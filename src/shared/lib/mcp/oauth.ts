@@ -5,7 +5,7 @@ import { eq } from 'drizzle-orm'
 import { mcpSafeFetch } from '@shared/lib/mcp/mcp-safe-fetch'
 import { statelessRequest } from '@shared/lib/mcp/discover-tools'
 import { validateMcpDiscoveryUrl } from '@shared/lib/utils/url-safety'
-import type { OAuthMetadata, OAuthTokenResponse } from './types'
+import type { OAuthMetadata } from './types'
 import { protectedResourceMetadataSchema } from './oauth-metadata-schema'
 import {
   mcpOAuthTokenResponseSchema,
@@ -981,64 +981,5 @@ export async function completeOAuthFlow(
   } catch (error) {
     console.error('[mcp/oauth] Could not save the connection:', describeSaveError(error))
     return { success: false, error: 'Could not save the connection. Start the connection again', ...delivery }
-  }
-}
-
-/**
- * Refresh an expired OAuth token for an MCP server.
- */
-export async function refreshMcpToken(mcpId: string): Promise<string | null> {
-  const [mcp] = await db
-    .select()
-    .from(remoteMcpServers)
-    .where(eq(remoteMcpServers.id, mcpId))
-    .limit(1)
-
-  if (!mcp || !mcp.refreshToken || !mcp.oauthTokenEndpoint || !mcp.oauthClientId) {
-    return null
-  }
-
-  try {
-    const body = new URLSearchParams({
-      grant_type: 'refresh_token',
-      refresh_token: mcp.refreshToken,
-      client_id: mcp.oauthClientId,
-    })
-    if (mcp.oauthClientSecret) {
-      body.set('client_secret', mcp.oauthClientSecret)
-    }
-    if (mcp.oauthResource) {
-      body.set('resource', mcp.oauthResource)
-    }
-
-    const res = await mcpSafeFetch(mcp.oauthTokenEndpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body,
-    })
-
-    if (!res.ok) return null
-
-    const tokens: OAuthTokenResponse = await res.json()
-    const now = new Date()
-    const expiresAt = tokens.expires_in
-      ? new Date(now.getTime() + tokens.expires_in * 1000)
-      : null
-
-    await db
-      .update(remoteMcpServers)
-      .set({
-        accessToken: tokens.access_token,
-        refreshToken: tokens.refresh_token || mcp.refreshToken,
-        tokenExpiresAt: expiresAt,
-        status: 'active',
-        errorMessage: null,
-        updatedAt: now,
-      })
-      .where(eq(remoteMcpServers.id, mcpId))
-
-    return tokens.access_token
-  } catch {
-    return null
   }
 }
