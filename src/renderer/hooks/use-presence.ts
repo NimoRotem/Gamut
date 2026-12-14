@@ -2,7 +2,7 @@
  * The browser half of presence (docs/presence.md).
  *
  * `usePresenceHeartbeat` tells the server where this tab is while the page is
- * visible: any route, with what the page added through `usePresenceDetails`.
+ * visible on an agent, with what the page added through `usePresenceDetails`.
  * `useAgentPresence` reads who is on an agent.
  */
 import { useEffect, useMemo, useRef } from 'react'
@@ -65,7 +65,7 @@ function hereReport(location: PresenceLocation, details: PresenceDetails | undef
 /**
  * Reports where this tab is: on arrival, every 30 s while the page stays
  * visible, at once when the route or the page's details change, and "left"
- * when the page is hidden or goes away. The router is the one place that
+ * when the tab leaves agent pages, hides or closes. The router is the one place that
  * says where a tab is: this is mounted once, at the root, and follows it. A
  * move is one report, the new location: the server moves the tab in the
  * person's own record and announces it on the agents it left and reached.
@@ -81,7 +81,10 @@ export function usePresenceHeartbeat(): void {
   const { isAuthMode } = useUser()
   const agentSlug = useResolvedAgentId(route.selectedAgentSlug ?? undefined)
   const details = usePresenceDetailsStore()
-  const location = isAuthMode ? presenceLocationOf(route, agentSlug) : null
+  // Only agents have presence readers. Leaving the last agent page tears
+  // down the heartbeat, sending the same ordered departure as hiding the tab.
+  const shouldReport = isAuthMode && !!route.selectedAgentSlug
+  const location = shouldReport ? presenceLocationOf(route, agentSlug) : null
   const locationKey = location ? presenceLocationKey(location) : null
 
   // Where the tab is, kept current by the first effect of each commit, so the
@@ -94,7 +97,7 @@ export function usePresenceHeartbeat(): void {
   })
 
   useEffect(() => {
-    if (!isAuthMode) return
+    if (!shouldReport) return
     /** The page is visible and this tab reports. */
     let active = false
     /** What this tab last said it was at; null when it has said nothing since it last left. */
@@ -151,7 +154,7 @@ export function usePresenceHeartbeat(): void {
       reportIfChanged.current = () => {}
       stop()
     }
-  }, [isAuthMode, details])
+  }, [shouldReport, details])
 
   // A new route goes out at once, not at the next heartbeat. Nothing while
   // the page is hidden: it says where it is when it shows again.

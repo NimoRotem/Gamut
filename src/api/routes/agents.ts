@@ -2919,7 +2919,9 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
     const requireStoredProvider = shouldQuery !== false && await connectionNeedsAttachment(runtimeOptions.llmProviderId)
 
     const metadataUpdates: Partial<SessionMetadata> = {}
-    if (isAuthMode()) {
+    // Delivery can finish out of order. Give every viewer the same sort key as the roster.
+    const wroteAt = isAuthMode() ? new Date() : undefined
+    if (wroteAt) {
       // Alert claim: the device that spoke last in a session is the one
       // awaiting its outcome, so visible pushes follow it. A send with no
       // device identity (web/desktop) CLEARS the claim — the user moved to a
@@ -2930,7 +2932,7 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
       metadataUpdates.alertDeviceId = getRequestDeviceId(c)
       // The author row goes in before the message reaches anyone; the echo
       // carries the sender to the other members' windows.
-      await db.insert(messageAuthor).values({ id: messageUuid, sessionId, agentSlug, userId: getCurrentUserId(c) })
+      await db.insert(messageAuthor).values({ id: messageUuid, sessionId, agentSlug, userId: getCurrentUserId(c), createdAt: wroteAt })
     }
 
     // A message through this AgentUser route is human-originated: the
@@ -2954,7 +2956,11 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
         // starts a fresh turn.
         cancelAwaiting: true,
         coalesce: true,
-        ...(isAuthMode() ? { echo: { content: text, sender: toUserSender(c.get('user' as never) as UserSenderSource) } } : {}),
+        echo: wroteAt ? {
+          content: text,
+          wroteAt: wroteAt.toISOString(),
+          sender: toUserSender(c.get('user' as never) as UserSenderSource),
+        } : undefined,
       })
     } catch (error) {
       // A message that certainly never went (refused, or the session is
@@ -3007,7 +3013,12 @@ agents.delete('/:id/sessions/:sessionId/queued-messages/:uuid', AgentUser(), asy
       // Nor did its author write in the session: left behind, the row would
       // list them as having taken part, with a "last wrote" that jumps to a
       // message the thread does not have.
-      if (isAuthMode()) await deleteMessageAuthorBestEffort(getAgentId(c), sessionId, uuidParam.data)
+      if (isAuthMode()) {
+        const agentSlug = getAgentId(c)
+        await deleteMessageAuthorBestEffort(agentSlug, sessionId, uuidParam.data)
+        // Both session lists and open headers can point at the withdrawn message.
+        globalFeed.publish({ type: 'session_updated', agentSlug, sessionId })
+      }
     }
     return c.json({ cancelled })
   } catch (error) {

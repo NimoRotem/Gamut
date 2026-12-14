@@ -229,12 +229,14 @@ test('agent home\'s session rows and a dashboard\'s header show who is where, an
     fs.writeFileSync(path.join(dashboardDir, 'index.html'), '<!doctype html><title>Q3 Revenue</title><h1>Q3 revenue</h1>')
     await page.request.post(`${endpoint}/start`)
 
-    // What the owner's browser asks about presence: reads of who is here, and
-    // where its reports put it. Every page reports where it is; none of these
-    // is a session or a dashboard until the owner opens the dashboard.
-    const asked = { reads: 0, reportedIn: new Set<string>() }
+    // Observe the whole page so another component cannot silently reintroduce
+    // a full history read or an off-agent heartbeat.
+    const asked = { reads: 0, reportedIn: new Set<string>(), sessionLimits: new Set<string | null>() }
     page.on('request', request => {
-      const pathname = new URL(request.url()).pathname
+      const { pathname, searchParams } = new URL(request.url())
+      if (pathname === `${endpoint}/sessions` && !searchParams.has('notable')) {
+        asked.sessionLimits.add(searchParams.get('limit'))
+      }
       if (pathname === '/api/agents/presence/batch') asked.reads++
       else if (pathname === '/api/presence') {
         const location = (request.postDataJSON() as { location?: { kind: string } }).location
@@ -252,16 +254,17 @@ test('agent home\'s session rows and a dashboard\'s header show who is where, an
     await membersRead
     await expect(page.getByTestId(`sidebar-members-${slug}`)).toBeVisible()
     expect(asked.reads).toBe(0)
-    expect([...asked.reportedIn]).toEqual(['app'])
+    expect([...asked.reportedIn]).toEqual([])
 
     // The agent's home. Its row for the session: the member wrote and is away.
     await page.goto(`/agents/${slug}`)
     const rowFaces = page.getByTestId(`presence-row-session-${sessionId}`)
     await expect(rowFaces).toHaveAccessibleName('Nobody is here. Took part: Mark Member. Show everyone', { timeout: 20_000 })
     expect(await stackFaces(rowFaces)).toEqual([{ name: 'Mark Member', faded: true }])
+    expect([...asked.sessionLimits]).toEqual(['6'])
     // One read for the whole list. The page reports it is on the agent, in no session or dashboard.
     await expect.poll(() => asked.reads).toBe(1)
-    await expect.poll(() => [...asked.reportedIn]).toEqual(['app', 'agent'])
+    await expect.poll(() => [...asked.reportedIn]).toEqual(['agent'])
 
     // The sidebar is as it was: no faces on the session's row or the
     // dashboard's, and the agent's member faces say who has access and nothing more.
@@ -304,7 +307,7 @@ test('agent home\'s session rows and a dashboard\'s header show who is where, an
     // None of it reaches the sidebar or the member faces, and the owner's page is still in no session or dashboard.
     await expectSidebarAsItWas()
     await expectMembersAsTheyWere(homeMembers)
-    expect([...asked.reportedIn]).toEqual(['app', 'agent'])
+    expect([...asked.reportedIn]).toEqual(['agent'])
     // One read on arrival and one per announced change since: two people came
     // into the session, and the member's second tab came to the agent's home
     // and went (a place on the agent now, so announced; two changes that land

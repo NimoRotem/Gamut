@@ -60,13 +60,11 @@ beforeAll(async () => {
   const { Authenticated } = await import('../middleware/auth')
   const { default: presence, agentPresenceBatch } = await import('./presence')
   // The route asks the agent whether a session is its own. These agents have
-  // no actor here, so the reference answers for one known session.
-  const { agents: catalog } = await import('@shared/lib/agent-actor')
-  const realGet = catalog.get.bind(catalog)
-  vi.spyOn(catalog, 'get').mockImplementation(async (slug: string) => {
-    const resolved = await realGet(slug)
-    return resolved && ({ ...resolved, sessions: { isKnown: async (id: string) => id === KNOWN_SESSION } } as never)
-  })
+  // no live actor here, so the registry answers for one known session.
+  const { agentRegistry } = await import('@shared/lib/agent-actor/registry')
+  vi.spyOn(agentRegistry, 'get').mockReturnValue({
+    sessions: { isKnown: async (id: string) => id === KNOWN_SESSION },
+  } as ReturnType<typeof agentRegistry.get>)
   app = new Hono()
   app.use('/api/agents/*', Authenticated())
   app.route('/api/agents/presence/batch', agentPresenceBatch)
@@ -122,6 +120,23 @@ describe('POST /api/presence', () => {
     expect(await hereOn('viewer')).toContainEqual({ id: people[name].id, name, email: `${name}@example.test`, image: null, avatarColor: expect.any(String), place: sessionPlace })
     expect((await leave(name)).status).toBe(200)
     expect((await hereOn('viewer')).some(person => person.id === people[name].id)).toBe(false)
+  })
+
+  it.each(['viewer', 'admin'])('renews the session for a signed-in %s with one lookup beyond authentication', async (name) => {
+    const displaySlug = `launch-${agentSlug}`
+    expect((await hereIn(name, displaySlug)).status).toBe(200)
+    await backgroundSettled()
+    const select = vi.spyOn(db.getDb(), 'select')
+    try {
+      expect((await post(name, { state: 'left', tabId: tab('unused') })).status).toBe(200)
+      const authReads = select.mock.calls.length
+      select.mockClear()
+      expect((await hereIn(name, displaySlug)).status).toBe(200)
+      expect(select).toHaveBeenCalledTimes(authReads + 1)
+    } finally {
+      select.mockRestore()
+    }
+    expect((await hereOn('owner')).map(person => person.name)).toEqual([name])
   })
 
   it('refuses a location on an agent the reporter cannot open, signed out, and on an agent that does not exist', async () => {

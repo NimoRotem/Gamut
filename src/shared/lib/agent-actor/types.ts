@@ -739,6 +739,8 @@ export type DeliverResult = (
 /** What a `user_message` echo shows besides the delivery's uuid and queued flag. */
 export interface UserMessageEcho {
   content: string
+  /** ISO timestamp from the human sender's message_author row. */
+  wroteAt?: string
   /** Who sent it, where several people share the agent. */
   sender?: { id: string; name: string; image?: string | null; avatarColor?: PersonColor }
   /** The integration card the message arrived with. */

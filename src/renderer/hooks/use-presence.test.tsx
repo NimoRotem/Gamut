@@ -92,7 +92,7 @@ describe('usePresenceHeartbeat', () => {
     expect(tabIds[0]!.length).toBeGreaterThanOrEqual(8)
   })
 
-  it('reports each move once, wherever the route goes: within an agent, to another agent, outside every agent', async () => {
+  it('moves between agents in one report and leaves once until an agent reopens', async () => {
     const view = render(<PresenceHeartbeat />)
     await sent()
     const go = async (selectedAgentSlug: string | null, routeView: { kind: string; id?: string; slug?: string }) => {
@@ -104,8 +104,22 @@ describe('usePresenceHeartbeat', () => {
     await go('revenue', { kind: 'home' })
     await go('support', { kind: 'session', id: 's9' })
     await go(null, { kind: 'notifications' })
-    // No "left" between them: the server moves the tab and announces on the agents it left and reached.
-    expect(reports()).toEqual(['here revenue/s1', 'here revenue/q3', 'here revenue/home', 'here support/s9', 'here app/notifications'])
+    await go(null, { kind: 'home' })
+    setHidden(true)
+    setHidden(false)
+    await vi.advanceTimersByTimeAsync(PRESENCE_HEARTBEAT_MS * 3)
+    expect(reports()).toEqual(['here revenue/s1', 'here revenue/q3', 'here revenue/home', 'here support/s9', 'left'])
+    await go('support', { kind: 'session', id: 's9' })
+    await vi.advanceTimersByTimeAsync(PRESENCE_HEARTBEAT_MS)
+    expect(reports().slice(5)).toEqual(['here support/s9', 'here support/s9'])
+  })
+
+  it('sends nothing when the tab starts outside every agent', async () => {
+    state.location = { selectedAgentSlug: null, view: { kind: 'home' } }
+    const view = render(<PresenceHeartbeat />)
+    await vi.advanceTimersByTimeAsync(PRESENCE_HEARTBEAT_MS * 2)
+    view.unmount()
+    expect(reports()).toEqual([])
   })
 
   it('sends only where the tab ended up when the route moves again before the first report went', async () => {

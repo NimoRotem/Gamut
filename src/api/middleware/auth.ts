@@ -247,6 +247,20 @@ function resolvedAgentSlug(c: Context): string {
   return (c.get('agentId' as never) as string | undefined) ?? c.req.param('id')!
 }
 
+/** AgentRead for a signed-in account naming an agent in a request body. */
+export async function resolveReadableAgent(c: Context, input: string): Promise<
+  { ok: true; agent: AgentReference } | { ok: false; status: 403 | 404; error: string }
+> {
+  if (getMeetingParticipant(c)) return { ok: false, status: 403, error: 'Forbidden' }
+  const user = getUser(c)
+  const resolved = await resolveAgentRecordWithRole(input, user.id)
+  if (!resolved) return { ok: false, status: 404, error: 'Agent not found' }
+  if (!isAdmin(user) && (!resolved.role || !hasMinRole(resolved.role, 'viewer'))) {
+    return { ok: false, status: 403, error: 'Forbidden' }
+  }
+  return { ok: true, agent: resolved.agent }
+}
+
 /** AgentRead's policy for a collection of already-resolved IDs, in one ACL query. */
 export async function getReadableAgentIds(c: Context, agentIds: readonly string[]): Promise<Set<string>> {
   if (!isAuthMode()) return new Set(agentIds)

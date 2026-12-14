@@ -7856,6 +7856,7 @@ describe('user message SSE broadcast — POST /:id/sessions/:sessionId/messages'
     expect(mockLiveSessions.emit).toHaveBeenCalledWith('test-agent', 'sess-1', {
       type: 'user_message',
       content: 'hello everyone',
+      wroteAt: mockDbInsertValues.mock.calls[0][0].createdAt.toISOString(),
       sender: { id: 'test-user-id', name: 'Test User', image: null, avatarColor: 'tonal-grey' },
       uuid: expect.any(String),
       queued: false,
@@ -8133,12 +8134,15 @@ describe('cancel queued message — DELETE /:id/sessions/:sessionId/queued-messa
       mockCancelQueuedMessage.mockResolvedValue(true)
       expect((await deleteReq(app, URL)).status).toBe(200)
       expect(mockDeleteAuthor.mock.calls).toEqual([['test-agent', 'sess-1', UUID]])
+      expect(globalFeed.publish).toHaveBeenCalledWith({ type: 'session_updated', agentSlug: 'test-agent', sessionId: 'sess-1' })
+      expect(globalFeed.publish).toHaveBeenCalledAfter(mockDeleteAuthor)
     })
 
     it('stays when the message was already picked up', async () => {
       mockCancelQueuedMessage.mockResolvedValue(false)
       expect(await (await deleteReq(app, URL)).json()).toEqual({ cancelled: false })
       expect(mockDeleteAuthor).not.toHaveBeenCalled()
+      expect(globalFeed.publish).not.toHaveBeenCalled()
     })
   })
 
