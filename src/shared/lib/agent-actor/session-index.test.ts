@@ -252,6 +252,29 @@ describe('SessionIndex and the transcripts directory', () => {
     expect(entries.find((entry) => entry.sessionId === 'found')).toMatchObject({ meta: null, transcript: { size: 0 } })
   })
 
+  it('does not check every candidate to confirm a large directory is populated', async () => {
+    const files = new InMemoryFileOps()
+    const storage = createInMemorySessionIndexStorage()
+    const known = Array.from({ length: 65_000 }, (_, i) => ({
+      sessionId: String(i), meta: null, transcript: { size: 1, mtimeMs: 1, birthtimeMs: 1 },
+    }))
+    await storage.fill(known)
+    const names = [...known.map(({ sessionId }) => sessionId + '.jsonl'), 'new.jsonl']
+    const stat = vi.spyOn(files, 'stat').mockImplementation(async (path) => ({
+      kind: path === CLI_TRANSCRIPTS_DIR ? 'directory' : 'file', size: 1, mtimeMs: 1,
+    }))
+    const index = new SessionIndex({
+      files, storage, transcriptsDir: CLI_TRANSCRIPTS_DIR, key: () => 'workspace-one',
+      transcriptNames: async () => names,
+    })
+
+    expect(await index.entries()).toHaveLength(names.length)
+    expect(stat.mock.calls).toEqual([[CLI_TRANSCRIPTS_DIR], [transcript('new')]])
+    stat.mockClear()
+    expect(await index.canConfirmGone()).toBe(true)
+    expect(stat.mock.calls).toEqual([[transcript('0')]])
+  })
+
   it('takes the names a store gives without a listing, and takes in only those that are files', async () => {
     const files = new InMemoryFileOps()
     await files.putDoc(transcript('real'), 'x')
