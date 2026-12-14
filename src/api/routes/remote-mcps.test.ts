@@ -446,8 +446,8 @@ describe('discoverTools (via POST /)', () => {
 
     expect(res.status).toBe(201)
 
-    // Verify the 4 fetch calls
-    expect(mockFetch).toHaveBeenCalledTimes(4)
+    // Verify the 5 fetch calls
+    expect(mockFetch).toHaveBeenCalledTimes(5)
 
     // Call 1: server/discover, rejected, so the classic handshake follows
     expect(new Headers(mockFetch.mock.calls[0][1].headers).get('Mcp-Method')).toBe('server/discover')
@@ -470,6 +470,10 @@ describe('discoverTools (via POST /)', () => {
     const toolsBody = JSON.parse(toolsCall[1].body)
     expect(toolsBody.method).toBe('tools/list')
     expect(new Headers(toolsCall[1].headers).get('Mcp-Session-Id')).toBe('sess-abc')
+
+    // Call 5: DELETE closes discovery's session
+    expect(mockFetch.mock.calls[4][1].method).toBe('DELETE')
+    expect(new Headers(mockFetch.mock.calls[4][1].headers).get('Mcp-Session-Id')).toBe('sess-abc')
   })
 
   it('sends bearer token in Authorization header when provided', async () => {

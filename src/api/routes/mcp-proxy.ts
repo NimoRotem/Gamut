@@ -9,6 +9,7 @@ import { mcpAuditLog, type McpAuditLogEntry } from '@shared/lib/db/schema'
 import { mcpSafeFetch } from '@shared/lib/mcp/mcp-safe-fetch'
 import { background } from '@shared/lib/background'
 import { parseMcpResponse } from '@shared/lib/mcp/discover-tools'
+import { classicMcpTools } from '@shared/lib/mcp/connection-schema'
 import { resolveMcpConnection } from '@shared/lib/mcp/connections'
 import type { McpAuthorization, McpRecoveryResult } from '@shared/lib/mcp/connection-types'
 import { extractWWWAuthenticateParams } from '@modelcontextprotocol/client'
@@ -427,7 +428,8 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
       return c.json({
         jsonrpc: '2.0',
         id: jsonRpcId,
-        result: { tools: mcp.descriptor.tools },
+        // The era probe below is refused, so only classic clients list tools here.
+        result: { tools: classicMcpTools(mcp.descriptor.tools) },
       })
     }
     if (rpcMethod === 'ping') {

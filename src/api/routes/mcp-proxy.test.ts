@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { Hono } from 'hono'
 import * as dnsPromises from 'node:dns/promises'
 import { gzipSync } from 'node:zlib'
+import { ListToolsResultSchema } from '@modelcontextprotocol/sdk/types.js'
 
 // ---------------------------------------------------------------------------
 // Mock dependencies
@@ -464,6 +465,46 @@ describe('mcp-proxy route', () => {
       })
       expect(mockRequestMcpReauth).not.toHaveBeenCalled()
       expect(mockFetch).not.toHaveBeenCalled()
+    })
+
+    it('serves cached 2026-07-28 tool metadata in a form the classic SDK accepts', async () => {
+      mockValidateProxyToken.mockResolvedValue('my-agent')
+      const cached = [
+        {
+          name: 'list_rows',
+          title: 'List rows',
+          inputSchema: { type: 'object', properties: { table: { type: 'string' } } },
+          outputSchema: { type: 'array', items: { type: 'object' } },
+          annotations: { readOnlyHint: true, destructiveHint: 'no', vendorHint: 1 },
+        },
+        { name: 'report', inputSchema: { type: 'string' }, outputSchema: { type: 'object', properties: { total: { type: 'number' } } } },
+      ]
+      setupDbMocks(buildMcp({ status: 'auth_required', toolsJson: JSON.stringify(cached) }))
+
+      const res = await makeRequest('/api/mcp-proxy/my-agent/mcp-1', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer synth_valid', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 'tools-1', method: 'tools/list' }),
+      })
+
+      expect(res.status).toBe(200)
+      const { result } = await res.json() as { result: unknown }
+      expect(ListToolsResultSchema.safeParse(result).success).toBe(true)
+      expect(result).toEqual({
+        tools: [
+          {
+            name: 'list_rows',
+            title: 'List rows',
+            inputSchema: { type: 'object', properties: { table: { type: 'string' } } },
+            annotations: { readOnlyHint: true },
+          },
+          {
+            name: 'report',
+            inputSchema: { type: 'object', additionalProperties: true },
+            outputSchema: { type: 'object', properties: { total: { type: 'number' } } },
+          },
+        ],
+      })
     })
 
     it('rejects the optional SSE GET without parking session startup', async () => {

@@ -1,7 +1,10 @@
 export interface McpToolInfo {
   name: string
+  title?: string
   description?: string
   inputSchema?: Record<string, unknown>
+  outputSchema?: Record<string, unknown>
+  annotations?: Record<string, unknown>
 }
 
 export interface RemoteMcpConfig {

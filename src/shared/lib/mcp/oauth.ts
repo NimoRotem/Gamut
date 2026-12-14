@@ -1027,6 +1027,8 @@ export async function completeOAuthFlow(
 ): Promise<{
   success: boolean
   mcpId?: string
+  /** True when this sign-in created the connection rather than reconnecting an existing one. */
+  created?: boolean
   /** For the user, when there is more to say than that the exchange failed. */
   error?: string
 } & DeliveryFlags> {
@@ -1050,7 +1052,7 @@ export async function completeOAuthFlow(
 
   try {
     const mcpId = await saveConnectionCredentials(claim.flow, tokens)
-    if (mcpId) return { success: true, mcpId, ...delivery }
+    if (mcpId) return { success: true, mcpId, created: claim.flow.exchange.target.kind === 'new', ...delivery }
     // Nothing holds these tokens, so they are given back to the provider.
     const { exchange } = claim.flow
     background(revokeMcpTokens({
