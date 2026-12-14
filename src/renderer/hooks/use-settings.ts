@@ -2,7 +2,7 @@ import { AUTO_MODEL, savedDefaultSelection } from '@shared/lib/llm-provider/auto
 import { apiFetch } from '@renderer/lib/api'
 import { HttpError } from '@renderer/lib/http-error'
 import { useUser } from '@renderer/context/user-context'
-import { useQuery, useMutation, useMutationState, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useMemo } from 'react'
 import { MODEL_CATALOG_QUERY_KEY, MODEL_CATALOG_STALE_TIME, invalidateModelCatalog, settingsPatchChangesModelCatalog } from '@renderer/lib/model-catalog-query'
 import type {
@@ -205,31 +205,11 @@ export interface UpdateSettingsError {
   status: number
 }
 
-const SETTINGS_UPDATE_MUTATION_KEY = ['settings', 'update'] as const
-
-const CONTEXT_SETUP_MUTATION_FILTERS = {
-  mutationKey: SETTINGS_UPDATE_MUTATION_KEY,
-  status: 'pending' as const,
-  predicate: (mutation: { state: { variables: unknown } }) => {
-    const patch = mutation.state.variables as UpdateSettingsParams | undefined
-    return patch?.webProvider === 'context' && !!patch.apiKeys?.contextApiKey?.trim()
-  },
-}
-
-export function useContextSetupSaving() {
-  const queryClient = useQueryClient()
-  const pending = useMutationState({ filters: CONTEXT_SETUP_MUTATION_FILTERS, select: () => true })
-  return {
-    isSaving: pending.length > 0,
-    isSavingNow: () => queryClient.isMutating(CONTEXT_SETUP_MUTATION_FILTERS) > 0,
-  }
-}
-
-export function useUpdateSettings() {
+export function useUpdateSettings(options?: { scope: { id: string } }) {
   const queryClient = useQueryClient()
 
   return useMutation<GlobalSettingsResponse, UpdateSettingsError, UpdateSettingsParams>({
-    mutationKey: SETTINGS_UPDATE_MUTATION_KEY,
+    scope: options?.scope,
     mutationFn: async (data) => {
       const res = await apiFetch('/api/settings?runningAgents=omit', {
         method: 'PUT',

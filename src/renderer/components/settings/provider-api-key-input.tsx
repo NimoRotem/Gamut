@@ -14,9 +14,10 @@ import {
 import { PasswordInput } from '@renderer/components/ui/password-input'
 import { RequestError } from '@shared/lib/tools/requests/request-error'
 import { cn } from '@shared/lib/utils/cn'
-import { useSettings, useUpdateSettings, type UpdateSettingsParams } from '@renderer/hooks/use-settings'
+import { useSettings, useUpdateSettings } from '@renderer/hooks/use-settings'
 import { apiFetch } from '@renderer/lib/api'
 import { AlertTriangle, Check, Loader2 } from 'lucide-react'
+import type { ApiKeySettingsPatch } from '@shared/lib/config/settings-patch'
 import type { ApiKeyStatus, LlmProviderId } from '@shared/lib/config/settings'
 
 interface ProviderApiKeyInputProps {
@@ -32,7 +33,7 @@ interface ProviderApiKeyInputProps {
   /** Build the validation request body. Receives the trimmed key. Defaults to `{ provider, apiKey }`. */
   validationBody?: (apiKey: string) => Record<string, unknown>
   /** Commit a pending provider choice in the same write as its validated key. */
-  settingsOnSave?: UpdateSettingsParams
+  onSaveKey?: (apiKeys: ApiKeySettingsPatch) => Promise<void>
   showSourceIndicator?: boolean
   showNotConfiguredAlert?: boolean
   showHelpText?: boolean
@@ -60,7 +61,7 @@ export function ProviderApiKeyInput({
   apiKeyStatusKey,
   validationEndpoint = '/api/settings/validate-llm-key',
   validationBody,
-  settingsOnSave,
+  onSaveKey,
   showSourceIndicator = true,
   showNotConfiguredAlert = true,
   showHelpText = true,
@@ -96,7 +97,7 @@ export function ProviderApiKeyInput({
         ? validationBody(apiKeyInput.trim())
         : { provider: providerId, apiKey: apiKeyInput.trim() }
       // Leaving setup for a different provider must invalidate any late validation response.
-      const controller = settingsOnSave ? new AbortController() : null
+      const controller = onSaveKey ? new AbortController() : null
       pendingSelection.current = controller
       const res = await apiFetch(validationEndpoint, {
         method: 'POST',
@@ -108,10 +109,9 @@ export function ProviderApiKeyInput({
       if (controller?.signal.aborted) return
 
       if (result.valid) {
-        await updateSettings.mutateAsync({
-          ...settingsOnSave,
-          apiKeys: { [apiKeySettingsField]: apiKeyInput.trim() },
-        })
+        const apiKeys = { [apiKeySettingsField]: apiKeyInput.trim() }
+        if (onSaveKey) await onSaveKey(apiKeys)
+        else await updateSettings.mutateAsync({ apiKeys })
         setApiKeyInput('')
       }
       setValidationResult(result)

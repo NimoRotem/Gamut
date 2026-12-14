@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import type { ApiKeySettings } from '../config/settings'
 import { APP_VERSION } from '../config/version'
 import { NonRetryableError } from '../utils/retry'
 import { isUrlAllowed } from './allowed-sites'
@@ -91,8 +90,6 @@ function datedQuery(query: string, { startPublishedDate: start, endPublishedDate
 export class ContextWebProvider extends BaseWebProvider {
   readonly id: WebProviderId = 'context'
   readonly name = 'Context.dev'
-  protected readonly settingsKeyField: keyof ApiKeySettings = 'contextApiKey'
-  protected readonly envVarName = 'CONTEXT_DEV_API_KEY'
 
   protected override async statusError(response: Response): Promise<Error> {
     await Promise.race([response.body?.cancel().catch(() => undefined), Promise.resolve()])

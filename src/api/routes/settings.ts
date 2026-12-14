@@ -59,7 +59,8 @@ import { cloudflareAccountIdFrom } from '@shared/lib/decision/cloudflare-provide
 import {
   activeWebFetchProviderFrom,
   findWebProvider,
-  getWebProvider,
+  hasWebProviderKey,
+  webProviderKeyStatusesFrom,
   resolveEffectiveWebVendorFrom,
 } from '@shared/lib/web-provider'
 import { containerHost, hasRunningAgents as anyAgentRunning, runningAgentSlugs, stopAllAgents } from '@shared/lib/agent-actor'
@@ -371,12 +372,7 @@ async function buildSettingsResponse(
       nango: nangoApiKeyStatusFrom(appSettings),
       deepgram: getVoiceProvider('deepgram').apiKeyStatusFrom(appSettings),
       openai: getVoiceProvider('openai').apiKeyStatusFrom(appSettings),
-      exa: getWebProvider('exa').apiKeyStatusFrom(appSettings),
-      context: getWebProvider('context').apiKeyStatusFrom(appSettings),
-      youcom: getWebProvider('youcom').apiKeyStatusFrom(appSettings),
-      tavily: getWebProvider('tavily').apiKeyStatusFrom(appSettings),
-      firecrawl: getWebProvider('firecrawl').apiKeyStatusFrom(appSettings),
-      keenable: getWebProvider('keenable').apiKeyStatusFrom(appSettings),
+      ...webProviderKeyStatusesFrom(appSettings),
       openaiDecision: getDecisionProvider('openai').apiKeyStatusFrom(appSettings),
       typesafe: getDecisionProvider('typesafe').apiKeyStatusFrom(appSettings),
       cloudflare: getDecisionProvider('cloudflare').apiKeyStatusFrom(appSettings),
@@ -456,6 +452,7 @@ settings.put(
 
         const after = applySettingsPatch(draft, body, {
           now,
+          hasWebProviderKey,
           getProviderDefaultModels: (provider) =>
             getLlmProvider(provider).getDefaultModels(before.modelCatalog),
         })
@@ -476,6 +473,7 @@ settings.put(
           after,
           patch: body,
           context: {
+            hasWebProviderKey,
             hasRunningAgents: running.length > 0,
             hostTotalMemoryBytes: os.totalmem(),
             supportsCustomAgentImage: (runner: ContainerRunner) =>
@@ -484,18 +482,6 @@ settings.put(
           },
         })[0]
         if (problem) return false
-
-        // Context requires a key. Check the merged value so a single write can configure
-        // and select it, and removing an override can reveal the host's environment key.
-        if (after.webProvider === 'context' && (body.webProvider === 'context' || body.apiKeys?.contextApiKey !== undefined)
-          && !getWebProvider('context').effectiveApiKeyFrom(after)?.trim()) {
-          if (body.webProvider === undefined && body.apiKeys?.contextApiKey === '') {
-            delete after.webProvider
-          } else {
-            problem = { status: 400, message: 'Add a Context.dev API key before selecting it for web search.' }
-            return false
-          }
-        }
 
         const root = before.llmDefault
         if (root && body.modelCatalog && root.llmProviderId.startsWith('legacy-')) {

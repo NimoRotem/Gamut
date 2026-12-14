@@ -17,7 +17,6 @@ const platformAuthMock = vi.fn()
 vi.mock('@renderer/hooks/use-settings', () => ({
   useSettings: () => useSettingsMock(),
   useUpdateSettings: () => useUpdateSettingsMock(),
-  useContextSetupSaving: () => ({ isSaving: false, isSavingNow: () => false }),
 }))
 
 vi.mock('@renderer/hooks/use-platform-auth', () => ({
@@ -311,6 +310,30 @@ describe('WebTab', () => {
     render(<WebTab />)
     expect(screen.getByTestId('api-key-input')).toBeInTheDocument()
     expect(screen.getByTestId('api-key-input')).toHaveAttribute('data-layout', 'stacked')
+  })
+
+  it('closes setup without pinning the active default', async () => {
+    setup({ webProvider: 'native', webProviderIsDefault: true })
+    const user = userEvent.setup()
+    render(<WebTab />)
+    await user.click(screen.getByRole('radio', { name: /Context.dev/ }))
+    expect(screen.getByLabelText('Context.dev API Key')).toBeVisible()
+    await user.click(screen.getByRole('radio', { name: /^Native/ }))
+    expect(screen.queryByLabelText('Context.dev API Key')).not.toBeInTheDocument()
+    expect(mutateMock).not.toHaveBeenCalled()
+  })
+
+  it('saves an optional key under its configured field without changing the selection', async () => {
+    setup({ webProvider: 'youcom' })
+    const user = userEvent.setup()
+    render(<WebTab />)
+    vi.mocked(apiFetch).mockResolvedValueOnce(Response.json({ valid: true }))
+    await user.type(screen.getByLabelText('You.com API Key (optional)'), 'fixture')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(apiFetch).toHaveBeenCalledWith('/api/settings/validate-web-key', expect.objectContaining({
+      body: JSON.stringify({ provider: 'youcom', apiKey: 'fixture' }),
+    }))
+    expect(mutateAsyncMock).toHaveBeenCalledExactlyOnceWith({ apiKeys: { ydcApiKey: 'fixture' } })
   })
 
   it('keeps the active selection through a rejected key and saves a valid key and selection in one write', async () => {

@@ -1,5 +1,6 @@
-import { getSettings, type AppSettings } from '../config/settings'
-import type { BaseWebProvider } from './base-web-provider'
+import { getSettings, type ApiKeyStatus, type AppSettings } from '../config/settings'
+import type { BaseWebProvider, WebProviderSettings } from './base-web-provider'
+import { WEB_PROVIDER_KEYS, type WebApiKeyProviderId } from './api-keys'
 import { ContextWebProvider } from './context-web-provider'
 import { ExaWebProvider } from './exa-web-provider'
 import { FirecrawlWebProvider } from './firecrawl-web-provider'
@@ -29,6 +30,18 @@ function isVendorId(id: string): id is WebVendorId {
 
 export function getWebProvider(id: WebVendorId): BaseWebProvider {
   return WEB_PROVIDERS[id]
+}
+
+export function hasWebProviderKey(id: WebApiKeyProviderId, settings: WebProviderSettings): boolean {
+  return getWebProvider(id).apiKeyStatusFrom(settings).isConfigured
+}
+
+export function webProviderKeyStatusesFrom(settings: WebProviderSettings) {
+  const statuses = {} as Record<WebApiKeyProviderId, ApiKeyStatus>
+  for (const { id } of WEB_PROVIDER_KEYS) {
+    statuses[id] = getWebProvider(id).apiKeyStatusFrom(settings)
+  }
+  return statuses
 }
 
 /** Look up by untrusted id string; null for a miss. */
