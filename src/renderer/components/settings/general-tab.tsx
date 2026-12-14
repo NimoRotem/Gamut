@@ -1,5 +1,7 @@
 import { useCallback, useRef, useState, type ChangeEvent } from 'react'
+import { toast } from 'sonner'
 import { Button } from '@renderer/components/ui/button'
+import { useAvatarAddons } from '@renderer/components/agents/agent-avatar/avatar-addons'
 import { Switch } from '@renderer/components/ui/switch'
 import {
   Tooltip,
@@ -113,6 +115,7 @@ interface GeneralTabProps {
 
 export function GeneralTab({ onOpenWizard }: GeneralTabProps) {
   const { data: userSettings, isLoading: isUserSettingsLoading } = useUserSettings()
+  const { pack, enabled } = useAvatarAddons()
   const updateUserSettings = useUpdateUserSettings()
   const { data: globalSettings } = useSettings()
   const updateGlobalSettings = useUpdateSettings()
@@ -210,6 +213,22 @@ export function GeneralTab({ onOpenWizard }: GeneralTabProps) {
               />
             }
           />
+          {pack && (
+            <SettingRow
+              name="Seasonal avatar decorations"
+              htmlFor="avatar-addons"
+              right={
+                <Switch
+                  id="avatar-addons"
+                  checked={enabled}
+                  onCheckedChange={avatarAddonsEnabled => updateUserSettings.mutate({ avatarAddonsEnabled }, {
+                    onError: () => toast.error('Could not save seasonal avatar decorations'),
+                  })}
+                  disabled={updateUserSettings.isPending}
+                />
+              }
+            />
+          )}
           <SettingRow
             name="Time zone for scheduled tasks"
             right={

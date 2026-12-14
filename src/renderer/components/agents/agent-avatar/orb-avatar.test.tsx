@@ -7,7 +7,7 @@ import { OrbAvatar, type AvatarMotionState } from './orb-avatar'
 import { orbShape, shapePath, type OrbShapeName } from '@shared/lib/types/agent-avatar-shapes'
 
 const layer = (name: string) => document.querySelector(`[data-orb-layer="${name}"]`) as HTMLElement
-const body = () => layer('glow').parentElement as HTMLElement
+const body = () => layer('body')
 // The face's translate(x, y): where it sits relative to the centre.
 const faceOffset = () => layer('face').style.transform.match(/translate\((-?[\d.e-]+)px, (-?[\d.e-]+)px\)/)!.slice(1).map(Number)
 // The face's closing scale(): 0.5 at rest, 0.55 needing input (faceScale 1.1).
@@ -132,6 +132,27 @@ describe('OrbAvatar states', () => {
     rerender(orb('needs-input', 'triangle'))
     expect(faceScale()).toBeCloseTo(0.55)
     expect(raf).not.toHaveBeenCalled()
+  })
+
+  it('carries the decoration on the moving body and hides it with the body while typing', () => {
+    const view = (state: AvatarMotionState) => (
+      <OrbAvatar orb={DEFAULT_ORBS[0]} shape={orbShape('diamond')} diameter={32} restingPhi={-90}
+        addon={{ item: 'santa', side: 'left' }} state={state} />
+    )
+    const { rerender } = render(view('needs-input'))
+    const hat = body().querySelector<HTMLElement>('[data-avatar-addon="santa"]')!
+    expect(hat).toBeInTheDocument()
+    expect(layer('glow').parentElement!.style.maskImage).toContain('image/svg+xml')
+    advance(1250)
+    expect(body().style.transform).toMatch(/translateY\(-/)
+    rerender(view('working'))
+    advance(2500)
+    expect(body().style.opacity).toBe('0')
+    expect(hat).not.toBeVisible()
+    expect(dotsShown()).toBe(3)
+    rerender(view('idle'))
+    advance(2500)
+    expect(hat).toBeVisible()
   })
 
   it('turns into typing dots while working and keeps them, then plays out the gather when work stops', () => {

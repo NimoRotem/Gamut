@@ -31,6 +31,14 @@ describe('user-settings-service', () => {
     expect(rows).toHaveLength(1)
   })
 
+  it('enables avatar decorations by default and remembers each user’s choice', async () => {
+    expect((await getUserSettings('u1')).avatarAddonsEnabled).toBe(true)
+    await updateUserSettings('u1', { avatarAddonsEnabled: false })
+    await updateUserSettings('u1', { theme: 'dark' })
+    expect((await getUserSettings('u1')).avatarAddonsEnabled).toBe(false)
+    expect((await getUserSettings('u2')).avatarAddonsEnabled).toBe(true)
+  })
+
   describe('getUserSettingsForUsers', () => {
     afterEach(() => {
       setMaxBoundParameters(undefined)
