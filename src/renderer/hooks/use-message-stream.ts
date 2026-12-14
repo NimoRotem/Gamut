@@ -488,23 +488,28 @@ async function reconcileMessagesUntil(
   }
 }
 
-function updateSessionWriter(queryClient: QueryClient, sessionId: string, senderId: string, messageId: string | undefined) {
-  const receivedAt = new Date().toISOString()
+function updateSessionWriter(
+  queryClient: QueryClient, sessionId: string, senderId: string, messageId: string | undefined, wroteAt: unknown,
+) {
+  const sentAt = typeof wroteAt === 'string' ? Date.parse(wroteAt) : NaN
   for (const query of queryClient.getQueryCache().findAll({ queryKey: ['session', sessionId] })) {
     const session = query.state.data as ApiSession | undefined
     const participants = session?.participants
     const writer = participants?.find(person => person.id === senderId)
     // A new writer needs their profile. A pending read may predate this event
     // and overwrite a local patch, so let the snapshot helper restart it.
-    if (!session || !participants || !writer || !messageId || query.state.fetchStatus !== 'idle') {
+    const previous = Date.parse(writer?.lastWroteAt ?? '')
+    if (!session || !participants || !writer?.lastMessageId || !messageId || query.state.fetchStatus !== 'idle'
+      || !Number.isFinite(sentAt) || !Number.isFinite(previous)) {
       void invalidateSnapshot(queryClient, query.queryKey)
       continue
     }
-    if (writer.lastMessageId === messageId) continue
+    // Match the roster's created_at DESC, id DESC even for simultaneous sends.
+    if (sentAt < previous || (sentAt === previous && messageId <= writer.lastMessageId)) continue
     writeSnapshotPatch(queryClient, query, {
       ...session,
       participants: participants.map(person => person === writer
-        ? { ...person, lastMessageId: messageId, lastWroteAt: receivedAt }
+        ? { ...person, lastMessageId: messageId, lastWroteAt: new Date(sentAt).toISOString() }
         : person),
     })
   }
@@ -1158,7 +1163,7 @@ function getOrCreateEventSource(
         }
         // Refetch to pick up the persisted message shortly
         invalidateMessagesThrottled(queryClient, sessionId)
-        if (data.sender?.id) updateSessionWriter(queryClient, sessionId, data.sender.id, data.uuid)
+        if (data.sender?.id) updateSessionWriter(queryClient, sessionId, data.sender.id, data.uuid, data.wroteAt)
       }
       else if (data.type === 'user_typing') {
         // Someone is typing in this shared session.

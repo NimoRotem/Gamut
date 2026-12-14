@@ -13,9 +13,8 @@
 import { db } from '@shared/lib/db'
 import { inList } from '@shared/lib/db/bound-parameters'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
-import { notifications, agentAcl, user, type Notification, type NewNotification } from '@shared/lib/db/schema'
-import { eq, desc, and, lt, inArray, isNull, or, sql } from 'drizzle-orm'
-import { count } from 'drizzle-orm'
+import { notifications, agentAcl, messageAuthor, user, type Notification, type NewNotification } from '@shared/lib/db/schema'
+import { eq, asc, desc, and, lt, inArray, isNull, isNotNull, or, sql, count, min } from 'drizzle-orm'
 import { USER_ACTIONABLE_NOTIFICATION_TYPES } from '@shared/lib/notifications/notification-preferences'
 import { NOTIFICATION_TYPES, RETIRED_NOTIFICATION_TYPES, type NotificationCounts, type NotificationTypeCounts, type NotificationTypeName } from '@shared/lib/notifications/notification-filters'
 
@@ -93,6 +92,26 @@ export async function getAgentAccessUserIds(agentSlug: string): Promise<string[]
     .from(agentAcl)
     .where(eq(agentAcl.agentSlug, agentSlug))
   return rows.map((row) => row.userId)
+}
+
+/** Keep the roster's first-write order, checking membership once per writer in the same read. */
+export async function getSessionNotificationRecipientIds(agentSlug: string, sessionId: string): Promise<string[]> {
+  const writers = db
+    .select({ userId: messageAuthor.userId, firstAt: min(messageAuthor.createdAt).as('first_at') })
+    .from(messageAuthor)
+    .where(and(
+      eq(messageAuthor.agentSlug, agentSlug),
+      eq(messageAuthor.sessionId, sessionId),
+      isNotNull(messageAuthor.userId),
+    ))
+    .groupBy(messageAuthor.userId)
+    .as('writers')
+  const rows = await db
+    .select({ userId: agentAcl.userId })
+    .from(writers)
+    .innerJoin(agentAcl, and(eq(agentAcl.userId, writers.userId), eq(agentAcl.agentSlug, agentSlug)))
+    .orderBy(asc(writers.firstAt), asc(writers.userId))
+  return rows.map(row => row.userId)
 }
 
 // Return the audience from the write itself, so deletion/retention and reads

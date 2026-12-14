@@ -26,13 +26,13 @@ import {
   createNotification,
   deleteMessageNotifications,
   getAgentAccessUserIds,
+  getSessionNotificationRecipientIds,
   type NotificationType,
 } from '@shared/lib/services/notification-service'
 import { getUserSettings, getUserSettingsForUsers } from '@shared/lib/services/user-settings-service'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { getAgentRecord } from '@shared/lib/services/agent-service'
 import { isHiddenAutomatedSession } from '@shared/lib/services/session-visibility'
-import { getSessionRosters } from '@shared/lib/services/session-participants-service'
 import { captureException } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
 import { getAgentOwnerUserId } from '@shared/lib/services/agent-owner'
@@ -264,8 +264,7 @@ class NotificationManager {
   private async participantsToTell(type: NotificationType, agentSlug: string, sessionId: string): Promise<string[] | null> {
     if (!isAuthMode() || !PARTICIPANT_TYPES.has(type)) return null
     try {
-      const wrote = (await getSessionRosters(agentSlug, [sessionId])).get(sessionId)?.people ?? []
-      const members = await this.membersAmong(agentSlug, wrote.map((person) => person.id))
+      const members = await getSessionNotificationRecipientIds(agentSlug, sessionId)
       return members.length > 0 ? members : null
     } catch (error) {
       // Telling everyone beats telling nobody.
