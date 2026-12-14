@@ -1,7 +1,6 @@
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { zValidator } from '@hono/zod-validator'
-import { agents } from '@shared/lib/agent-actor'
 import { resolveAgentSlugs } from '@shared/lib/agent-actor/agent-catalog'
 import { ReduceRecordExhaustedError } from '@shared/lib/app-state'
 import { defineFixedWindow } from '@shared/lib/app-state/fixed-window'
@@ -14,7 +13,7 @@ import {
 import { peopleWhoCanOpen } from '@shared/lib/presence/presence-audience'
 import { announcePresenceChanged, readPresence, reportPresence, signalPresenceReportDropped } from '@shared/lib/presence/presence-store'
 import { getUserSummaries } from '@shared/lib/services/user-profile-service'
-import { Authenticated, getMeetingParticipant, getReadableAgentIds } from '../middleware/auth'
+import { Authenticated, getMeetingParticipant, getReadableAgentIds, resolveReadableAgent } from '../middleware/auth'
 
 // A report is a location, a tab id and at most 1 KB of details; a batch is at most 100 slugs.
 const PRESENCE_BODY_MAX_BYTES = 32 * 1024
@@ -42,13 +41,12 @@ type LocationCheck = { ok: true; location: PresenceLocation } | { ok: false; sta
  */
 async function checkLocation(c: Context, location: PresenceLocation): Promise<LocationCheck> {
   if (location.kind === 'app') return { ok: true, location }
-  const agentSlug = (await resolveAgentSlugs([location.agentSlug])).get(location.agentSlug)
-  if (!agentSlug) return { ok: false, status: 404, error: 'Agent not found' }
-  if (!(await getReadableAgentIds(c, [agentSlug])).has(agentSlug)) return { ok: false, status: 403, error: 'Forbidden' }
-  if (location.kind === 'session' && !(await (await agents.get(agentSlug))?.sessions.isKnown(location.sessionId))) {
+  const resolved = await resolveReadableAgent(c, location.agentSlug)
+  if (!resolved.ok) return resolved
+  if (location.kind === 'session' && !(await resolved.agent.sessions.isKnown(location.sessionId))) {
     return { ok: false, status: 404, error: 'Session not found' }
   }
-  return { ok: true, location: { ...location, agentSlug } }
+  return { ok: true, location: { ...location, agentSlug: resolved.agent.slug } }
 }
 
 /**
