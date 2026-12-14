@@ -34,6 +34,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 vi.mock('@shared/lib/services/agent-integration-service', () => ({
   listStartupAgentIntegrations: vi.fn().mockReturnValue([]),
+  listAgentIntegrations: vi.fn().mockReturnValue([]),
   getAgentIntegration: vi.fn(),
   updateAgentIntegrationStatus: vi.fn(),
 }))
@@ -58,6 +59,8 @@ vi.mock('@shared/lib/services/chat-integration-access-service', () => ({
   markNoticeSent: vi.fn(),
 }))
 
+vi.mock('./finished-setup', () => ({ clearCompletedChannel: vi.fn() }))
+
 vi.mock('@shared/lib/error-reporting', () => ({
   captureException: vi.fn(),
   addErrorBreadcrumb: vi.fn(),
@@ -77,6 +80,7 @@ import { registerTasks } from '@shared/lib/background-work/testing/register-task
 beforeEach(() => registerTasks(agentIntegrationManager))
 import {
   listStartupAgentIntegrations,
+  listAgentIntegrations,
   getAgentIntegration,
   updateAgentIntegrationStatus,
 } from '@shared/lib/services/agent-integration-service'
@@ -98,6 +102,7 @@ interface ManagerTestSurface {
   reconcilingIds: Set<string>
   generations?: Map<string, number>
   isRunning: boolean
+  registry: { getDefinition(provider: string): unknown; getProvider(provider: string): unknown }
   runHealthChecks(): Promise<void>
   reconnectAll(): Promise<void>
   createConnector(integration: unknown): Promise<ChatAgentIntegration>
@@ -676,5 +681,77 @@ describe('reconcile: lifecycle operations racing a rebuild', () => {
     // A stopped manager must stay stopped: no fresh connector, empty map.
     expect(createSpy).not.toHaveBeenCalled()
     expect(mgr.connections.size).toBe(0)
+  })
+})
+
+describe('setups waiting on someone outside Gamut', () => {
+  it('a pass connects a setup its provider says finished, one check per setup at a time, never a paused one', async () => {
+    const waiting = integrationRow({ status: 'disconnected' } as Partial<ChatIntegration>)
+    let answer!: (result: 'finished' | 'waiting') => void
+    const finish = vi.fn(() => new Promise<'finished' | 'waiting'>(resolve => { answer = resolve }))
+    vi.spyOn(mgr.registry, 'getDefinition').mockReturnValue({ capabilities: [] })
+    vi.spyOn(mgr.registry, 'getProvider').mockReturnValue({ setup: { finish } })
+    vi.mocked(listAgentIntegrations).mockResolvedValue([waiting, integrationRow({ id: 'paused', status: 'paused' } as Partial<ChatIntegration>)])
+    getIntegrationMock.mockResolvedValue(waiting)
+    const resume = vi.spyOn(agentIntegrationManager, 'resumeIntegration').mockResolvedValue()
+
+    await mgr.runHealthChecks()
+    await mgr.runHealthChecks()
+    expect(finish.mock.calls).toEqual([[waiting]])
+    answer('waiting')
+    await flush()
+    expect(resume).not.toHaveBeenCalled()
+    await mgr.runHealthChecks()
+    answer('finished')
+    await flush()
+    expect(resume).toHaveBeenCalledWith(INT)
+    expect(finish).toHaveBeenCalledTimes(2)
+  })
+
+  it('a pause that lands during the check keeps the integration paused', async () => {
+    const waiting = integrationRow({ status: 'disconnected' } as Partial<ChatIntegration>)
+    let answer!: (result: 'finished' | 'waiting') => void
+    vi.spyOn(mgr.registry, 'getDefinition').mockReturnValue({ capabilities: [] })
+    vi.spyOn(mgr.registry, 'getProvider').mockReturnValue({ setup: { finish: () => new Promise(resolve => { answer = resolve }) } })
+    vi.mocked(listAgentIntegrations).mockResolvedValue([waiting])
+    getIntegrationMock.mockResolvedValue(waiting)
+    const resume = vi.spyOn(agentIntegrationManager, 'resumeIntegration').mockResolvedValue()
+
+    await mgr.runHealthChecks()
+    void mgr.pauseIntegration(INT)
+    answer('finished')
+    await flush()
+    expect(resume).not.toHaveBeenCalled()
+  })
+
+  it('a check that keeps failing reports once until a pass succeeds', async () => {
+    const finish = vi.fn().mockRejectedValueOnce(new Error('down')).mockRejectedValueOnce(new Error('down'))
+      .mockResolvedValueOnce('waiting').mockRejectedValueOnce(new Error('down'))
+    vi.spyOn(mgr.registry, 'getDefinition').mockReturnValue({ capabilities: [] })
+    vi.spyOn(mgr.registry, 'getProvider').mockReturnValue({ setup: { finish } })
+    vi.mocked(listAgentIntegrations).mockResolvedValue([integrationRow({ status: 'disconnected' } as Partial<ChatIntegration>)])
+
+    for (const reports of [1, 1, 1, 2]) {
+      await mgr.runHealthChecks()
+      await flush()
+      expect(captureException).toHaveBeenCalledTimes(reports)
+    }
+  })
+
+  it('a stop during the check still resumes the saved install for the next start', async () => {
+    const waiting = integrationRow({ status: 'disconnected' } as Partial<ChatIntegration>)
+    let answer!: (result: 'finished' | 'waiting') => void
+    vi.spyOn(mgr.registry, 'getDefinition').mockReturnValue({ capabilities: [] })
+    vi.spyOn(mgr.registry, 'getProvider').mockReturnValue({ setup: { finish: () => new Promise(resolve => { answer = resolve }) } })
+    vi.mocked(listAgentIntegrations).mockResolvedValue([waiting])
+    getIntegrationMock.mockResolvedValue(waiting)
+    const resume = vi.spyOn(agentIntegrationManager, 'resumeIntegration').mockResolvedValue()
+    mgr.generations!.set(INT, 1)
+
+    await mgr.runHealthChecks()
+    mgr.stop()
+    answer('finished')
+    await flush()
+    expect(resume).toHaveBeenCalledWith(INT)
   })
 })

@@ -12,7 +12,7 @@ import {
 // shows the same glow as an agent waiting on them.
 const STATE_DOT: Record<AgentIntegrationState, { dot?: string; pulse?: boolean; pauseIcon?: boolean; awaiting?: boolean }> = {
   reconnect_needed: { awaiting: true },
-  disconnected: { dot: 'bg-muted-foreground' },
+  disconnected: { awaiting: true },
   paused: { pauseIcon: true },
   connecting: { dot: 'bg-green-500', pulse: true },
   working: { dot: 'bg-green-500' },

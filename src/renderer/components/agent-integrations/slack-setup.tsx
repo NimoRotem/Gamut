@@ -1,23 +1,20 @@
 import { useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
-import { Button } from '@renderer/components/ui/button'
-import { DetailCard } from '@renderer/components/triggers/detail-card'
 import { DialogTitle } from '@renderer/components/ui/dialog'
 import { agentIntegrationKeys, useAgentIntegrationSetup, useCreateAgentIntegration, useTestAgentIntegrationCredentials, useUpdateAgentIntegration } from '@renderer/hooks/use-agent-integrations'
 import { useAgent } from '@renderer/hooks/use-agents'
 import { useWebhookRelay } from '@renderer/hooks/use-webhook-relay'
 import { prepareOAuthPopup } from '@renderer/lib/oauth-popup'
-import type { PublicAgentIntegration } from '@shared/lib/agent-integrations/public'
 import { publicSlackDelivery } from '@shared/lib/chat-integrations/public'
 import { slackAppCreationUrl } from '@shared/lib/chat-integrations/slack-manifest'
 import type { IntegrationSetupMetadata } from '@shared/lib/agent-integrations/setup-schema'
 import { ChatSetupSteps } from './chat-integration-setup-form'
-import { ChatSetupBehavior, DEFAULT_CHAT_SETUP_BEHAVIOR, SETTINGS_STEP_LABEL, SETTINGS_STEP_SUBTITLE, slackBehaviorConfig } from './chat-setup-behavior'
+import { ChatSetupBehavior, SETTINGS_STEP_LABEL, SETTINGS_STEP_SUBTITLE, savedChatSetupBehavior, slackBehaviorConfig } from './chat-setup-behavior'
 import { IntegrationSetupAdvanced, IntegrationSetupFeedback, IntegrationSetupField, IntegrationSetupNote, IntegrationSetupToggle } from './integration-setup-layout'
 import { IntegrationSetupWizardLink, IntegrationSetupWizard } from './integration-setup-wizard'
 import type { IntegrationSetupProps } from './setup-types'
-import { SlackAppIconAside, slackAppIconStep } from './slack-app-appearance'
+import { slackAppIconStep } from './slack-app-appearance'
 import { DEFAULT_SLACK_APP_NAME, slackAppIdentity, type SlackAppAgent } from './slack-app-identity'
 import { SlackProvisionedSetupForm } from './slack-provisioned-setup'
 import { useIntegrationSetupName, type IntegrationSetupName } from './use-integration-setup-name'
@@ -32,7 +29,7 @@ export function SlackSetup(props: IntegrationSetupProps) {
   // A connected team directory that can create the app (Settings → Team Directory).
   const setup = useAgentIntegrationSetup(props.agentSlug, 'slack')
   const { data: agent, isPending: agentPending } = useAgent(props.agentSlug)
-  const name = useIntegrationSetupName(agent?.name || DEFAULT_SLACK_APP_NAME, props.initial?.name, 35)
+  const name = useIntegrationSetupName(agent?.name || DEFAULT_SLACK_APP_NAME, props.integration?.provisionedApp?.name ?? props.integration?.name ?? props.initial?.name, 35)
   // "Set up manually" on the one-click step: the app is made by hand instead.
   const [manual, setManual] = useState(false)
   const [webhooks, setWebhooks] = useState(true)
@@ -48,8 +45,12 @@ export function SlackSetup(props: IntegrationSetupProps) {
   const choice = (disabled = false) => relay?.available && <IntegrationSetupToggle id="slack-webhooks-choice" testId="slack-webhooks-choice" label="Use webhooks (recommended)"
     description="Messages sent while this agent is offline arrive when it’s back. Without webhooks it uses Socket Mode and misses them."
     checked={webhooks} onCheckedChange={setWebhooks} disabled={disabled} />
+  const resumed = props.integration
+  const resumedApp = resumed?.provisionedApp
   // Created apps receive through webhooks, so they need the relay.
-  const provisioning = createdIn ?? (!manual && !webhookCreated && relay?.available ? setup.data?.provisioning : undefined)
+  const provisioning = createdIn ?? (resumedApp
+    ? setup.data?.provisioning?.directoryId === resumedApp.directoryId ? setup.data.provisioning : { directoryId: resumedApp.directoryId, workspace: 'Slack' }
+    : !resumed && !manual && !webhookCreated && relay?.available ? setup.data?.provisioning : undefined)
   if (provisioning) {
     return <SlackProvisionedSetupForm {...props} agent={agent} name={name} provisioning={provisioning}
       onCreated={() => setCreatedIn(provisioning)} onManual={() => setManual(true)} />
@@ -60,7 +61,7 @@ export function SlackSetup(props: IntegrationSetupProps) {
       One-click setup through {setup.data.provisioning.workspace} needs a webhook relay, which you get by connecting your Gamut account. Until then, set the app up manually.
     </p>
   )
-  return webhookCreated || (relay?.available && webhooks)
+  return resumed || webhookCreated || (relay?.available && webhooks)
     ? <SlackWebhookSetupForm {...props} agent={agent} name={name} choice={choice} onCreated={() => setWebhookCreated(true)} />
     // Unticking webhooks swaps the form; the choice sits in both first steps, so it can be ticked again.
     : <ChatSetupSteps {...props} provider="slack" agent={agent} name={name} leading={<>{noRelay}{choice()}</>} />
@@ -73,7 +74,7 @@ const UNVERIFIED_HINT = 'If Slack lists the request URL as unverified, open App 
  * The installation comes first, so the app can be created with its webhook
  * URL; it waits, disconnected, for the app's signing secret and bot token.
  */
-function SlackWebhookSetupForm({ agentSlug, onClose, choice, onCreated, agent, name }: IntegrationSetupProps & {
+function SlackWebhookSetupForm({ agentSlug, onClose, choice, onCreated, agent, name, integration: resumed }: IntegrationSetupProps & {
   agent: SlackAppAgent | undefined; name: IntegrationSetupName
   choice: (disabled?: boolean) => ReactNode; onCreated: () => void
 }) {
@@ -81,13 +82,14 @@ function SlackWebhookSetupForm({ agentSlug, onClose, choice, onCreated, agent, n
   const finish = useUpdateAgentIntegration()
   const testCredentials = useTestAgentIntegrationCredentials()
   const queryClient = useQueryClient()
-  const [behavior, setBehavior] = useState(DEFAULT_CHAT_SETUP_BEHAVIOR)
-  const [created, setCreated] = useState<{ id: string; webhookUrl: string } | null>(null)
+  const [behavior, setBehavior] = useState(() => savedChatSetupBehavior(resumed))
+  const resumedUrl = resumed && publicSlackDelivery(resumed)?.webhook?.url
+  const [created, setCreated] = useState<{ id: string; webhookUrl: string } | null>(resumed && resumedUrl ? { id: resumed.id, webhookUrl: resumedUrl } : null)
   const [signingSecret, setSigningSecret] = useState('')
   const [botToken, setBotToken] = useState('')
   const [feedback, setFeedback] = useState<{ valid: boolean; info: string } | null>(null)
   const [busy, setBusy] = useState(false)
-  const [step, setStep] = useState(0)
+  const [step, setStep] = useState(created ? 1 : 0)
   const app = slackAppIdentity(agent, name.effective)
   const webhooksChoice = choice(busy || !!created)
   const iconStep = slackAppIconStep(agent, { name: app.name })
@@ -189,47 +191,4 @@ function SlackWebhookSetupForm({ agentSlug, onClose, choice, onCreated, agent, n
     feedback={feedback && <IntegrationSetupFeedback state={feedback.valid ? 'success' : 'error'}>{feedback.info}</IntegrationSetupFeedback>}
     finish={{ label: 'Connect', busyLabel: 'Connecting…', busy: busy && !!created, disabled: busy || !created || !botToken.trim() || !signingSecret.trim(), onClick: () => void connect() }}
   />
-}
-
-/**
- * An installation set up with webhooks whose Slack app isn't connected yet,
- * e.g. setup stopped after the app was created: the rest of its steps.
- */
-export function SlackConnectionSettings({ integration }: { integration: PublicAgentIntegration }) {
-  const slack = publicSlackDelivery(integration)
-  const update = useUpdateAgentIntegration()
-  const [signingSecret, setSigningSecret] = useState('')
-  const [botToken, setBotToken] = useState('')
-  const [error, setError] = useState<string | null>(null)
-  const { data: agent } = useAgent(integration.agentSlug)
-  // An app a team directory created installs from its own card.
-  if (!slack || slack.botTokenSaved || !slack.webhook || integration.provisionedApp) return null
-  const creationUrl = slackAppCreationUrl(slackAppIdentity(agent, integration.name), slack.webhook.url)
-  const connect = () => {
-    setError(null)
-    update.mutate({ id: integration.id, status: 'active', config: { botToken: botToken.trim(), signingSecret: signingSecret.trim() } }, {
-      onSuccess: () => { setBotToken(''); setSigningSecret('') },
-      onError: failure => setError(failure.message),
-    })
-  }
-  return <DetailCard label="Slack App">
-    <div className="space-y-3" data-testid="slack-finish-setup">
-      <p className="text-sm">Finish setting up this agent’s Slack app.</p>
-      <ol className="list-decimal list-outside ml-5 space-y-1.5 text-xs text-muted-foreground">
-        <li>Sign in to Slack in your browser, then create the app. Its settings are already filled in for this agent: pick your workspace and create it.
-          <div className="mt-2"><IntegrationSetupWizardLink variant="button" href={creationUrl}>Create app in Slack</IntegrationSetupWizardLink></div>
-        </li>
-        <li>In <strong className="font-medium">Basic Information → App Credentials</strong>, copy the <strong className="font-medium">Signing Secret</strong> and paste it here.</li>
-        <li>In <strong className="font-medium">Install App</strong>, install it to your workspace. Paste its <strong className="font-medium">Bot User OAuth Token</strong> (xoxb-…) here, then click Connect.</li>
-      </ol>
-      {agent && <SlackAppIconAside agent={agent} />}
-      <p className="text-xs text-muted-foreground">{UNVERIFIED_HINT}</p>
-      <IntegrationSetupField id="slack-finish-signing-secret" label="Signing Secret" type="password" autoComplete="new-password" value={signingSecret} onChange={event => setSigningSecret(event.target.value)} placeholder="Paste signing secret" />
-      <IntegrationSetupField id="slack-finish-bot-token" label="Bot Token" type="password" autoComplete="new-password" value={botToken} onChange={event => setBotToken(event.target.value)} placeholder="xoxb-…" />
-      <Button size="sm" disabled={update.isPending || !botToken.trim() || !signingSecret.trim()} onClick={connect}>
-        {update.isPending && <Loader2 className="h-4 w-4 animate-spin" />}Connect
-      </Button>
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
-    </div>
-  </DetailCard>
 }

@@ -37,11 +37,12 @@ vi.mock('@renderer/hooks/use-finished-setup', () => ({
 }))
 vi.mock('@renderer/hooks/use-agent-integrations', () => ({
   useAgentIntegrations: () => ({ data: state.integrations, refetch: vi.fn() }),
+  useDeleteAgentIntegration: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useAvailableAgentIntegrationProviders: () => ({ data: availableProviders?.map(provider => ({ provider })) }),
 }))
 vi.mock('@renderer/components/agent-integrations/agent-integration-setup-dialog', () => ({
-  DeferChannelButton: () => <button>Set this up later</button>,
-  AgentIntegrationSetupDialog: ({ provider }: { provider: { slug: string } | null }) => provider && <div role="dialog">{provider.slug}</div>,
+  AgentIntegrationSetupDialog: ({ provider, integration }: { provider: { slug: string } | null; integration?: PublicAgentIntegration }) =>
+    provider && <div role="dialog">{provider.slug}{integration && ` resumes ${integration.id}`}</div>,
 }))
 const show = () => render(<AgentAddonsStep header={null} agentSlug="scout" onBusyChange={vi.fn()} onDreamChange={vi.fn()} />)
 beforeEach(() => {
@@ -163,39 +164,16 @@ it('explains both configured and unavailable channels', async () => {
   expect(screen.queryByRole('dialog')).toBeNull()
 })
 
-vi.mock('@renderer/components/agent-integrations/provisioned-app-card', () => ({
-  ProvisionedAppCard: ({ integration }: { integration: PublicAgentIntegration }) => <button>Install {integration.id}</button>,
-}))
-vi.mock('@renderer/components/agent-integrations/slack-setup', () => ({
-  SlackSetup: () => null,
-  SlackConnectionSettings: ({ integration }: { integration: PublicAgentIntegration }) => <button>Connect {integration.id}</button>,
-}))
-
-vi.mock('@renderer/components/agent-integrations/github-setup', () => ({
-  GitHubSetupForm: () => null,
-  GitHubConnectionSettings: ({ integration }: { integration: PublicAgentIntegration }) => <p>{integration.id}</p>,
-}))
-vi.mock('@renderer/components/agent-integrations/linear-setup', () => ({
-  LinearSetupForm: () => null,
-  LinearIntegrationSettings: () => null,
-  LinearConnectionSettings: ({ integration }: { integration: PublicAgentIntegration }) => <p>{integration.id}</p>,
-}))
-
-it.each([['GitHub', 'github'], ['Linear', 'linear']])('resumes an unfinished %s authorization on the existing integration', async (label, provider) => {
-  state.integrations = [{ id: 'existing-installation', provider, hasCredentials: false }]
+it.each([
+  ['GitHub', { provider: 'github' }],
+  ['Linear', { provider: 'linear' }],
+  ['Slack', { provider: 'slack', provisionedApp: { installed: false } }],
+  ['Slack', { provider: 'slack', slack: { botTokenSaved: false, webhook: { status: 'pending' } } }],
+])('reopens the %s setup steps on the unfinished installation', async (label, fields) => {
+  state.integrations = [{ id: 'existing', hasCredentials: false, ...fields } as Partial<PublicAgentIntegration>]
   show()
   await userEvent.click(screen.getByRole('button', { name: 'Finish setup ' + label }))
-  expect(screen.getByRole('dialog', { name: 'Finish ' + label + ' setup' })).toHaveTextContent('existing-installation')
-})
-
-it.each([
-  { provisionedApp: { installed: false }, action: 'Install' },
-  { slack: { botTokenSaved: false, webhook: { status: 'pending' } }, action: 'Connect' },
-])('resumes the existing incomplete Slack connection', async ({ action, ...fields }) => {
-  state.integrations = [{ id: 'existing', provider: 'slack', ...fields } as Partial<PublicAgentIntegration>]
-  show()
-  await userEvent.click(screen.getByRole('button', { name: 'Finish setup Slack' }))
-  expect(screen.getByRole('dialog')).toHaveTextContent(action + ' existing')
+  expect(screen.getByRole('dialog')).toHaveTextContent(`${fields.provider} resumes existing`)
 })
 
 it('names a tile’s plus button for what it sets up', async () => {
