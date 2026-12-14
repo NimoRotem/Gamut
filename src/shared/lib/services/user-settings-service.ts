@@ -150,6 +150,7 @@ export type UserVoiceSettingsWrite = NonNullable<z.infer<typeof userVoiceSetting
 
 export const userSettingsSchema = z.object({
   theme: z.enum(['system', 'light', 'dark']).default('system'),
+  avatarAddonsEnabled: z.boolean().default(true),
   notifications: notificationSettingsSchema.default({
     enabled: true,
     sessionComplete: true,

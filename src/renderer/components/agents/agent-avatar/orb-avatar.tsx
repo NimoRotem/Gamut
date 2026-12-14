@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { cn } from '@shared/lib/utils/cn'
 import type { OrbAppearance } from '@shared/lib/types/agent-avatar-orbs'
 import { shapePath, type OrbShape } from '@shared/lib/types/agent-avatar-shapes'
+import { addonImages, type AvatarAddon } from './avatar-addon-art'
 import type { OrbState } from './orb-states'
 import { useOrbAnimation } from './use-orb-animation'
 
@@ -33,6 +34,7 @@ export function OrbAvatar({
   rollWithScroll,
   still = false,
   showsFace = true,
+  addon,
   className,
 }: {
   orb: OrbAppearance
@@ -48,9 +50,11 @@ export function OrbAvatar({
   still?: boolean
   /** Off, only the body is drawn: the outer shape without its inner face. */
   showsFace?: boolean
+  addon?: AvatarAddon
   className?: string
 }) {
   const layers = useOrbAnimation({ orb, shape, diameter, restingPhi, state, followPointer, rollWithScroll, still })
+  const images = useMemo(() => addon && addonImages(addon, shape.name), [addon, shape.name])
   const scale = diameter / ARTBOARD
   const shaped = shape.name !== 'circle'
   const path = useMemo(() => `path('${shapePath(shape, diameter)}')`, [shape, diameter])
@@ -64,72 +68,88 @@ export function OrbAvatar({
       className={cn('relative block shrink-0', className)}
       style={{ width: diameter, height: diameter }}
     >
+      {/* The gem and its accessory hop and shrink together. Only the gem
+          gets clipped, and the typing dots stay outside both cutouts. */}
       <span
         ref={layers.body}
-        className="absolute inset-0 overflow-hidden"
-        style={{
-          clipPath: path,
-          background: orb.rim,
-          isolation: 'isolate',
-          transformOrigin: '50% 88%',
-        }}
+        data-orb-layer="body"
+        className="absolute inset-0"
+        style={{ transformOrigin: '50% 88%' }}
       >
         <span
-          ref={layers.glow}
-          data-orb-layer="glow"
-          className="absolute rounded-full"
+          className="absolute inset-0 overflow-hidden"
           style={{
-            left: 6 * scale,
-            top: 6 * scale,
-            width: 228 * scale,
-            height: 228 * scale,
-            background: `radial-gradient(circle closest-side, ${orb.core} 0%, ${orb.core} ${orb.hold}%, ${orb.core}00 100%)`,
+            clipPath: path,
+            background: orb.rim,
+            isolation: 'isolate',
+            maskImage: images?.mask,
           }}
-        />
-        {shaped && (
-          <span ref={layers.formWrap} className="absolute inset-0" style={{ filter: `blur(${20 * scale}px)` }}>
-            <span
-              ref={layers.form}
-              className="absolute inset-0"
-              style={{
-                clipPath: path,
-                background: orb.core,
-              }}
-            />
-          </span>
-        )}
-        {showsFace && (
+        >
           <span
-            ref={layers.face}
-            data-orb-layer="face"
-            className="absolute inset-0"
-          >
-            <span ref={layers.lid} className="absolute inset-0 overflow-hidden" style={{ clipPath: path }}>
+            ref={layers.glow}
+            data-orb-layer="glow"
+            className="absolute rounded-full"
+            style={{
+              left: 6 * scale,
+              top: 6 * scale,
+              width: 228 * scale,
+              height: 228 * scale,
+              background: `radial-gradient(circle closest-side, ${orb.core} 0%, ${orb.core} ${orb.hold}%, ${orb.core}00 100%)`,
+            }}
+          />
+          {shaped && (
+            <span ref={layers.formWrap} className="absolute inset-0" style={{ filter: `blur(${20 * scale}px)` }}>
               <span
-                ref={layers.gradient}
-                className="absolute"
+                ref={layers.form}
+                className="absolute inset-0"
                 style={{
-                  left: '-25%',
-                  top: '-25%',
-                  width: '150%',
-                  height: '150%',
-                  background: `linear-gradient(135deg, ${orb.faceA} 25%, ${orb.faceB} 75%)`,
+                  clipPath: path,
+                  background: orb.core,
                 }}
               />
-              {shaped && (
-                <span className="absolute inset-0" style={{ filter: `blur(${26 * scale}px)` }}>
-                  <span
-                    ref={layers.highlight}
-                    className="absolute inset-0"
-                    style={{
-                      clipPath: path,
-                      background: orb.faceA,
-                    }}
-                  />
-                </span>
-              )}
             </span>
-          </span>
+          )}
+          {showsFace && (
+            <span
+              ref={layers.face}
+              data-orb-layer="face"
+              className="absolute inset-0"
+            >
+              <span ref={layers.lid} className="absolute inset-0 overflow-hidden" style={{ clipPath: path }}>
+                <span
+                  ref={layers.gradient}
+                  className="absolute"
+                  style={{
+                    left: '-25%',
+                    top: '-25%',
+                    width: '150%',
+                    height: '150%',
+                    background: `linear-gradient(135deg, ${orb.faceA} 25%, ${orb.faceB} 75%)`,
+                  }}
+                />
+                {shaped && (
+                  <span className="absolute inset-0" style={{ filter: `blur(${26 * scale}px)` }}>
+                    <span
+                      ref={layers.highlight}
+                      className="absolute inset-0"
+                      style={{
+                        clipPath: path,
+                        background: orb.faceA,
+                      }}
+                    />
+                  </span>
+                )}
+              </span>
+            </span>
+          )}
+        </span>
+        {addon && images && (
+          <span
+            data-avatar-addon={addon.item}
+            data-addon-side={addon.side}
+            className="pointer-events-none absolute -top-1/4 size-full"
+            style={{ left: images.left, backgroundImage: images.image }}
+          />
         )}
       </span>
       {[0, 1, 2].map(i => (
