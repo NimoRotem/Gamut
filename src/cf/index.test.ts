@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { deployAuthorized, serveAppShell, servedByApi, withClientAddress, withoutClientAddress } from './index'
+import { deployAuthorized, serveAnthropicSdk, serveAppShell, servedByApi, withClientAddress, withoutClientAddress } from './index'
 
 describe('withClientAddress', () => {
   it("replaces the address a client sent with Cloudflare's", () => {
@@ -128,6 +128,24 @@ describe('serveAppShell', () => {
     const other = await serveAppShell(new Request('https://org.example.com/settings/mcp-server'), assets(entry))
     expect(other.headers.get('content-security-policy')).toBeNull()
     expect(other.headers.get('x-frame-options')).toBeNull()
+  })
+})
+
+describe('serveAnthropicSdk', () => {
+  it("answers the API's path with the static file, as the API answers it", async () => {
+    const asked: string[] = []
+    const assets = {
+      fetch: async (file: Request) => {
+        asked.push(file.url)
+        return new Response('window.__AnthropicSDK = {}', { headers: { 'content-type': 'text/javascript', etag: '"abc"' } })
+      },
+    } as unknown as Parameters<typeof serveAnthropicSdk>[1]
+
+    const sdk = await serveAnthropicSdk(new Request('https://org.example.com/api/llm/anthropic-sdk.js'), assets)
+    expect(asked).toEqual(['https://org.example.com/llm/anthropic-sdk.js'])
+    expect(sdk.headers.get('content-type')).toBe('application/javascript; charset=utf-8')
+    expect(sdk.headers.get('cache-control')).toBe('public, max-age=86400')
+    expect(await sdk.text()).toBe('window.__AnthropicSDK = {}')
   })
 })
 
