@@ -12059,12 +12059,16 @@ describe('session existence guards read metadata, not the transcript', () => {
   })
 
   it('lists the sessions it waits on', async () => {
-    vi.mocked(sessionWaits.heldBy).mockResolvedValueOnce([{ id: 'w1', createdAt: new Date('2026-03-01T09:00:00Z'), on: { agentSlug: 'helper-b', sessionId: 's9' } }] as never)
+    vi.mocked(sessionWaits.heldBy).mockResolvedValueOnce([{
+      id: 'w1', createdAt: new Date('2026-03-01T09:00:00Z'), on: { agentSlug: 'helper-b', sessionId: 's9', toolUseId: 'invoke-b' },
+    }] as never)
 
     const res = await getReq(app, '/api/agents/test-agent/sessions/sess-1')
 
     expect(sessionWaits.heldBy).toHaveBeenCalledWith({ type: 'session', agentSlug: 'test-agent', sessionId: 'sess-1' })
-    expect((await res.json()).waitingOn).toEqual([{ agentSlug: 'helper-b', sessionId: 's9', waitId: 'w1', openedAt: '2026-03-01T09:00:00.000Z' }])
+    expect((await res.json()).waitingOn).toEqual([
+      { agentSlug: 'helper-b', sessionId: 's9', toolUseId: 'invoke-b', waitId: 'w1', openedAt: '2026-03-01T09:00:00.000Z' },
+    ])
   })
 
   it.each([

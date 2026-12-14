@@ -2,7 +2,7 @@
  * One agent's pending proxy and x-agent reviews: the store the actor owns.
  * The router in front of every agent's store is `review-manager`.
  */
-import { requiresOneTimeXAgentReview, type XAgentFileTransfer, type XAgentPick, type XAgentRuntime } from './x-agent-review'
+import { requiresOneTimeXAgentReview, type XAgentPick, type XAgentReviewRequest } from './x-agent-review'
 import type { AgentSlug } from '@shared/lib/agent-actor/types'
 import type { AgentInputRequests } from '@shared/lib/tools/requests/agent-input-requests'
 import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
@@ -530,10 +530,11 @@ export class AgentReviews {
    * scopeDescriptions/displayText that the dedicated UI renderer keys off.
    */
   requestXAgent(
-    request: { targetAgentSlug: string; targetAgentName: string; operation: XAgentOperation; preview?: string; fileTransfer?: XAgentFileTransfer; runtime?: XAgentRuntime; callerSessionId?: string },
+    request: XAgentReviewRequest,
     options: ReviewRequestOptions,
   ): Promise<ReviewOutcome> {
-    const { targetAgentSlug, targetAgentName, operation, preview, fileTransfer, runtime, callerSessionId } = request
+    const { callerSessionId, ...xAgent } = request
+    const { targetAgentSlug, targetAgentName, operation, fileTransfer, runtime } = xAgent
     const onModel = runtime ? ` on ${runtime.label}` : ''
     const scope =
       operation === 'list'
@@ -566,14 +567,7 @@ export class AgentReviews {
         targetPath: `agents:${operation}:${targetAgentSlug}`,
         matchedScopes: [scope],
         scopeDescriptions: { [scope]: description },
-        xAgent: {
-          targetAgentSlug,
-          targetAgentName,
-          operation,
-          preview,
-          ...(fileTransfer ? { fileTransfer } : {}),
-          ...(runtime ? { runtime } : {}),
-        },
+        xAgent,
         callerSessionId,
       },
       options,

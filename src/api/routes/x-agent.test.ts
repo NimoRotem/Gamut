@@ -19,6 +19,7 @@ import { randomUUID } from 'crypto'
 import { agentRegistry } from '@shared/lib/agent-actor/registry'
 import type { FileOps, OpenFile, StoreFileOps } from '@shared/lib/agent-actor/types'
 import type { LocalAgentActor } from '@shared/lib/agent-actor/local-agent-actor'
+import type { XAgentReviewRequest } from '@shared/lib/proxy/x-agent-review'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
 import { MessageNotAcceptedError } from '@shared/lib/container/message-dispatch-error'
 import * as schema from '@shared/lib/db/schema'
@@ -243,7 +244,6 @@ const mockRequestXAgentReview = vi.fn(async (..._args: unknown[]) => {
 })
 // The caller's reviews: the queued decision is the request's outcome, under
 // the arguments it was raised with.
-type XAgentReviewRequest = { targetAgentSlug: string; targetAgentName: string; operation: string; preview?: string; fileTransfer?: unknown; runtime?: unknown; callerSessionId?: string }
 const xAgentReviewRequests: XAgentReviewRequest[] = []
 // On for tests that drive real sweeps: the agent's real reviews answer, in place of the queued decisions.
 let realReviews = false
@@ -823,10 +823,11 @@ describe('/invoke', () => {
       slug: TARGET_SLUG,
       prompt: 'hi',
       _callerSessionId: callerSessionId,
+      callerToolUseId: 'invoke-tool',
     })
     expect(res.status).toBe(200)
-    // The review shows in the calling session, so a chat on it gets the card.
-    expect(xAgentReviewRequests).toMatchObject([{ operation: 'invoke', callerSessionId }])
+    // The review identifies both the calling session and the exact pending invocation.
+    expect(xAgentReviewRequests).toMatchObject([{ operation: 'invoke', callerSessionId, toolUseId: 'invoke-tool' }])
   })
 
   it('returns 404 when target agent does not exist', async () => {

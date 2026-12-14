@@ -1363,7 +1363,7 @@ function getOrCreateEventSource(
         }
       }
       else if (data.type === 'session_updated') {
-        // A wake can be saved while the global notification stream is down.
+        // A scheduled wake or a session wait can change while the global stream is down.
         // Refresh this chat's detail; the global stream handles the lists.
         void invalidateSnapshot(queryClient, ['session', sessionId])
       }
