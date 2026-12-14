@@ -1,16 +1,15 @@
 import { useState } from 'react'
 import { z } from 'zod'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronDown, ChevronUp, Loader2, Search, Trash2 } from 'lucide-react'
+import { ChevronDown, ChevronUp, Loader2, MoreVertical, Search, Trash2 } from 'lucide-react'
 import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
-import { UserAvatarStack } from '@renderer/components/ui/user-avatar-stack'
+import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { AgentAvatar } from '@renderer/components/agents/agent-avatar/agent-avatar'
-import { AgentSharePopover } from '@renderer/components/agents/agent-share-popover'
 import { DeleteAgentConfirmDialog } from '@renderer/components/agents/delete-agent-confirm-dialog'
-import { useAgentMembers } from '@renderer/hooks/use-agent-members'
+import { SidebarMemberIndicator } from '@renderer/components/agents/sidebar-member-indicator'
 import { apiFetch } from '@renderer/lib/api'
-import type { AgentMember } from '@shared/lib/agent-members-schema'
+import { SettingsHeaderActions } from './settings-page'
 import { agentAvatarSchema } from '@shared/lib/types/agent-avatar'
 
 const adminAgentsSchema = z.array(z.object({
@@ -20,8 +19,9 @@ const adminAgentsSchema = z.array(z.object({
 }))
 type AdminAgent = z.infer<typeof adminAgentsSchema>[number]
 
-const ROLE_ORDER: Record<AgentMember['role'], number> = { owner: 0, user: 1, viewer: 2 }
-const MEMBERS_SHOWN = 4
+// Name takes the slack, and Members ends on the column's right edge with the row's menu.
+// Members never gets narrower than five faces and the menu, so a phone squeezes Name and ID instead.
+const ROW_GRID = 'grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(7.5rem,1fr)] gap-2 px-2'
 
 export function AgentsTab() {
   const [search, setSearch] = useState('')
@@ -50,16 +50,20 @@ export function AgentsTab() {
 
   return (
     <div className="space-y-4">
-      <div className="relative">
-        <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-        <Input
-          placeholder="Search agents..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className="pl-9 h-8"
-          data-testid="agents-search"
-        />
-      </div>
+      {/* Search sits on the page title's row. */}
+      <SettingsHeaderActions>
+        <div className="relative w-36 sm:w-64">
+          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+          <Input
+            placeholder="Search agents..."
+            aria-label="Search agents"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="pl-9 h-8"
+            data-testid="agents-search"
+          />
+        </div>
+      </SettingsHeaderActions>
 
       {isLoading ? (
         <div className="flex items-center justify-center py-8 text-muted-foreground">
@@ -72,7 +76,7 @@ export function AgentsTab() {
         </div>
       ) : (
         <div className="space-y-1">
-          <div className="grid grid-cols-[minmax(0,1fr)_110px_minmax(0,1.6fr)] gap-2 px-2 py-1 text-xs font-medium text-muted-foreground">
+          <div className={`${ROW_GRID} py-1 text-xs font-medium text-muted-foreground`}>
             <button
               className="flex items-center hover:text-foreground transition-colors cursor-pointer"
               onClick={() => setSortDirection(d => (d === 'asc' ? 'desc' : 'asc'))}
@@ -113,54 +117,55 @@ export function AgentsTab() {
 }
 
 function AgentRow({ agent, onDelete }: { agent: AdminAgent, onDelete: () => void }) {
-  const { data: members, isError } = useAgentMembers(agent.slug)
-  const sorted = (members ?? []).filter(member => !member.invited).sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role])
-
+  const [menuOpen, setMenuOpen] = useState(false)
   return (
     <div
       data-testid={`agent-row-${agent.slug}`}
-      className="grid grid-cols-[minmax(0,1fr)_110px_minmax(0,1.6fr)] gap-2 items-center px-2 py-1.5 rounded-item text-sm"
+      className={`${ROW_GRID} items-center py-1.5 rounded-item text-sm`}
     >
       <div className="flex min-w-0 items-center gap-2">
         <AgentAvatar agent={agent} size={20} state="idle" still />
         <span className="truncate">{agent.name}</span>
       </div>
       <span className="truncate font-mono text-xs text-muted-foreground">{agent.slug}</span>
-      <div className="flex min-w-0 items-center justify-between gap-2">
-        <AgentSharePopover
+      <div className="flex min-w-0 items-center gap-2">
+        {/* Agent Home's member stack and roster, here for every agent. */}
+        <SidebarMemberIndicator
+          variant="page"
+          standalone
           agentSlug={agent.slug}
           agentName={agent.name}
-          membersOnly
-          trigger={(
+          maxFaces={5}
+          className="-ml-0.5 min-w-0 shrink"
+        />
+        <Popover open={menuOpen} onOpenChange={setMenuOpen}>
+          <PopoverTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="ml-auto h-6 w-6 shrink-0 text-muted-foreground hover:text-foreground"
+              aria-label={`Actions for ${agent.name}`}
+              data-testid={`agent-menu-${agent.slug}`}
+            >
+              <MoreVertical className="h-4 w-4" />
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="end" className="w-44 p-1">
             <button
               type="button"
-              data-testid={`agent-members-${agent.slug}`}
-              className="flex min-w-0 items-center gap-2 rounded-item px-1.5 py-1 text-left cursor-pointer hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => {
+                setMenuOpen(false)
+                onDelete()
+              }}
+              className="flex w-full items-center gap-2 rounded-item px-2 py-1.5 text-left text-sm text-destructive hover:bg-muted"
+              data-testid={`agent-delete-${agent.slug}`}
             >
-              {isError ? (
-                <span className="text-xs text-muted-foreground">Could not load members</span>
-              ) : !members ? null : sorted.length === 0 ? (
-                <span className="text-xs text-muted-foreground">{members.length ? 'Invited, not joined yet' : 'No members'}</span>
-              ) : (
-                <>
-                  <UserAvatarStack users={sorted.slice(0, MEMBERS_SHOWN)} size="md" />
-                  <span className="text-xs text-muted-foreground">{sorted.length} {sorted.length === 1 ? 'member' : 'members'}</span>
-                </>
-              )}
+              <Trash2 className="h-4 w-4" />
+              Delete agent
             </button>
-          )}
-        />
-        <Button
-          variant="ghost"
-          size="sm"
-          className="h-6 w-6 shrink-0 p-0"
-          onClick={onDelete}
-          title="Delete agent"
-          aria-label={`Delete ${agent.name}`}
-          data-testid={`agent-delete-${agent.slug}`}
-        >
-          <Trash2 className="h-3.5 w-3.5 text-muted-foreground hover:text-destructive" />
-        </Button>
+          </PopoverContent>
+        </Popover>
       </div>
     </div>
   )

@@ -85,6 +85,14 @@ describe('SidebarMemberIndicator', () => {
     expect(screen.getByTestId('agent-members-list-shared-agent')).toBeInTheDocument()
   })
 
+  it('keeps a lone member out of the sidebar but shows it standalone', () => {
+    roster(members.slice(0, 1))
+    const { rerender } = render(<SidebarMemberIndicator {...props} memberCount={1} />)
+    expect(screen.queryByRole('button')).toBeNull()
+    rerender(<SidebarMemberIndicator {...props} memberCount={1} standalone />)
+    expect(within(screen.getByRole('button', { name: '1 member of Shared Agent' })).getAllByRole('img', { hidden: true })).toHaveLength(1)
+  })
+
   it('keeps the first roster open when pressing Invite blurs the avatar trigger', () => {
     user.canAdminAgent.mockReturnValue(true)
     render(<SidebarMemberIndicator {...props} />)
