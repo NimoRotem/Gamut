@@ -4,18 +4,17 @@ import { toast } from 'sonner'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { cn } from '@shared/lib/utils/cn'
 import type { ApiAgent } from '@shared/lib/types/api'
-import type { AgentAvatar } from '@shared/lib/types/agent-avatar'
+import type { AgentAvatar as AvatarData } from '@shared/lib/types/agent-avatar'
 import { useUpdateAgent, useUpdateAgentAvatar } from '@renderer/hooks/use-agents'
 
-import { AvatarView, orbRestingPhi, type AvatarMotionState } from './agent-avatar'
-import { avatarSource } from './avatar-source'
+import { AgentAvatar, type AvatarMotionState } from './agent-avatar'
 import { AvatarChoices } from './avatar-choices'
 
 // The large preview under the name, px across.
 const PREVIEW_SIZE = 76
 
 interface AgentIdentityEditorProps {
-  agent: Pick<ApiAgent, 'slug' | 'name' | 'avatar'>
+  agent: Pick<ApiAgent, 'slug' | 'name' | 'avatar' | 'teamBrain' | 'teamBrainSettingUp'>
   state?: AvatarMotionState
   /** The header avatar's diameter, px. */
   size?: number
@@ -54,7 +53,7 @@ export const AgentIdentityEditor = forwardRef<AgentIdentityEditorHandle, AgentId
   const saved = agent.avatar ?? null
   const [open, setOpen] = useState(false)
   const [draftName, setDraftName] = useState(agent.name)
-  const [avatarDraft, setDraftAvatar] = useState<AgentAvatar | null>(saved)
+  const [avatarDraft, setDraftAvatar] = useState<AvatarData | null>(saved)
   // Metadata that disappears (a refetch from an older server) withdraws the avatar half.
   const draftAvatar = saved && avatarDraft
   // What the editor opened with: a remote update while open must not turn an
@@ -108,7 +107,7 @@ export const AgentIdentityEditor = forwardRef<AgentIdentityEditorHandle, AgentId
         >
           {shownAvatar && (
             <span className="shrink-0 transition-transform group-hover:scale-105">
-              <AvatarView source={avatarSource(shownAvatar)} restingPhi={orbRestingPhi(agent.slug)} size={size} state={state} />
+              <AgentAvatar agent={shownAvatar === saved ? agent : { ...agent, avatar: shownAvatar }} size={size} state={state} />
             </span>
           )}
           <span className="min-w-0">
@@ -134,9 +133,8 @@ export const AgentIdentityEditor = forwardRef<AgentIdentityEditorHandle, AgentId
       >
         {draftAvatar && (
           <div className="flex justify-center pb-2 pt-3" data-testid="agent-identity-preview">
-            <AvatarView
-              source={avatarSource(draftAvatar)}
-              restingPhi={orbRestingPhi(agent.slug)}
+            <AgentAvatar
+              agent={{ ...agent, avatar: draftAvatar }}
               size={PREVIEW_SIZE}
               state={state}
               followPointer

@@ -11,7 +11,7 @@ for (const scenario of [
 ]) {
   test(`Live announces a ${scenario.kind} request while the voice composer is paused`, async ({ page, request }) => {
     await page.route('**/api/voice/configured', route => route.fulfill({ json: {
-      configured: true, supportsTts: true, conversationEngine: 'openai-live',
+      capabilities: { stt: true, tts: true, conversation: 'openai-live' },
     } }))
     await page.route('**/api/voice/live/agents/*/session', route => route.fulfill({ status: 201, json: {
       handle: 'test-live-session', transport: { type: 'webrtc', sdp: 'mock-answer' }, expiresAt: Date.now() + 3600000,

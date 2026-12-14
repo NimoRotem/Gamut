@@ -166,13 +166,11 @@ vi.mock('../../main/host-browser', () => ({
 }))
 
 const mockVoiceGetApiKeyStatus = vi.fn()
-const mockVoiceValidateKey = vi.fn()
 
 vi.mock('@shared/lib/voice', () => ({
   getVoiceProvider: (id: string) => ({
     getApiKeyStatus: () => mockVoiceGetApiKeyStatus(id),
     apiKeyStatusFrom: () => mockVoiceGetApiKeyStatus(id),
-    validateKey: (...args: unknown[]) => mockVoiceValidateKey(id, ...args),
     hasTtsVoice: (voice: string) => voice === (id === 'deepgram' ? 'luna' : 'marin'),
   }),
 }))
@@ -343,7 +341,6 @@ function setupDefaults() {
     if (id === 'openai') return { isConfigured: false, source: 'none' }
     return { isConfigured: false, source: 'none' }
   })
-  mockVoiceValidateKey.mockResolvedValue({ valid: true })
   mockGetVoiceSettings.mockReturnValue({})
   mockGetReadiness.mockReturnValue({ ready: true })
   mockEnsureImageReady.mockResolvedValue(undefined)
@@ -446,7 +443,9 @@ describe('settings route', () => {
       ['apiKeys', { apiKeys: { anthropicApiKey: 123 } }],
       ['agentLimits', { agentLimits: { maxTurns: 'many' } }],
       ['auth', { auth: { signupMode: 'sometimes' } }],
-      ['voice', { voice: { sttProvider: 'unknown' } }],
+      ['voice', { voice: { routing: { stt: 'unknown' } } }],
+      // The single-provider write from before routing.
+      ['voice', { voice: { sttProvider: 'deepgram' } }],
       ['analyticsTargets', { analyticsTargets: [{ type: 'amplitude', config: {}, enabled: 'yes' }] }],
       ['computerUse', { computerUse: { agentPermissions: { agent: { grants: [{ level: 'root', grantType: 'always' }] } } } }],
     ])('rejects a malformed %s patch', async (_name, request) => {
@@ -1281,43 +1280,26 @@ describe('settings route', () => {
       expect(saved.auth.signupMode).toBe('closed')
     })
 
-    it('merges voice settings with existing', async () => {
+    it('merges a routing edit with the routing stored, keeping each connection\'s settings', async () => {
       mockGetSettings.mockReturnValue({
         ...defaultSettings(),
-        voice: { sttProvider: 'deepgram' },
+        voice: { routing: { stt: 'deepgram', tts: 'deepgram', conversation: 'chained' }, connections: { deepgram: { ttsVoice: 'luna' } } },
       })
 
-      const res = await putSettings({
-        voice: { sttProvider: 'openai' },
-      })
+      const res = await putSettings({ voice: { routing: { tts: 'openai' } } })
 
       expect(res.status).toBe(200)
       const saved = mockUpdateSettings.mock.calls[0][0]
-      expect(saved.voice.routing).toEqual({ stt: 'openai', tts: 'openai', conversation: 'openai' })
-      expect((await res.json()).voice.sttProvider).toBe('openai')
-    })
-
-    it('validates the workspace voice against the resulting TTS connection, including in the same write', async () => {
-      mockGetSettings.mockReturnValue({ ...defaultSettings(), voice: { sttProvider: 'deepgram', ttsVoice: 'luna' } })
-      const routing = { tts: 'openai' }
-      expect((await putSettings({ voice: { routing, ttsVoice: 'luna' } })).status).toBe(400)
+      expect(saved.voice).toEqual({ routing: { stt: 'deepgram', tts: 'openai', conversation: 'chained' }, connections: { deepgram: { ttsVoice: 'luna' } } })
+      // The response carries the routing alone; each connection answers for itself.
+      expect((await res.json()).voice).toEqual({ routing: { stt: 'deepgram', tts: 'openai', conversation: 'chained' } })
       expect((await putSettings({ voice: { routing: { conversation: 'deepgram' } } })).status).toBe(400)
-      expect(mockUpdateSettings).not.toHaveBeenCalled()
-      const res = await putSettings({ voice: { routing, ttsVoice: 'marin' } })
-      expect(res.status).toBe(200)
-      expect((await res.json()).voice).toEqual({
-        routing: { stt: 'deepgram', tts: 'openai', conversation: 'chained' },
-        sttProvider: 'deepgram', ttsVoice: 'marin',
-      })
-      expect(mockUpdateSettings.mock.calls[0][0].voice.connections).toEqual({
-        deepgram: { ttsVoice: 'luna' }, openai: { ttsVoice: 'marin' },
-      })
     })
 
     it('preserves voice settings when not provided', async () => {
       mockGetSettings.mockReturnValue({
         ...defaultSettings(),
-        voice: { sttProvider: 'deepgram' },
+        voice: { routing: { stt: 'deepgram', tts: null, conversation: null } },
       })
 
       const res = await putSettings({
@@ -1326,7 +1308,7 @@ describe('settings route', () => {
 
       expect(res.status).toBe(200)
       const saved = mockUpdateSettings.mock.calls[0][0]
-      expect(saved.voice).toEqual({ sttProvider: 'deepgram' })
+      expect(saved.voice).toEqual({ routing: { stt: 'deepgram', tts: null, conversation: null } })
     })
   })
 
@@ -1364,80 +1346,6 @@ describe('settings route', () => {
 
       expect(res.status).toBe(400)
       expect(mockUpdateSettings).not.toHaveBeenCalled()
-    })
-  })
-
-  // =========================================================================
-  // STT key validation
-  // =========================================================================
-  describe('POST /validate-stt-key', () => {
-    async function validateVoiceKey(body: Record<string, unknown>): Promise<Response> {
-      return app.request('http://localhost/api/settings/validate-stt-key', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      })
-    }
-
-    it('returns 400 when apiKey is missing', async () => {
-      const res = await validateVoiceKey({ provider: 'deepgram' })
-      expect(res.status).toBe(400)
-      const body = await res.json()
-      expect(body.error).toContain('API key is required')
-    })
-
-    it('returns 400 when provider is missing', async () => {
-      const res = await validateVoiceKey({ apiKey: 'test-key' })
-      expect(res.status).toBe(400)
-      const body = await res.json()
-      expect(body.error).toContain('Invalid provider')
-    })
-
-    it('returns 400 when provider is invalid', async () => {
-      const res = await validateVoiceKey({ provider: 'foobar', apiKey: 'test-key' })
-      expect(res.status).toBe(400)
-      const body = await res.json()
-      expect(body.error).toContain('Invalid provider')
-    })
-
-    it('returns valid: true for a valid deepgram key', async () => {
-      mockVoiceValidateKey.mockResolvedValue({ valid: true })
-
-      const res = await validateVoiceKey({ provider: 'deepgram', apiKey: 'dg-test-key' })
-      expect(res.status).toBe(200)
-      const body = await res.json()
-      expect(body.valid).toBe(true)
-      expect(mockVoiceValidateKey).toHaveBeenCalledWith('deepgram', 'dg-test-key')
-    })
-
-    it('returns valid: true for a valid openai key', async () => {
-      mockVoiceValidateKey.mockResolvedValue({ valid: true })
-
-      const res = await validateVoiceKey({ provider: 'openai', apiKey: 'sk-test-key' })
-      expect(res.status).toBe(200)
-      const body = await res.json()
-      expect(body.valid).toBe(true)
-      expect(mockVoiceValidateKey).toHaveBeenCalledWith('openai', 'sk-test-key')
-    })
-
-    it('returns valid: false with error for an invalid key', async () => {
-      mockVoiceValidateKey.mockResolvedValue({ valid: false, error: 'Invalid API key' })
-
-      const res = await validateVoiceKey({ provider: 'deepgram', apiKey: 'bad-key' })
-      expect(res.status).toBe(200)
-      const body = await res.json()
-      expect(body.valid).toBe(false)
-      expect(body.error).toBe('Invalid API key')
-    })
-
-    it('handles validateKey throwing an error', async () => {
-      mockVoiceValidateKey.mockRejectedValue(new Error('Network timeout'))
-
-      const res = await validateVoiceKey({ provider: 'openai', apiKey: 'test-key' })
-      expect(res.status).toBe(200)
-      const body = await res.json()
-      expect(body.valid).toBe(false)
-      expect(body.error).toBe('Network timeout')
     })
   })
 

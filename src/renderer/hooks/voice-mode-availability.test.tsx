@@ -12,8 +12,9 @@ describe('conversation capability is independent of standalone read-aloud', () =
     [false, false, 'openai-live'],
     [true, true, null],
     [false, true, null],
-  ])('uses explicit availability over legacy flags for STT %s TTS %s mode %s', (stt, tts, conversation) => {
+  ])('reads availability from capabilities for STT %s TTS %s mode %s', (stt, tts, conversation) => {
     Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: vi.fn() } })
+    // The flat fields beside it are the iOS and watch apps'; the renderer ignores them.
     state.data = { configured: true, supportsTts: false, capabilities: { stt, tts, conversation } }
     const { result, unmount } = renderHook(() => ({
       stt: useIsVoiceConfigured(), tts: useIsTtsConfigured(), available: useCanUseVoiceMode(), engine: useVoiceConversationEngine(),
@@ -22,16 +23,13 @@ describe('conversation capability is independent of standalone read-aloud', () =
     unmount()
   })
 
-  it.each([
-    ['openai-live', true, false, true],
-    ['chained', true, true, true],
-    ['chained', true, false, true],
-    [null, false, false, false],
-  ])('%s configured=%s tts=%s available=%s', (engine, configured, supportsTts, available) => {
+  it('treats a host too old to report capabilities as voice not set up', () => {
     Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: vi.fn() } })
-    state.data = { configured, supportsTts, conversationEngine: engine }
-    const { result, unmount } = renderHook(() => ({ available: useCanUseVoiceMode(), tts: useIsTtsConfigured(), engine: useVoiceConversationEngine() }))
-    expect(result.current).toEqual({ available, tts: supportsTts, engine })
+    state.data = { configured: true, supportsTts: true, conversationEngine: 'chained' }
+    const { result, unmount } = renderHook(() => ({
+      stt: useIsVoiceConfigured(), tts: useIsTtsConfigured(), available: useCanUseVoiceMode(), engine: useVoiceConversationEngine(),
+    }))
+    expect(result.current).toEqual({ stt: false, tts: false, available: false, engine: null })
     unmount()
   })
 })

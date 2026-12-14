@@ -596,12 +596,6 @@ export function applySettingsPatch(
     context,
   })
   const general = pickGeneralPatch(patch)
-  // Platform sign-in (including reconnects from older clients) sets both
-  // defaults together. Keep explicit routes, including a deliberate "Off".
-  if (before.voice?.routing && patch.llmProvider === 'platform' && general.voice?.sttProvider === 'platform'
-    && !general.voice.routing && !general.voice.ttsVoice) {
-    delete general.voice
-  }
   after = generalSettingsComponent.apply({
     before: after,
     patch: general,

@@ -125,14 +125,20 @@ describe('settingsPatchSchema', () => {
 
 describe('applySettingsPatch', () => {
   it('applies Platform defaults on setup but preserves explicit routing on reconnect', () => {
-    const defaults = { llmProvider: 'platform', voice: { sttProvider: 'platform' } } as const
+    const defaults = { llmProvider: 'platform', voice: { defaultRouting: { stt: 'platform', tts: 'platform', conversation: 'platform' } } } as const
     const setup = applySettingsPatch(currentSettings(), defaults, applyContext)
     expect(setup.voice?.routing).toEqual({ stt: 'platform', tts: 'platform', conversation: 'platform' })
     const edited = applySettingsPatch(setup, { voice: { routing: { stt: 'deepgram', tts: null } } }, applyContext)
     const reconnected = applySettingsPatch(edited, defaults, applyContext)
     expect(reconnected.voice?.routing).toEqual({ stt: 'deepgram', tts: null, conversation: 'platform' })
-    const legacy = applySettingsPatch(reconnected, { voice: { sttProvider: 'deepgram' } }, applyContext)
-    expect(legacy.voice?.routing).toEqual({ stt: 'deepgram', tts: 'deepgram', conversation: 'chained' })
+    // A deliberate Off is a choice too.
+    const off = applySettingsPatch(currentSettings(), { voice: { routing: { stt: null, tts: null, conversation: null } } }, applyContext)
+    expect(applySettingsPatch(off, defaults, applyContext).voice?.routing).toEqual({ stt: null, tts: null, conversation: null })
+  })
+
+  it('refuses the single-provider voice write that predates routing', () => {
+    expect(settingsPatchSchema.safeParse({ voice: { sttProvider: 'deepgram' } }).success).toBe(false)
+    expect(settingsPatchSchema.safeParse({ voice: { ttsVoice: 'aura-2-luna-en' } }).success).toBe(false)
   })
 
   it('deep-merges container limits while preserving unrelated runtime settings', () => {

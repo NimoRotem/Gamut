@@ -16,6 +16,20 @@ interface ProviderCardProps {
   children?: ReactNode
 }
 
+/** The dot of a Settings radio choice; the element carrying role="radio" draws it. */
+export function RadioIndicator({ selected, disabled = false }: { selected: boolean; disabled?: boolean }) {
+  return (
+    <div
+      aria-hidden
+      className={`mt-0.5 h-4 w-4 rounded-full border-2 shrink-0 flex items-center justify-center ${
+        selected ? 'border-primary' : disabled ? 'border-muted-foreground/20' : 'border-muted-foreground/40'
+      }`}
+    >
+      {selected && <div className="h-2 w-2 rounded-full bg-primary" />}
+    </div>
+  )
+}
+
 /** Radio card that expands its provider-specific settings when selected. */
 export function ProviderCard({
   id,
@@ -57,13 +71,7 @@ export function ProviderCard({
           disabled ? 'cursor-not-allowed' : 'cursor-pointer'
         }`}
       >
-        <div
-          className={`mt-0.5 h-4 w-4 rounded-full border-2 shrink-0 flex items-center justify-center ${
-            selected ? 'border-primary' : 'border-muted-foreground/40'
-          }`}
-        >
-          {selected && <div className="h-2 w-2 rounded-full bg-primary" />}
-        </div>
+        <RadioIndicator selected={selected} />
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium">{name}</span>

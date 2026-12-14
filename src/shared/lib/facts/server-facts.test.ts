@@ -113,7 +113,7 @@ describe('getServerFacts', () => {
       vi.stubEnv('E2E_MOCK', 'true')
       expect(getServerCapabilities()).toEqual({
         canUseComputer: true, canRunHostScripts: true, canDriveUserChrome: true,
-        canReadHostFoldersByPath: true, canFindHostApps: true, canRunHostGit: true,
+        canReadHostFoldersByPath: true, canFindHostApps: true, canRunHostGit: true, canRunVoiceModels: true,
       })
       vi.stubEnv('SUPERAGENT_FAKE_DISTRIBUTION', 'mac-app-store')
       expect(getServerCapabilities()).toMatchObject({ canUseComputer: false, canRunHostScripts: false })

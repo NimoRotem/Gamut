@@ -15,14 +15,26 @@
   // A Durable Object stays alive while it waits on RPC, its container or waitUntil work (default from 2026-10-01).
   "compatibility_flags": ["nodejs_compat", "durable_object_io_tasks_prevent_eviction"],
   "minify": true,
-  // What Workers lacks, bundled in place of the package (build/shims/).
+  // What Workers lacks, and code a Worker never runs, bundled in place of the module (build/shims/):
+  // every byte of the script is loaded when an isolate starts, used or not.
   "alias": {
     "@aws-sdk/client-s3": "../../dist/cf-worker/vendor/aws-sdk-client-s3.mjs",
     "ws": "./build/shims/ws.ts",
     "express": "./build/shims/node-only.ts",
     "raw-body": "./build/shims/node-only.ts",
     "undici": "./build/shims/node-only.ts",
-    "@skillful-agents/agent-computer": "./build/shims/node-only.ts"
+    "@skillful-agents/agent-computer": "./build/shims/node-only.ts",
+    "kysely": "./build/shims/kysely.ts",
+    "./llm-sdk-bundle": "./build/shims/llm-sdk-bundle.ts",
+    "./docker-container-client": "./build/shims/container-runners.ts",
+    "./podman-container-client": "./build/shims/container-runners.ts",
+    "./apple-container-client": "./build/shims/container-runners.ts",
+    "./lima-container-client": "./build/shims/container-runners.ts",
+    "@shared/lib/container/lima-container-client": "./build/shims/container-runners.ts",
+    "./wsl2-container-client": "./build/shims/container-runners.ts",
+    "./platform-k8s-runtime": "./build/shims/container-runners.ts",
+    "./lambda-microvm-runtime": "./build/shims/container-runners.ts",
+    "./mock-container-client": "./build/shims/container-runners.ts"
   },
   // CONTAINER_SNAPSHOT (optional): the container snapshot agents start from, as JSON: {"id": "...", "name": "...", "size": 0}.
   // SEED_SETTINGS (optional): the settings a new org starts from, as JSON, e.g. "{\"app\":{\"setupCompleted\":true}}".
