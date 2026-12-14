@@ -6,7 +6,8 @@ import { ServiceIcon } from '@renderer/components/ui/service-icon'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useUser } from '@renderer/context/user-context'
 import { integrationSetupProviders } from '@renderer/components/agent-integrations/setup-providers'
-import { AgentIntegrationSetupDialog } from '@renderer/components/agent-integrations/agent-integration-setup-dialog'
+import { ChannelSetupDialog, channelSetupTarget, type ChannelSetupTarget } from '@renderer/components/agent-integrations/channel-setup-dialog'
+import { useAgentIntegrations } from '@renderer/hooks/use-agent-integrations'
 import { formatProviderName } from '@shared/lib/agent-integrations/presentation'
 import { cn } from '@shared/lib/utils/cn'
 import { DeclineButton } from '../requests/decline-button'
@@ -43,7 +44,8 @@ export function IntegrationSetupRequestItem({
 }: IntegrationSetupRequestItemProps) {
   const { canAdminAgent, canUseAgent } = useUser()
   const { status, error, submit } = useRequestHandler(onComplete)
-  const [setupOpen, setSetupOpen] = useState(false)
+  const [setup, setSetup] = useState<ChannelSetupTarget | null>(null)
+  const { data: integrations } = useAgentIntegrations(agentSlug)
   const setupProvider = integrationSetupProviders.find((candidate) => candidate.slug === provider) ?? null
   const label = setupProvider?.label ?? formatProviderName(provider)
   // The same people who may add it from the agent's home page.
@@ -128,10 +130,10 @@ export function IntegrationSetupRequestItem({
             className="border-border text-foreground hover:bg-muted"
             data-testid="integration-setup-decline-btn"
           />
-          {canSetUp && (
+          {canSetUp && setupProvider && (
             <Button
-              onClick={() => setSetupOpen(true)}
-              disabled={status === 'submitting'}
+              onClick={() => setSetup(channelSetupTarget(setupProvider, integrations))}
+              disabled={status === 'submitting' || !integrations}
               size="xs"
               className="min-w-24 bg-blue-600 text-white hover:bg-blue-700"
               data-testid="integration-setup-open-btn"
@@ -142,14 +144,9 @@ export function IntegrationSetupRequestItem({
         </div>
       </RequestItemActions>
 
-      <AgentIntegrationSetupDialog
-        agentSlug={agentSlug}
-        provider={setupOpen ? setupProvider : null}
-        initial={prefill}
-        // Stay in the session: the card settles when the integration connects.
-        onIntegrationCreated={() => {}}
-        onOpenChange={(open) => { if (!open) setSetupOpen(false) }}
-      />
+      {/* An unfinished setup of this provider opens where it stopped. The card settles when it connects. */}
+      {setup && <ChannelSetupDialog agentSlug={agentSlug} target={setup} integrations={integrations} initial={prefill} defer={false}
+        onClose={() => setSetup(null)} />}
     </RequestItemShell>
   )
 }

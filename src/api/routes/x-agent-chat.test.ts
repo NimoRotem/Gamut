@@ -323,15 +323,15 @@ describe('x-agent chat route', () => {
       expect(mockAddIntegration).not.toHaveBeenCalled()
     })
 
-    it('hands the agent its authorization link', async () => {
-      mockGetChatIntegration.mockResolvedValue(createIntegration({ id: 'oauth-1', provider, status: 'disconnected' }))
+    it.each([['active', true], ['disconnected', false]] as const)('hands the agent its authorization link, pausing only a running account (%s)', async (status, paused) => {
+      mockGetChatIntegration.mockResolvedValue(createIntegration({ id: 'oauth-1', provider, status }))
 
       const response = await post('authorize', { integration_id: 'oauth-1', config: { clientId: 'client' } })
 
       expect(response.status).toBe(200)
       expect(await response.json()).toEqual({ url: 'https://provider.example/authorize?state=s1' })
       expect(run).toHaveBeenCalledWith(expect.objectContaining({ id: 'oauth-1' }), { clientId: 'client' }, expect.objectContaining({ agentSlug: 'agent-one' }))
-      expect(mockPauseIntegration).toHaveBeenCalledWith('oauth-1')
+      expect(mockPauseIntegration.mock.calls).toEqual(paused ? [['oauth-1']] : [])
     })
 
     it('authorizes only the caller\'s own installations', async () => {
@@ -379,6 +379,16 @@ describe('x-agent chat route', () => {
       expect(await response.json()).toEqual({ status: 'active' })
       expect(callback).toHaveBeenCalledWith({ state: 's1', code: 'c1', error: undefined, parameters: { state: 's1', code: 'c1', installation_id: '7' } })
       expect(mockResumeIntegration).toHaveBeenCalledWith('oauth-1')
+    })
+
+    it('tells the agent an install request waits for an owner', async () => {
+      mockGetChatIntegration.mockResolvedValue(createIntegration({ id: 'oauth-1', provider }))
+      callback.mockResolvedValue({ waiting: true })
+
+      const response = await post('complete-authorization', { integration_id: 'oauth-1', url: `http://x/api/agent-integrations/providers/${provider}/callback?state=s1&setup_action=request` })
+
+      expect(await response.json()).toEqual({ status: 'waiting' })
+      expect(mockResumeIntegration).not.toHaveBeenCalled()
     })
 
     it('passes a further provider step back to the agent', async () => {

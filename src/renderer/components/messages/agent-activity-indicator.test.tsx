@@ -15,13 +15,12 @@ const render = (ui: ReactElement) => renderView(ui, {
   wrapper: ({ children }) => <SessionBackgroundTasksProvider sessionId="s-1" agentSlug="agent-1">{children}</SessionBackgroundTasksProvider>,
 })
 
-let mockTurnCalls: ActivityAgentCall[] = []
 let mockWaitStates: Record<string, ActivityAgentCall['state']> = {}
 const AGENT_NAMES: Record<string, string> = { 'helper-b': 'Helper B', 'helper-c': 'Helper C' }
-vi.mock('@renderer/hooks/use-turn-agent-calls', () => ({
-  useTurnAgentCalls: () => mockTurnCalls,
+vi.mock('@renderer/hooks/use-waited-on-agent-calls', async original => ({
+  ...await original<typeof import('@renderer/hooks/use-waited-on-agent-calls')>(),
   useWaitedOnAgentCalls: (_messages: unknown, _slug: string, waitingOn: ApiWaitedOnSession[] = []) => waitingOn.map(wait => ({
-    key: wait.sessionId, name: AGENT_NAMES[wait.agentSlug], agent: { slug: wait.agentSlug }, prompt: 'Summarize', state: mockWaitStates[wait.sessionId] ?? 'working', sessionId: wait.sessionId,
+    key: JSON.stringify([wait.agentSlug, wait.sessionId]), name: AGENT_NAMES[wait.agentSlug], agent: { slug: wait.agentSlug }, prompt: 'Summarize', state: mockWaitStates[wait.sessionId] ?? 'working', sessionId: wait.sessionId,
     wait: { id: wait.waitId, openedAt: wait.openedAt },
   })),
 }))
@@ -139,7 +138,6 @@ describe('AgentActivityIndicator', () => {
     platformAuth.connected = false
     mockAgent = undefined
     mockWaitingOn = undefined
-    mockTurnCalls = []
     mockWaitStates = {}
   })
 
@@ -183,48 +181,52 @@ describe('AgentActivityIndicator', () => {
     expect(row).not.toHaveTextContent('✓')
   })
 
-  it('between turns lists only the open waits, not the last turn\'s finished calls', () => {
-    // The last turn invoked Helper B twice. One session was stopped from its row: only the other wait is open.
-    mockTurnCalls = [
-      { key: 'k9', name: 'Helper B', agent: { slug: 'helper-b' }, prompt: 'Audit the docs', state: 'idle', sessionId: 's9' },
-      { key: 'k10', name: 'Helper B', agent: { slug: 'helper-b' }, prompt: 'Audit the API', state: 'working', sessionId: 's10' },
-    ]
-    mockWaitingOn = [{ agentSlug: 'helper-b', sessionId: 's10', waitId: 'w2', openedAt: '2026-01-01T00:00:00Z' }]
-    render(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
-
+  it('clears an ended wait when the caller goes idle and keeps the other waits visible', () => {
+    const b = { agentSlug: 'helper-b', sessionId: 's9', waitId: 'w1', openedAt: '2026-01-01T00:00:00Z' }
+    const c = { ...b, agentSlug: 'helper-c', waitId: 'w2' }
+    mockStreamState.isActive = true
+    mockWaitingOn = [b, c]
+    const { rerender } = render(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
+    mockWaitingOn = [c]
+    rerender(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
+    expect(screen.getAllByTestId('agent-call-activity-row')).toHaveLength(2)
+    expect(screen.getByLabelText('Wait closed')).toBeVisible()
+    mockStreamState.isActive = false
+    rerender(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
     expect(screen.getAllByTestId('agent-call-activity-row')).toHaveLength(1)
-    expect(screen.getByRole('button', { name: 'Stop waiting for Helper B' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Stop waiting for Helper C' })).toBeInTheDocument()
   })
 
   it('stops a waited-on agent from its row as a background task; an agent row with no wait gets no stop', async () => {
     mockWaitingOn = [{ agentSlug: 'helper-b', sessionId: 's9', waitId: 'w1', openedAt: '2026-01-01T00:00:00Z' }]
+    mockStreamState.isActive = true
     const { rerender } = render(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
 
     await userEvent.click(screen.getByRole('button', { name: 'Stop waiting for Helper B' }))
     expect(mockStopBackgroundTask.mutateAsync).toHaveBeenCalledWith({ sessionId: 's-1', agentSlug: 'agent-1', taskId: 'w1' })
 
     mockWaitingOn = []
-    mockStreamState.isActive = true
-    mockTurnCalls = [{ key: 'k', name: 'Helper B', agent: { slug: 'helper-b' }, prompt: 'Summarize', state: 'working', sessionId: 's9' }]
     rerender(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
-    expect(screen.getByTestId('agent-call-activity-row')).toHaveTextContent(/^Helper B Summarize$/)
+    expect(screen.getByTestId('agent-call-activity-row')).toHaveTextContent('✓Helper B Summarize')
     expect(screen.queryByTestId('stop-task-button')).not.toBeInTheDocument()
   })
 
-  it('keeps listing a wait from an earlier turn while a new turn runs, once per session, apart from a cloned agent\'s call that shares its session id', () => {
-    mockWaitingOn = [{ agentSlug: 'helper-b', sessionId: 's9', waitId: 'w1', openedAt: '2026-01-01T00:00:00Z' }]
+  it('keeps separate rows for cloned agents that share a session id and replaces a reopened wait', () => {
+    const b = { agentSlug: 'helper-b', sessionId: 's9', waitId: 'w1', openedAt: '2026-01-01T00:00:00Z' }
+    const c = { ...b, agentSlug: 'helper-c', waitId: 'w2' }
+    mockWaitingOn = [b, c]
     mockStreamState.isActive = true
-    // A cloned agent's sessions share ids with its source's: Helper C's call reuses s9.
-    const helperC: ActivityAgentCall = { key: 'k10', name: 'Helper C', agent: { slug: 'helper-c' }, prompt: 'Draft', state: 'working', sessionId: 's9' }
-    mockTurnCalls = [helperC]
     const { rerender } = render(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
     const names = () => screen.getAllByTestId('agent-call-activity-row').map(row => row.textContent?.split(' ').slice(0, 2).join(' '))
     expect(names()).toEqual(['Helper B', 'Helper C'])
 
-    // The new turn invokes the same session again: still one row for it.
-    mockTurnCalls = [{ key: 'k9', name: 'Helper B', agent: { slug: 'helper-b' }, prompt: 'Summarize', state: 'working', sessionId: 's9' }, helperC]
+    mockWaitingOn = [c]
+    rerender(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
+    expect(screen.getByLabelText('Wait closed')).toBeVisible()
+    mockWaitingOn = [{ ...b, waitId: 'w3' }, c]
     rerender(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
     expect(names()).toEqual(['Helper B', 'Helper C'])
+    expect(screen.queryByLabelText('Wait closed')).toBeNull()
   })
 
   it('shows the avatar, not the thought orb, while the agent works', () => {

@@ -37,6 +37,7 @@ vi.mock('@shared/lib/services/agent-integration-message-service', () => ({ recor
 vi.mock('@shared/lib/services/connection-sync-service', () => ({ syncRemoteMcpAgents: state.syncMcp }))
 vi.mock('@shared/lib/services/agent-integration-service', () => ({
   listStartupAgentIntegrations: () => state.rows,
+  listAgentIntegrations: () => [],
   getAgentIntegration: (id: string) => state.rows.find(row => row.id === id),
   updateAgentIntegrationStatus: vi.fn(),
 }))

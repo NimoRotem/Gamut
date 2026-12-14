@@ -2113,7 +2113,7 @@ agents.post('/:id/open-directory', AgentAdmin(), async (c) => {
 
 /** The session a wait is on, as the waiter's views list it: the client names its agent. */
 function waitedOn({ id, on, createdAt }: SessionWait): ApiWaitedOnSession {
-  return { agentSlug: on.agentSlug, sessionId: on.sessionId, waitId: id, openedAt: createdAt.toISOString() }
+  return { agentSlug: on.agentSlug, sessionId: on.sessionId, toolUseId: on.toolUseId, waitId: id, openedAt: createdAt.toISOString() }
 }
 
 // GET /api/agents/:id/sessions - List sessions for an agent

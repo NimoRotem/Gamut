@@ -1904,16 +1904,21 @@ describe('useMessageStream', () => {
     expect(result.current.browserActive).toBe(false)
   })
 
-  it('refreshes the open session when a wake is scheduled during its first detail read', async () => {
+  const wait = { waitId: 'wait-1', agentSlug: 'helper', sessionId: 'child', openedAt: '2026-12-07T22:33:00Z' }
+  it.each([
+    { change: 'a wake is scheduled', before: {}, after: { pendingWakeTaskId: 'wake-1', pendingWakeAt: '2026-12-07T22:33:00Z' } },
+    { change: 'a wait opens', before: { waitingOn: [] }, after: { waitingOn: [wait] } },
+    { change: 'a wait closes', before: { waitingOn: [wait] }, after: { waitingOn: [] } },
+  ])('refreshes the open session when $change during its first detail read', async ({ before, after }) => {
     const { useMessageStream } = await getHookModule()
     const wrapper = createWrapper()
     const lists = seedSessionLists(wrapper.queryClient, false)
-    const beforeWake = { id: 'session-1' }
-    const afterWake = { ...beforeWake, pendingWakeTaskId: 'wake-1', pendingWakeAt: '2026-12-07T22:33:00Z' }
-    let finishOldRead!: (session: typeof beforeWake) => void
+    const beforeChange = { id: 'session-1', ...before }
+    const afterChange = { id: 'session-1', ...after }
+    let finishOldRead!: (session: typeof beforeChange) => void
     const readDetail = vi.fn()
       .mockImplementationOnce(() => new Promise(resolve => { finishOldRead = resolve }))
-      .mockResolvedValue(afterWake)
+      .mockResolvedValue(afterChange)
     const detail = ['session', 'session-1', 'agent-1']
     renderHook(() => {
       useMessageStream('session-1', 'agent-1')
@@ -1924,9 +1929,9 @@ describe('useMessageStream', () => {
     await act(async () => {
       MockEventSource.instances[0].simulateMessage({ type: 'session_updated' })
     })
-    await act(async () => { finishOldRead(beforeWake) })
+    await act(async () => { finishOldRead(beforeChange) })
 
-    expect(wrapper.queryClient.getQueryData(detail)).toEqual(afterWake)
+    expect(wrapper.queryClient.getQueryData(detail)).toEqual(afterChange)
     expect(lists.invalidated(lists.own)).toBe(false)
     expect(lists.invalidated(lists.other)).toBe(false)
   })

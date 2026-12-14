@@ -155,6 +155,8 @@ export interface ApiDiscoverableAgent {
 export interface ApiWaitedOnSession {
   agentSlug: string
   sessionId: string
+  /** The caller's transcript tool call that opened this wait, if known. */
+  toolUseId?: string
   /** The wait itself, which the waiter's session can stop. */
   waitId: string
   /** When the wait opened (ISO). */

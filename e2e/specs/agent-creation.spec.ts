@@ -425,7 +425,7 @@ for (const surface of ['the wizard', 'Agent Home']) {
     let connected = false
     const installation = () => ({
       id: 'pending-slack', agentSlug, name: 'Slack', provider: 'slack', status: connected ? 'active' : 'paused',
-      connected, hasCredentials: connected,
+      connected, hasCredentials: connected, showToolCalls: false, sessionTimeout: 6, settings: {},
       slack: {
         botTokenSaved: connected, signingSecretSaved: connected, appTokenSaved: false,
         webhook: { status: 'pending', url: 'https://example.invalid/hooks/test' },
@@ -441,7 +441,7 @@ for (const surface of ['the wizard', 'Agent Home']) {
     })
     await reachAddons(page)
     await page.getByRole('button', { name: 'Finish setup Slack' }).click()
-    const dialog = page.getByRole('dialog', { name: 'Finish Slack setup' })
+    const dialog = page.getByRole('dialog', { name: 'Connect Slack' })
     if (surface === 'Agent Home') {
       await dialog.getByRole('button', { name: 'Set this up later' }).click()
       await expect(dialog).toBeHidden()
@@ -452,8 +452,11 @@ for (const surface of ['the wizard', 'Agent Home']) {
       await page.getByRole('region', { name: 'Finish setting up this agent' })
         .getByRole('button', { name: 'Finish setup Slack' }).click()
     }
+    // The setup steps reopen at the step after the app was created.
     await dialog.getByLabel('Signing Secret').fill('fixture-secret')
+    await dialog.getByRole('button', { name: 'Paste the bot token' }).click()
     await dialog.getByLabel('Bot Token').fill('fixture-token')
+    await dialog.getByRole('button', { name: 'Review settings' }).click()
     await dialog.getByRole('button', { name: 'Connect', exact: true }).click()
     await expect(dialog).toBeHidden()
     if (surface === 'Agent Home') {

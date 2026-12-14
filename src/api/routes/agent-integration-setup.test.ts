@@ -96,7 +96,8 @@ it('prepares any provider for the agent itself, telling the provider who asks', 
 it.each(['providers/test-oauth', 'test-oauth'])('accepts a provider-validated callback without user cookies and rejects state replay (%s)', async path => {
   const row = await (await create()).json()
   const start = await app.request(`/api/agent-integrations/${row.id}/authorize`, { method: 'POST', headers, body: JSON.stringify({ clientId: 'client' }) })
-  expect(await getAgentIntegration(row.id)).toMatchObject({ status: 'paused' })
+  // Never connected: nothing to pause, it stays unfinished setup.
+  expect(await getAgentIntegration(row.id)).toMatchObject({ status: 'disconnected' })
   const state = new URL((await start.json()).url).searchParams.get('state')!
   const url = `/api/agent-integrations/${path}/callback?state=${state}&code=valid`
   expect((await app.request(url)).status).toBe(200)
@@ -105,6 +106,9 @@ it.each(['providers/test-oauth', 'test-oauth'])('accepts a provider-validated ca
   expect((await app.request(url)).status).toBe(400)
   expect(runtime.resume).toHaveBeenCalledOnce()
   expect(captureException).not.toHaveBeenCalled()
+  // A running account is paused while it is reauthorized.
+  await app.request(`/api/agent-integrations/${row.id}/authorize`, { method: 'POST', headers, body: JSON.stringify({ clientId: 'client' }) })
+  expect(await getAgentIntegration(row.id)).toMatchObject({ status: 'paused' })
 })
 it('keeps completed authorization successful when the first connection fails transiently', async () => {
   const row = await (await create()).json()

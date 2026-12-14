@@ -49,7 +49,7 @@ export interface ActivityBackgroundTask {
   detail?: string | null
 }
 
-/** A conversation this turn started or continued with another agent (invoke_agent). */
+/** A conversation the caller is waiting on or whose wait ended this turn. */
 export interface ActivityAgentCall {
   key: string
   /** The called agent's name. */
@@ -58,10 +58,10 @@ export interface ActivityAgentCall {
   agent?: Pick<ApiAgent, 'slug' | 'avatar'> | null
   /** What this session asked of it. */
   prompt: string
-  /** Working while the called session is; completed once it has stopped. */
+  /** The called session's activity while the wait is open. */
   state: CalledSessionState
-  /** The called session; null until the call has returned it, and the row cannot open before then. */
-  sessionId: string | null
+  /** The session the wait is on. */
+  sessionId: string
   /** The session's open wait on it: the row times it and can stop it. */
   wait?: { id: string; openedAt: string }
 }
@@ -370,8 +370,7 @@ function AgentCallActivityRow({ call, tracerRow, onOpen, onStopTask }: {
       data-tracer-live={running ? 'true' : undefined}
     >
       <div className={cn('flex items-center gap-1.5', !running && 'text-muted-foreground')}>
-        {/* Idle with its wait still open is paused: a finish closes the wait and drops the row. */}
-        <RowMark>{running ? null : call.wait ? <Pause aria-label="Paused" className="h-2.5 w-2.5" /> : <span>✓</span>}</RowMark>
+        <RowMark>{running ? null : call.wait ? <Pause aria-label="Paused" className="h-2.5 w-2.5" /> : <span aria-label="Wait closed">✓</span>}</RowMark>
         {onOpen ? (
           <button
             type="button"

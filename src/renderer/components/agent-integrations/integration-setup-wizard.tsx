@@ -1,5 +1,5 @@
 import { createContext, useContext, type ReactNode } from 'react'
-import { ArrowUpRight, Clock3, Loader2 } from 'lucide-react'
+import { ArrowUpRight, Clock3, Loader2, RotateCcw, type LucideIcon } from 'lucide-react'
 import { Button, buttonVariants } from '@renderer/components/ui/button'
 import { DialogDescription, DialogTitle } from '@renderer/components/ui/dialog'
 import { ServiceIcon } from '@renderer/components/ui/service-icon'
@@ -45,6 +45,8 @@ export interface IntegrationSetupWizardStep {
 export interface SetUpLater { busy: boolean; onClick: () => void }
 /** Set by the setup dialog; the intro and the steps each put it in their own footer. */
 export const SetUpLaterContext = createContext<SetUpLater | null>(null)
+/** "Start over", when the dialog reopened a setup left halfway: drops it and starts again. */
+export const StartOverContext = createContext<SetUpLater | null>(null)
 
 /** The quiet "Set this up later" button at the start of a footer. */
 export function SetUpLaterButton({ later }: { later: SetUpLater }) {
@@ -94,7 +96,9 @@ export function IntegrationSetupWizard({ provider, label, verb = 'Connect', head
   const action = current.action ?? (last ? finish : undefined)
   const quiet = current.aside ?? (last ? aside : undefined)
   const reminder = useContext(SetUpLaterContext)
+  const restart = useContext(StartOverContext)
   const later = complete ? null : reminder
+  const startOver = complete ? null : restart
   return (
     <div className="flex min-h-[26rem] w-[min(40rem,calc(100vw-2rem))]" data-testid={testId ?? 'integration-setup-wizard'}>
       {/* Dark in both themes, the provider's mark above the steps: the intro before it has already said what this is. */}
@@ -123,14 +127,11 @@ export function IntegrationSetupWizard({ provider, label, verb = 'Connect', head
           </ol>
         </div>
         {/* At the foot of the rail, away from the step's own buttons. */}
-        {later && (
-          <button type="button" onClick={later.onClick} disabled={later.busy}
-            className="-mx-2 flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-white/50 transition-colors hover:bg-white/10 hover:text-white disabled:opacity-50">
-            {/* The clock main's "Set this up later" has always had; a spinner while it saves. */}
-            {later.busy ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin" /> : <Clock3 aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />}
-            Set this up later
-          </button>
-        )}
+        {(later || startOver) && <div className="space-y-0.5">
+          {/* The clock main's "Set this up later" has always had. */}
+          {later && <RailAction action={later} icon={Clock3} label="Set this up later" />}
+          {startOver && <RailAction action={startOver} icon={RotateCcw} label="Start over" />}
+        </div>}
       </aside>
 
       <section className="flex min-w-0 flex-1 flex-col p-6" data-testid="integration-setup-step" data-step={index + 1}>
@@ -165,7 +166,10 @@ export function IntegrationSetupWizard({ provider, label, verb = 'Connect', head
         </div>
         <footer className="flex flex-wrap items-center justify-end gap-2">
           {current.note && <p className="mr-auto pr-4 text-xs text-muted-foreground max-sm:basis-full">{current.note}</p>}
-          {later && <div className={cn('mr-auto sm:hidden', (quiet || current.secondary) && 'basis-full')}><SetUpLaterButton later={later} /></div>}
+          {(later || startOver) && <div className={cn('mr-auto sm:hidden', (quiet || current.secondary) && 'basis-full')}>
+            {later && <SetUpLaterButton later={later} />}
+            {startOver && <Button type="button" size="sm" variant="ghost" className="text-muted-foreground" onClick={startOver.onClick} loading={startOver.busy}>Start over</Button>}
+          </div>}
           {quiet && (
             <Button type="button" size="sm" variant="ghost" className="-ml-3 mr-auto text-muted-foreground" onClick={quiet.onClick} disabled={quiet.disabled} loading={quiet.busy}>
               {quiet.busy ? quiet.busyLabel ?? quiet.label : quiet.label}
@@ -195,6 +199,15 @@ export function IntegrationSetupWizard({ provider, label, verb = 'Connect', head
       </section>
     </div>
   )
+}
+
+/** A quiet action at the foot of the dark rail; a spinner while it runs. */
+function RailAction({ action, icon: Icon, label }: { action: SetUpLater; icon: LucideIcon; label: string }) {
+  return <button type="button" onClick={action.onClick} disabled={action.busy}
+    className="-mx-2 flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-white/50 transition-colors hover:bg-white/10 hover:text-white disabled:opacity-50">
+    {action.busy ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin" /> : <Icon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />}
+    {label}
+  </button>
 }
 
 /** On a button whose `ExternalArrow` is revealed on hover: names the group the arrow listens to. */

@@ -6,6 +6,7 @@ import { invokeAgentRenderer } from './renderer'
 
 const openUtility = vi.fn()
 const session = { isActive: true, isAwaitingInput: false }
+vi.mock('../requests/use-pending-user-requests', () => ({ usePendingUserRequests: () => ({ data: [] }) }))
 vi.mock('@renderer/context/session-tray-context', () => ({ useSessionTray: () => ({ openUtility }) }))
 vi.mock('@renderer/hooks/use-agents', async original => ({
   ...await original<typeof import('@renderer/hooks/use-agents')>(),

@@ -1,19 +1,19 @@
 import { useState } from 'react'
-import { Clock3 } from 'lucide-react'
 import { Dialog, DialogContent } from '@renderer/components/ui/dialog'
-import { Button } from '@renderer/components/ui/button'
 import { useSetChannelDeferred } from '@renderer/hooks/use-finished-setup'
 import { INTEGRATION_SETUP_INTROS, IntegrationSetupIntroScreen } from './integration-setup-intro'
-import { SetUpLaterContext, type SetUpLater } from './integration-setup-wizard'
+import { SetUpLaterContext, StartOverContext, type SetUpLater } from './integration-setup-wizard'
 import type { IntegrationSetupProps, IntegrationSetupProvider } from './setup-types'
 
-interface AgentIntegrationSetupDialogProps extends Pick<IntegrationSetupProps, 'initial' | 'onIntegrationCreated'> {
+interface AgentIntegrationSetupDialogProps extends Pick<IntegrationSetupProps, 'initial' | 'onIntegrationCreated' | 'integration'> {
   agentSlug: string
   /** Non-null opens the dialog for that provider; null is closed. */
   provider: IntegrationSetupProvider | null
   /** Offer "Set this up later", which saves the provider as a reminder and closes. */
   allowDefer?: boolean
   onOpenChange: (open: boolean) => void
+  /** Offered with a setup left halfway: drops it so the steps start again. */
+  startOver?: SetUpLater
 }
 
 /**
@@ -22,9 +22,9 @@ interface AgentIntegrationSetupDialogProps extends Pick<IntegrationSetupProps, '
  * Get started moves on to the steps. Closing it and opening it again starts at
  * the intro.
  */
-export function AgentIntegrationSetupDialog({ agentSlug, provider, onOpenChange, initial, onIntegrationCreated, allowDefer }: AgentIntegrationSetupDialogProps) {
-  // The provider whose steps are showing; any other one opens on its intro.
-  const [started, setStarted] = useState<string | null>(null)
+export function AgentIntegrationSetupDialog({ agentSlug, provider, onOpenChange, initial, onIntegrationCreated, allowDefer, integration, startOver }: AgentIntegrationSetupDialogProps) {
+  // The provider whose steps are showing; any other one opens on its intro. A setup left halfway skips it, also once started over.
+  const [started, setStarted] = useState<string | null>(integration?.provider ?? null)
   const close = (open: boolean) => { if (!open) setStarted(null); onOpenChange(open) }
   const intro = provider ? INTEGRATION_SETUP_INTROS[provider.slug] : undefined
   const defer = useSetChannelDeferred(agentSlug)
@@ -35,25 +35,13 @@ export function AgentIntegrationSetupDialog({ agentSlug, provider, onOpenChange,
   return (
     <Dialog open={!!provider} onOpenChange={close}>
       <DialogContent className="w-auto max-w-none max-h-[calc(100dvh-2rem)] gap-0 overflow-y-auto p-0">
-        <SetUpLaterContext.Provider value={later}>
+        <SetUpLaterContext.Provider value={later}><StartOverContext.Provider value={startOver ?? null}>
           {provider && (intro && started !== provider.slug
             ? <IntegrationSetupIntroScreen agentSlug={agentSlug} intro={intro} onStart={() => setStarted(provider.slug)} />
-            : <provider.Setup key={provider.slug} agentSlug={agentSlug} onClose={() => close(false)} initial={initial} onIntegrationCreated={onIntegrationCreated} />)}
-        </SetUpLaterContext.Provider>
+            : <provider.Setup key={integration?.id ?? provider.slug} agentSlug={agentSlug} onClose={() => close(false)} initial={initial}
+              onIntegrationCreated={onIntegrationCreated} integration={integration} />)}
+        </StartOverContext.Provider></SetUpLaterContext.Provider>
       </DialogContent>
     </Dialog>
   )
-}
-
-/** "Set this up later" for dialogs that aren't the setup steps, such as finishing an installation. */
-export function DeferChannelButton({ agentSlug, provider, onClose }: {
-  agentSlug: string; provider: IntegrationSetupProvider['slug']; onClose: () => void
-}) {
-  const save = useSetChannelDeferred(agentSlug)
-  return <div className="flex shrink-0 justify-end border-t pt-3">
-    <Button type="button" size="sm" variant="outline" disabled={save.isPending}
-      onClick={() => save.mutate({ provider, deferred: true }, { onSuccess: onClose })}>
-      <Clock3 aria-hidden /> Set this up later
-    </Button>
-  </div>
 }

@@ -235,7 +235,7 @@ describe('shared integration API', () => {
     expect(cleanup).toHaveBeenCalledWith(expect.objectContaining({ id, provider: 'linear' }))
     expect(await getAgentIntegration(id)).toBeNull()
   })
-  it('records denied OAuth and exposes reconnect needed in the shared detail and list APIs', async () => {
+  it('records denied OAuth on a first setup as unfinished in the list, with the failure kept for the dialog', async () => {
     const start = await app.request(`/api/agent-integrations/${id}/authorize`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
     expect(start.status).toBe(200)
     const { url } = await start.json()
@@ -243,9 +243,9 @@ describe('shared integration API', () => {
     const cancelled = await app.request(`/api/agent-integrations/linear/callback?state=${state}&error=access_denied`)
     expect(cancelled.status).toBe(400)
     const detail = await (await app.request(`/api/agent-integrations/${id}`)).json()
-    expect(detail).toMatchObject({ reconnectRequired: true, hasCredentials: false, linear: { authorizationState: 'reconnect_needed' } })
+    expect(detail).toMatchObject({ reconnectRequired: false, hasCredentials: false, linear: { authorizationState: 'reconnect_needed' } })
     const rows = await (await app.request('/api/agent-integrations/agents/agent')).json()
-    expect(rows[0].reconnectRequired).toBe(true)
+    expect(rows[0].reconnectRequired).toBe(false)
     const retry = await app.request(`/api/agent-integrations/${id}/authorize`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
     expect(retry.status).toBe(200)
     expect((await retry.json()).url).not.toBe(url)

@@ -93,6 +93,7 @@ export interface ApiKeySettings {
   nangoSecretKey?: string
   accountProviderUserId?: string
   exaApiKey?: string
+  contextApiKey?: string
   ydcApiKey?: string
   tavilyApiKey?: string
   firecrawlApiKey?: string
@@ -272,6 +273,7 @@ import type { LlmProviderId } from '../llm-provider/provider-types'
 export type { WebProviderId } from '../web-provider/types'
 export type { WebFetchMode } from './settings-schema'
 import type { WebProviderId } from '../web-provider/types'
+import type { WebApiKeyProviderId } from '../web-provider/api-keys'
 
 export interface PlatformAuthSettings {
   token: string
@@ -459,7 +461,7 @@ export interface GlobalSettingsResponse {
   webFetchMode: WebFetchMode
   webAllowedSites: string[]
   webBlockedSites: string[]
-  apiKeyStatus: {
+  apiKeyStatus: Record<WebApiKeyProviderId, ApiKeyStatus> & {
     anthropic: ApiKeyStatus
     openrouter: ApiKeyStatus
     bedrock: ApiKeyStatus
@@ -473,11 +475,6 @@ export interface GlobalSettingsResponse {
     tabtender: ApiKeyStatus
     deepgram: ApiKeyStatus
     openai: ApiKeyStatus
-    exa: ApiKeyStatus
-    youcom: ApiKeyStatus
-    tavily: ApiKeyStatus
-    firecrawl: ApiKeyStatus
-    keenable: ApiKeyStatus
     /** The decision model's OpenAI key; `openai` is OpenAI voice's. */
     openaiDecision: ApiKeyStatus
     typesafe: ApiKeyStatus
