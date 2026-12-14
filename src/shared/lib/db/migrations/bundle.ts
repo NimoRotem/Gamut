@@ -980,5 +980,15 @@ export const migrationBundle: readonly MigrationMeta[] = [
     "bps": true,
     "folderMillis": 1797214955834,
     "hash": "cef34247c03f42e5c55c5ab208715d39f65b986c548866430fe51ac56c0df1cd"
+  },
+  {
+    "sql": [
+      "ALTER TABLE `remote_mcp_servers` ADD `oauth_step_up_scope` text;",
+      "\nALTER TABLE `remote_mcp_servers` ADD `oauth_requested_scope` text;",
+      "\nALTER TABLE `remote_mcp_servers` ADD `oauth_granted_scope` text;"
+    ],
+    "bps": true,
+    "folderMillis": 1797271509600,
+    "hash": "f128fe33b3e489bdfd1a75909d0a51fc98389dd52c82168fee9dc4360fa687ec"
   }
 ]

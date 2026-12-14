@@ -67,6 +67,8 @@ export interface McpConnection {
   markAuthRequired(message: string): Promise<void>
   /** After the upstream rejected `rejectedToken`: a refreshed credential to retry with once, or why there is none. */
   refreshAfterUnauthorized(rejectedToken: string | null): Promise<McpUnauthorizedRefresh>
+  /** Records a scope the upstream challenged for (step-up). True when it adds scope a reconnect should request. */
+  requireScope(scope: string): Promise<boolean>
   recoverAuthorization(signal: AbortSignal, callerSessionId?: string): Promise<McpRecoveryResult>
   /** Only upstream outcomes reach this hook, never local rejection/cancellation. */
   reportHealth(available: boolean): Promise<void>

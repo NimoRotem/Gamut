@@ -32,6 +32,10 @@ export class IntegrationMcpAdapter implements McpConnection {
     return { ok: false, reason: 'reconnect' }
   }
 
+  async requireScope(): Promise<boolean> {
+    return false
+  }
+
   async recoverAuthorization(): Promise<McpRecoveryResult> {
     return { ok: false, reason: 'reconnect_required', error: 'integration_reconnect_required',
       message: `Reconnect ${this.connection.identity.provider} from this agent’s integration settings.`,

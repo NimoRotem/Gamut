@@ -1,4 +1,6 @@
-import { and, eq, isNull } from 'drizzle-orm'
+import { and, eq, exists, isNull, type SQL } from 'drizzle-orm'
+import type { SQLiteColumn } from 'drizzle-orm/sqlite-core'
+import { computeScopeUnion, isStrictScopeSuperset } from '@modelcontextprotocol/client'
 import { db } from '../db'
 import { changesOf } from '../db/batch'
 import { defineLease, type LeaseHolding } from '../app-state'
@@ -17,6 +19,10 @@ import type { McpAccessResult, McpAuthorization, McpConnection, McpInvocation, M
 import { auditRuleOutcomes, decidingRuleVersionId, evaluateRulesForRequest, reportedRules, reviewRuleOutcomes } from '../proxy/rules/gate'
 import { buildMcpRuleInput } from '../proxy/rules/input'
 import { awaitReview, type ReviewResult } from '@shared/lib/proxy/review-request'
+
+function sameValue(column: SQLiteColumn, value: string | null): SQL {
+  return value === null ? isNull(column) : eq(column, value)
+}
 
 async function loadAssignedMcp(agentSlug: string, mcpId: string): Promise<RemoteMcpServer | null> {
   const [mapping] = await db.select({ mcp: remoteMcpServers }).from(agentRemoteMcps)
@@ -164,6 +170,50 @@ class AccountMcpConnection implements McpConnection {
     if (refreshed.failure === 'unavailable') return { ok: false, reason: 'refresh_unavailable' }
     if (refreshed.failure === 'superseded') return { ok: false, reason: 'superseded' }
     return { ok: false, reason: 'reconnect' }
+  }
+
+  /**
+   * Records a step-up challenge. True when the completed grant lacks a challenged
+   * scope, so a reconnect could add it; a challenge only pending still asks.
+   * Concurrent challenges can extend the pending scope. A late 403 belongs
+   * only to the grant and assignment that sent the request.
+   */
+  async requireScope(scope: string): Promise<boolean> {
+    if (this.row.authType !== 'oauth') return false
+    const { id, url, oauthIssuer, oauthClientId, oauthResource, oauthTokenEndpoint } = this.row
+    // Both tokens can rotate under the same grant while the request is in flight.
+    const challengedGrant = and(
+      eq(remoteMcpServers.id, id),
+      eq(remoteMcpServers.authType, 'oauth'),
+      eq(remoteMcpServers.url, url),
+      sameValue(remoteMcpServers.oauthIssuer, oauthIssuer),
+      sameValue(remoteMcpServers.oauthClientId, oauthClientId),
+      sameValue(remoteMcpServers.oauthResource, oauthResource),
+      sameValue(remoteMcpServers.oauthTokenEndpoint, oauthTokenEndpoint),
+      exists(db.select({ id: agentRemoteMcps.id }).from(agentRemoteMcps).where(and(
+        eq(agentRemoteMcps.agentSlug, this.agentSlug), eq(agentRemoteMcps.remoteMcpId, id),
+      ))),
+    )
+    for (let attempt = 0; attempt < 16; attempt++) {
+      const [current] = await db.select().from(remoteMcpServers).where(challengedGrant).limit(1)
+      if (!current) return false
+      this.row = current
+      if (!isStrictScopeSuperset(scope, current.oauthGrantedScope ?? undefined)) return false
+      const pending = computeScopeUnion(current.oauthStepUpScope ?? undefined, scope) ?? null
+      if (pending === current.oauthStepUpScope) return true
+      const written = await db.update(remoteMcpServers).set({ oauthStepUpScope: pending, updatedAt: new Date() })
+        .where(and(
+          challengedGrant,
+          sameValue(remoteMcpServers.oauthStepUpScope, current.oauthStepUpScope),
+          sameValue(remoteMcpServers.oauthGrantedScope, current.oauthGrantedScope),
+        ))
+      if (changesOf(written)) {
+        this.row = { ...current, oauthStepUpScope: pending }
+        return true
+      }
+    }
+    // Pass through the 403 if the scope keeps changing under this request.
+    return false
   }
 
   private async refreshedToken(rejectedToken?: string | null): Promise<RefreshOutcome> {
@@ -399,6 +449,8 @@ async function tryRefreshToken(mcp: RemoteMcpServer): Promise<RefreshOutcome> {
         accessToken: data.access_token,
         refreshToken,
         tokenExpiresAt: expiresAt,
+        // RFC 6749 §5.1: a response without `scope` keeps the grant as it was.
+        ...(data.scope ? { oauthGrantedScope: data.scope } : {}),
         status: 'active',
         errorMessage: null,
         updatedAt: now,

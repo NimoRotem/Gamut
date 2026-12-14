@@ -5,6 +5,7 @@ import { and, eq } from 'drizzle-orm'
 import { applyTokenClientAuth, chooseClientAuthMethod } from './oauth-client-auth'
 import { revokeMcpTokens, safeRevocationEndpoint } from './oauth-revocation'
 import { background } from '@shared/lib/background'
+import { computeScopeUnion } from '@modelcontextprotocol/client'
 import { mcpSafeFetch } from '@shared/lib/mcp/mcp-safe-fetch'
 import { statelessRequest } from '@shared/lib/mcp/discover-tools'
 import { validateMcpDiscoveryUrl } from '@shared/lib/utils/url-safety'
@@ -469,6 +470,7 @@ function pendingFlowDescriptor(options: {
   clientSecret?: string
   registeredAuthMethod?: string
   codeVerifier: string
+  requestedScope?: string
   target: McpOAuthExchange['target']
 }): Omit<PendingMcpOAuthFlow, 'state'> {
   const { metadata } = options
@@ -496,6 +498,7 @@ function pendingFlowDescriptor(options: {
         revocationAuthMethod: chooseClientAuthMethod(client, metadata.revocation_endpoint_auth_methods_supported),
       } : {}),
       codeVerifier: options.codeVerifier,
+      requestedScope: options.requestedScope,
       target: options.target,
     },
   }
@@ -555,6 +558,24 @@ function storedClientAuthMethod(
  */
 function redirectForSuppliedClient(redirectCandidates: string[], fallback: string): string {
   return redirectCandidates.find((candidate) => /^https?:/i.test(candidate)) ?? fallback
+}
+
+/**
+ * What the connection's last completed authorization asked for and was granted,
+ * while the same authorization server is in charge. offline_access is left to
+ * withOfflineAccess, which pairs it with prompt=consent.
+ */
+function previousGrant(existing: RemoteMcpServer | undefined, metadata: OAuthMetadata): string | undefined {
+  if (!existing || (existing.oauthIssuer && existing.oauthIssuer !== metadata.issuer)) return undefined
+  const scopes = computeScopeUnion(existing.oauthRequestedScope ?? undefined, existing.oauthGrantedScope ?? undefined)
+  return scopes?.split(' ').filter(token => token !== 'offline_access').join(' ') || undefined
+}
+
+/** A satisfied challenge belongs to the old grant. Only outstanding requests can follow an issuer change. */
+function pendingChallenges(existing: RemoteMcpServer | undefined): string | undefined {
+  if (!existing?.oauthStepUpScope) return undefined
+  const granted = new Set(existing.oauthGrantedScope?.split(/\s+/))
+  return existing.oauthStepUpScope.split(/\s+/).filter(scope => !granted.has(scope)).join(' ') || undefined
 }
 
 /**
@@ -669,6 +690,21 @@ export async function initiateOAuthFlow(
   const { codeVerifier, codeChallenge } = generatePKCE()
   const state = crypto.randomBytes(16).toString('hex')
 
+  // Scope selection follows the MCP auth spec's priority order:
+  //   1. the scope challenged in the 401 WWW-Authenticate header (RFC 6750 §3)
+  //   2. the scope granted at dynamic client registration
+  //   3. all scopes the resource/AS advertise in scopes_supported
+  // Servers like Robinhood challenge no scope and their DCR echoes none, so we
+  // fall to (3) and send scopes_supported (["internal"]); without any scope the
+  // AS ignores the request and bounces the user back with no consent screen.
+  // A reconnect keeps what was granted before and what step-up demanded since:
+  // a fresh probe may advertise less, and dropping a scope breaks tools that used it.
+  const requestedScope = computeScopeUnion(
+    challengeScope || registeredScope || scopesSupported?.join(' '),
+    previousGrant(existing, metadata),
+    pendingChallenges(existing),
+  )
+
   // The grant is written whole by the callback. Until then the server keeps
   // its current one, and only this flow's id marks it as the latest started.
   const flowId = crypto.randomUUID()
@@ -685,6 +721,7 @@ export async function initiateOAuthFlow(
     clientSecret,
     registeredAuthMethod,
     codeVerifier,
+    requestedScope,
     target: { kind: 'existing', mcpId, flowId },
   }))
 
@@ -706,17 +743,7 @@ export async function initiateOAuthFlow(
   // here lets the AS issue a token with the wrong audience, which the resource
   // server then rejects on initialize (401).
   authUrl.searchParams.set('resource', resource)
-  // Scope selection follows the MCP auth spec's priority order:
-  //   1. the scope challenged in the 401 WWW-Authenticate header (RFC 6750 §3)
-  //   2. the scope granted at dynamic client registration
-  //   3. all scopes the resource/AS advertise in scopes_supported
-  // Servers like Robinhood challenge no scope and their DCR echoes none, so we
-  // fall to (3) and send scopes_supported (["internal"]); without any scope the
-  // AS ignores the request and bounces the user back with no consent screen.
-  const { scope, prompt } = withOfflineAccess(
-    challengeScope || registeredScope || scopesSupported?.join(' '),
-    metadata.scopes_supported,
-  )
+  const { scope, prompt } = withOfflineAccess(requestedScope, metadata.scopes_supported)
   if (scope) {
     authUrl.searchParams.set('scope', scope)
   }
@@ -796,6 +823,15 @@ export async function initiateNewServerOAuth(
     )
   }
 
+  // Scope selection follows the MCP auth spec's priority order:
+  //   1. the scope challenged in the 401 WWW-Authenticate header (RFC 6750 §3)
+  //   2. the scope granted at dynamic client registration
+  //   3. all scopes the resource/AS advertise in scopes_supported
+  // Servers like Robinhood challenge no scope and their DCR echoes none, so we
+  // fall to (3) and send scopes_supported (["internal"]); without any scope the
+  // AS ignores the request and bounces the user back with no consent screen.
+  const requestedScope = challengeScope || registeredScope || scopesSupported?.join(' ') || undefined
+
   const { codeVerifier, codeChallenge } = generatePKCE()
   const state = crypto.randomBytes(16).toString('hex')
 
@@ -809,6 +845,7 @@ export async function initiateNewServerOAuth(
     clientSecret,
     registeredAuthMethod,
     codeVerifier,
+    requestedScope,
     target: { kind: 'new', name, url: mcpUrl, userId: userId || undefined },
   }))
 
@@ -829,17 +866,7 @@ export async function initiateNewServerOAuth(
   // here lets the AS issue a token with the wrong audience, which the resource
   // server then rejects on initialize (401).
   authUrl.searchParams.set('resource', resource)
-  // Scope selection follows the MCP auth spec's priority order:
-  //   1. the scope challenged in the 401 WWW-Authenticate header (RFC 6750 §3)
-  //   2. the scope granted at dynamic client registration
-  //   3. all scopes the resource/AS advertise in scopes_supported
-  // Servers like Robinhood challenge no scope and their DCR echoes none, so we
-  // fall to (3) and send scopes_supported (["internal"]); without any scope the
-  // AS ignores the request and bounces the user back with no consent screen.
-  const { scope, prompt } = withOfflineAccess(
-    challengeScope || registeredScope || scopesSupported?.join(' '),
-    metadata.scopes_supported,
-  )
+  const { scope, prompt } = withOfflineAccess(requestedScope, metadata.scopes_supported)
   if (scope) {
     authUrl.searchParams.set('scope', scope)
   }
@@ -913,6 +940,14 @@ function describeSaveError(error: unknown): string {
   return error instanceof Error ? error.name : 'unknown error'
 }
 
+/** RFC 6749 §5.1: a token response without `scope` was granted what was requested. */
+function grantedScopes(exchange: McpOAuthExchange, tokens: McpOAuthTokenResponse) {
+  return {
+    oauthRequestedScope: exchange.requestedScope ?? null,
+    oauthGrantedScope: tokens.scope || exchange.requestedScope || null,
+  }
+}
+
 /**
  * Writes the flow's whole grant (client, endpoints, methods, issuer, tokens)
  * to the server row, creating it for a new server. An existing server is
@@ -942,6 +977,7 @@ async function saveConnectionCredentials(
     oauthRevocationEndpoint: exchange.revocationEndpoint ?? null,
     oauthRevocationAuthMethod: exchange.revocationAuthMethod ?? null,
     oauthIssuer: flow.issuer.expected ?? null,
+    ...grantedScopes(exchange, tokens),
     status: 'active' as const,
     updatedAt: now,
   }

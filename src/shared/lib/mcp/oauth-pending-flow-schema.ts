@@ -52,6 +52,8 @@ export const mcpOAuthExchangeSchema = z.object({
   /** Chosen from the revocation endpoint's own list, not the token endpoint's. */
   revocationAuthMethod: z.enum(MCP_TOKEN_AUTH_METHODS).optional(),
   codeVerifier: z.string().min(1),
+  /** The scopes the authorization request asked for, without the offline_access withOfflineAccess adds. */
+  requestedScope: z.string().min(1).optional(),
   /** Where the credentials go: the server being re-authorized, or a new one created by the callback. */
   target: z.discriminatedUnion('kind', [
     z.object({
@@ -100,5 +102,6 @@ export const mcpOAuthTokenResponseSchema = z.object({
   access_token: z.string().min(1),
   refresh_token: z.string().nullish(),
   expires_in: z.union([z.number(), z.string()]).nullish(),
+  scope: z.string().nullish(),
 })
 export type McpOAuthTokenResponse = z.infer<typeof mcpOAuthTokenResponseSchema>

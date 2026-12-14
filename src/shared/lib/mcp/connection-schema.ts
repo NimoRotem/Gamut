@@ -5,6 +5,7 @@ export const mcpRefreshResponseSchema = z.object({
   access_token: z.string().min(1),
   refresh_token: z.string().nullish(),
   expires_in: z.coerce.number().positive().nullish().catch(undefined),
+  scope: z.string().nullish().catch(undefined),
 })
 
 const cachedToolSchema = z.object({

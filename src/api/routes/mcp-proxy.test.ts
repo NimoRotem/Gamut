@@ -55,6 +55,7 @@ vi.mock('@shared/lib/proxy/rules/store', () => ({ listActiveRules: async () => [
 vi.mock('drizzle-orm', () => ({
   eq: (col: string, val: string) => ({ col, val }),
   and: (...args: unknown[]) => args,
+  exists: (query: unknown) => query,
   isNull: (col: string) => ({ col, val: null }),
 }))
 
@@ -147,7 +148,7 @@ function buildMcp(overrides: Record<string, unknown> = {}) {
 
 /** Wire up all DB mocks so the handler reaches the proxy step */
 function setupDbMocks(mcp: ReturnType<typeof buildMcp>) {
-  mockDbFrom.mockReturnValue({ innerJoin: mockInnerJoin })
+  mockDbFrom.mockReturnValue({ innerJoin: mockInnerJoin, where: () => ({ limit: async () => [mcp] }) })
   mockInnerJoin.mockReturnValue({ where: mockWhere })
   mockWhere.mockReturnValue({ limit: mockLimit })
   mockLimit.mockResolvedValue([{ mcp }])
@@ -1536,6 +1537,47 @@ describe('mcp-proxy route', () => {
       expect(await response.json()).toMatchObject({ error: 'mcp_credentials_changed' })
       expect(mockFetch).toHaveBeenCalledTimes(2)
       expect(mockRequestMcpReauth).not.toHaveBeenCalled()
+    })
+
+    it('steps up on 403 insufficient_scope: records the scope, reconnects and retries once (SUP-2028)', async () => {
+      setupSuccessPath()
+      mockUpdateWhere.mockReturnValue({ changes: 1, catch: () => Promise.resolve() })
+      const reconnected = buildMcp({ accessToken: 'wider-token', oauthStepUpScope: 'files:write' })
+      mockLimit.mockResolvedValueOnce([{ mcp: buildMcp() }])
+        .mockResolvedValue([{ mcp: reconnected }])
+      mockFetch.mockResolvedValueOnce(new Response(null, {
+        status: 403,
+        headers: { 'WWW-Authenticate': 'Bearer error="insufficient_scope", scope="files:write"' },
+      })).mockResolvedValueOnce(Response.json({ result: {} }))
+
+      const response = await makeRequest('/api/mcp-proxy/my-agent/mcp-1', {
+        method: 'POST', headers: { Authorization: 'Bearer synth_valid', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search' } }),
+      })
+      expect(response.status).toBe(200)
+      expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ oauthStepUpScope: 'files:write' }))
+      expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({
+        status: 'auth_required', errorMessage: 'Remote server requires additional permissions (files:write)',
+      }))
+      expect(mockRequestMcpReauth).toHaveBeenCalledTimes(1)
+      expect(mockFetch).toHaveBeenCalledTimes(2)
+      expect(new Headers(mockFetch.mock.calls[1][1].headers).get('Authorization')).toBe('Bearer wider-token')
+    })
+
+    it('passes a 403 insufficient_scope through when the grant already covers that scope (SUP-2028)', async () => {
+      setupSuccessPath({
+        mcpOverrides: { oauthRequestedScope: 'files:read files:write', oauthGrantedScope: 'files:read files:write' },
+        upstreamStatus: 403,
+        upstreamHeaders: { 'WWW-Authenticate': 'Bearer error="insufficient_scope", scope="files:write"', 'content-type': 'application/json' },
+      })
+
+      const response = await makeRequest('/api/mcp-proxy/my-agent/mcp-1', {
+        method: 'POST', headers: { Authorization: 'Bearer synth_valid', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search' } }),
+      })
+      expect(response.status).toBe(403)
+      expect(mockRequestMcpReauth).not.toHaveBeenCalled()
+      expect(mockUpdateSet).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'auth_required' }))
     })
 
     it('does not mark auth_required when upstream returns 200', async () => {

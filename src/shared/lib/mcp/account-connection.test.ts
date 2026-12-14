@@ -496,3 +496,106 @@ describe('a refresh that finishes after its grant is gone (SUP-2027)', () => {
     await vi.waitFor(() => expect(revoked()).toEqual(['refresh-2', 'access-2']))
   })
 })
+
+describe('step-up scopes (SUP-2028)', () => {
+  it('stops before writing when the server was deleted during the request', async () => {
+    const connection = (await resolveAccountMcpConnection('support-desk', 'mcp-1'))!
+    await testDb.delete(schema.remoteMcpServers).where(eq(schema.remoteMcpServers.id, 'mcp-1'))
+    // Fail immediately if the deleted-row retry loop returns.
+    const update = vi.spyOn(testDb, 'update').mockImplementation(() => { throw new Error('updated a deleted server') })
+    try {
+      expect(await connection.requireScope('write')).toBe(false)
+    } finally {
+      update.mockRestore()
+    }
+  })
+
+  it('ignores a challenge after the agent lost its assignment', async () => {
+    const connection = (await resolveAccountMcpConnection('support-desk', 'mcp-1'))!
+    await testDb.delete(schema.agentRemoteMcps).where(eq(schema.agentRemoteMcps.id, 'link-1'))
+    expect(await connection.requireScope('write')).toBe(false)
+    expect((await server()).oauthStepUpScope).toBeNull()
+  })
+
+  it.each([
+    { authType: 'bearer' as const },
+    { oauthIssuer: 'https://other.example.com' },
+    { url: 'https://other.example.com/mcp' },
+    { oauthClientId: 'other-client' },
+    { oauthResource: 'https://mcp.example.com/other' },
+    { oauthTokenEndpoint: null },
+  ])('ignores a challenge after the grant changed (%j)', async (replacement) => {
+    const connection = (await resolveAccountMcpConnection('support-desk', 'mcp-1'))!
+    await testDb.update(schema.remoteMcpServers).set(replacement).where(eq(schema.remoteMcpServers.id, 'mcp-1'))
+    expect(await connection.requireScope('write')).toBe(false)
+    expect((await server()).oauthStepUpScope).toBeNull()
+  })
+
+  it('keeps a challenge across a concurrent token rotation for the same grant', async () => {
+    const [connection, other] = await twoConnections('two processes')
+    tokenEndpoint.mockResolvedValueOnce(Response.json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 }))
+    expect(await other.authorization()).toEqual({ ok: true, accessToken: 'access-2' })
+    expect(await connection.requireScope('write')).toBe(true)
+    expect((await server()).oauthStepUpScope).toBe('write')
+  })
+
+  it('records the union of challenged scopes', async () => {
+    const connection = (await resolveAccountMcpConnection('support-desk', 'mcp-1'))!
+    expect(await connection.requireScope('files:read')).toBe(true)
+    expect(await connection.requireScope('files:write files:read')).toBe(true)
+    expect((await server()).oauthStepUpScope).toBe('files:read files:write')
+    expect(await connection.requireScope('files:write')).toBe(true)
+  })
+
+  it.each(['one process', 'two processes'] as const)('keeps both scopes when connections in %s are challenged together', async (processes) => {
+    const [first, second] = await twoConnections(processes)
+    expect(await Promise.all([first.requireScope('read'), second.requireScope('write')])).toEqual([true, true])
+    expect((await server()).oauthStepUpScope?.split(' ').sort()).toEqual(['read', 'write'])
+  })
+
+  it('does not ask for a reconnect when the completed grant already covers the challenge', async () => {
+    await testDb.update(schema.remoteMcpServers).set({ oauthRequestedScope: 'read export', oauthGrantedScope: 'read export' })
+      .where(eq(schema.remoteMcpServers.id, 'mcp-1'))
+    const connection = (await resolveAccountMcpConnection('support-desk', 'mcp-1'))!
+    expect(await connection.requireScope('read')).toBe(false)
+    expect(await connection.requireScope('export read')).toBe(false)
+    expect((await server()).oauthStepUpScope).toBeNull()
+  })
+
+  it('asks again while a challenged scope is only pending, and stops once a grant has it', async () => {
+    const connection = (await resolveAccountMcpConnection('support-desk', 'mcp-1'))!
+    expect(await connection.requireScope('write')).toBe(true)
+    expect(await connection.requireScope('write')).toBe(true)
+    await testDb.update(schema.remoteMcpServers).set({ oauthRequestedScope: 'read write', oauthGrantedScope: 'read write' })
+      .where(eq(schema.remoteMcpServers.id, 'mcp-1'))
+    expect(await connection.requireScope('write')).toBe(false)
+  })
+
+  it('asks for a scope the server requested but the grant left out', async () => {
+    await testDb.update(schema.remoteMcpServers).set({ oauthRequestedScope: 'read write', oauthGrantedScope: 'read' })
+      .where(eq(schema.remoteMcpServers.id, 'mcp-1'))
+    const connection = (await resolveAccountMcpConnection('support-desk', 'mcp-1'))!
+    expect(await connection.requireScope('write')).toBe(true)
+  })
+
+  it('records a refreshed token\'s scope, and keeps the grant when the response omits it', async () => {
+    await testDb.update(schema.remoteMcpServers).set({ oauthRequestedScope: 'read write', oauthGrantedScope: 'read write' })
+      .where(eq(schema.remoteMcpServers.id, 'mcp-1'))
+    tokenEndpoint.mockResolvedValueOnce(Response.json({ access_token: 'access-2', expires_in: 3600 }))
+    await (await resolveAccountMcpConnection('support-desk', 'mcp-1'))!.authorization()
+    expect((await server()).oauthGrantedScope).toBe('read write')
+
+    await testDb.update(schema.remoteMcpServers).set({ tokenExpiresAt: new Date(Date.now() - 1000) })
+      .where(eq(schema.remoteMcpServers.id, 'mcp-1'))
+    tokenEndpoint.mockResolvedValueOnce(Response.json({ access_token: 'access-3', expires_in: 3600, scope: 'read' }))
+    await (await resolveAccountMcpConnection('support-desk', 'mcp-1'))!.authorization()
+    expect((await server()).oauthGrantedScope).toBe('read')
+  })
+
+  it('does not step up a server that is not OAuth', async () => {
+    await testDb.update(schema.remoteMcpServers).set({ authType: 'bearer' }).where(eq(schema.remoteMcpServers.id, 'mcp-1'))
+    const connection = (await resolveAccountMcpConnection('support-desk', 'mcp-1'))!
+    expect(await connection.requireScope('files:read')).toBe(false)
+    expect((await server()).oauthStepUpScope).toBeNull()
+  })
+})

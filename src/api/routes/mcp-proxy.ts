@@ -11,6 +11,7 @@ import { background } from '@shared/lib/background'
 import { parseMcpResponse } from '@shared/lib/mcp/discover-tools'
 import { resolveMcpConnection } from '@shared/lib/mcp/connections'
 import type { McpAuthorization, McpRecoveryResult } from '@shared/lib/mcp/connection-types'
+import { extractWWWAuthenticateParams } from '@modelcontextprotocol/client'
 import { agents, type AgentOperations } from '@shared/lib/agent-actor'
 
 // MCP 2026-07-28 clients (Claude Code CLI 2.1.274+ by default) open every
@@ -628,6 +629,20 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
     return requestUpstream(() => mcpSafeFetch(targetUrl, init))
   }
 
+  /** Holds the call while the user reconnects, then sends it once more: the retried response, or the answer to give instead. */
+  const reconnectAndForward = async (reason: string): Promise<{ answer: Response } | { retried: Response }> => {
+    await mcp.markAuthRequired(reason)
+    // Only the binding this request used: another request may have bound a newer one since.
+    if (syntheticSession && clientMcpSessionId) await actor.mcpSessions.unbind(clientMcpSessionId, forwardedOn)
+    const protocolResponse = await authRequiredProtocolResponse()
+    if (protocolResponse) return { answer: protocolResponse }
+    const reauthResult = await mcp.recoverAuthorization(c.req.raw.signal, callerSessionId)
+    if (!reauthResult.ok) return { answer: await reauthFailureResponse(reauthResult) }
+    const refreshed = await mcp.authorization()
+    if (!refreshed.ok) return { answer: await reauthFailureResponse({ ok: false, reason: 'inactive' }) }
+    return { retried: await forwardRequest(refreshed) }
+  }
+
   try {
     const authorization = await prepareAuthorization()
     if (authorization instanceof Response) return authorization
@@ -673,16 +688,23 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
       } catch (err) {
         console.warn('[mcp-proxy] Failed to cancel unauthorized response body:', err)
       }
-      await mcp.markAuthRequired('Remote server returned 401')
-      // Only the binding this request used: another request may have bound a newer one since.
-      if (syntheticSession && clientMcpSessionId) await actor.mcpSessions.unbind(clientMcpSessionId, forwardedOn)
-      const protocolResponse = await authRequiredProtocolResponse()
-      if (protocolResponse) return protocolResponse
-      const reauthResult = await mcp.recoverAuthorization(c.req.raw.signal, callerSessionId)
-      if (!reauthResult.ok) return reauthFailureResponse(reauthResult)
-      const refreshed = await mcp.authorization()
-      if (!refreshed.ok) return reauthFailureResponse({ ok: false, reason: 'inactive' })
-      response = await forwardRequest(refreshed)
+      const reconnected = await reconnectAndForward('Remote server returned 401')
+      if ('answer' in reconnected) return reconnected.answer
+      response = reconnected.retried
+    }
+
+    // Step-up (MCP authorization, 403 insufficient_scope): the token is valid
+    // but lacks a scope this call needs. Reconnect asking for the union of what
+    // was requested before and what the server challenged, then retry once. A
+    // challenge that adds no new scope is passed through, so this cannot loop.
+    if (response.status === 403) {
+      const challenge = extractWWWAuthenticateParams(response)
+      if (challenge.error === 'insufficient_scope' && challenge.scope && await mcp.requireScope(challenge.scope)) {
+        await response.body?.cancel().catch(() => undefined)
+        const reconnected = await reconnectAndForward(`Remote server requires additional permissions (${challenge.scope})`)
+        if ('answer' in reconnected) return reconnected.answer
+        response = reconnected.retried
+      }
     }
     if (handshakeRejected) throw new McpSessionInitializationError('MCP session re-initialization failed with status 401', 401)
 

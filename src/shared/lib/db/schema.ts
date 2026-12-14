@@ -801,6 +801,12 @@ export const remoteMcpServers = sqliteTable('remote_mcp_servers', {
   oauthIssuer: text('oauth_issuer'),
   /** The latest sign-in started for this server; only its callback may replace the grant. */
   oauthPendingFlowId: text('oauth_pending_flow_id'),
+  /** Scopes the server demanded with 403 insufficient_scope (step-up), granted or not; every reconnect asks for them too. */
+  oauthStepUpScope: text('oauth_step_up_scope'),
+  /** Scopes the last completed authorization asked for, without offline_access. */
+  oauthRequestedScope: text('oauth_requested_scope'),
+  /** Scopes the token was granted: the token response's `scope`, else what was requested (RFC 6749 §5.1). */
+  oauthGrantedScope: text('oauth_granted_scope'),
 
   // Server metadata (cached from discovery)
   toolsJson: text('tools_json'),
