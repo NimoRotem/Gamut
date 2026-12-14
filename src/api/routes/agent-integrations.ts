@@ -70,7 +70,11 @@ async function completeAuthorization(c: Context) {
       ?? (callback ? await callback({ state, code: c.req.query('code'), error: c.req.query('error'), parameters: c.req.query() }) : null)
     if (!result) return c.html('<h1>Authorization expired</h1><p>Return to Gamut to try again.</p>', 400)
     if (result.redirectUrl) return c.redirect(result.redirectUrl)
-    if ('waiting' in result && result.waiting) return c.html('<h1>Install requested</h1><p>Gamut connects it on its own once an owner approves it. You can close this window.</p>')
+    if ('waiting' in result && result.waiting) {
+      // A reconnect paused the running account; an approval that arrives later must be able to finish it.
+      if (result.integrationId) await agentIntegrationManager.awaitSetup(result.integrationId)
+      return c.html('<h1>Install requested</h1><p>Gamut connects it on its own once an owner approves it. You can close this window.</p>')
+    }
     if (result.cancelled || !result.integrationId) return c.html('<h1>Authorization cancelled</h1><p>Return to Gamut to try again.</p>', 400)
     const installed = await getAgentIntegration(result.integrationId)
     if (installed?.provider !== c.req.param('provider')) throw new Error('Authorization belongs to another provider')
@@ -345,6 +349,21 @@ agentIntegrationsRouter.post('/:integrationId/authorize', IntegrationAgentRole('
     if (failure) return c.json({ error: failure.error }, failure.status)
     captureException(error, { tags: { component: 'agent-integration', operation: 'authorize' } })
     return c.json({ error: 'Could not authorize integration' }, 500)
+  }
+})
+
+// POST /api/agent-integrations/:integrationId/finish-setup - Ask the provider now
+// whether a setup waiting on someone outside Gamut (an owner's approval) can finish.
+agentIntegrationsRouter.post('/:integrationId/finish-setup', IntegrationAgentRole('user'), RequireProviderManagement, async c => {
+  const row = c.get('agentIntegration' as never) as NonNullable<Awaited<ReturnType<typeof getAgentIntegration>>>
+  try {
+    await agentIntegrationManager.finishWaitingSetup(row.id)
+    const updated = await getAgentIntegration(row.id)
+    return updated ? c.json(toPublicAgentIntegration(updated)) : c.json({ error: 'Not found' }, 404)
+  } catch (error) {
+    // The manager reports an outage once; an open setup asks every few seconds.
+    const failure = setupError(error)
+    return c.json({ error: failure?.error ?? 'Could not check the setup' }, failure?.status ?? 502)
   }
 })
 

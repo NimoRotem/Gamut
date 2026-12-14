@@ -13,17 +13,26 @@ import { HomeGlassPanel } from './home-glass-panel'
 
 export function HomeFinishSetup({ agentSlug, isOwner }: { agentSlug: string; isOwner: boolean }) {
   const notes = useFinishedSetup(agentSlug)
-  if (!notes.data?.steps.length) return null
-  return <PendingChannels agentSlug={agentSlug} isOwner={isOwner} steps={notes.data.steps} refresh={notes.refetch} />
+  const integrations = useAgentIntegrations(agentSlug)
+  // Held here, not in the reminder: the setup's last step shows after its reminder goes away.
+  const [target, setTarget] = useState<ChannelSetupTarget | null>(null)
+  return <>
+    {!!notes.data?.steps.length && <PendingChannels agentSlug={agentSlug} isOwner={isOwner} steps={notes.data.steps} refresh={notes.refetch} onSetup={setTarget} />}
+    {target && <ChannelSetupDialog target={target} integrations={integrations.data} agentSlug={agentSlug}
+      onClose={() => {
+        setTarget(null)
+        void notes.refetch()
+      }} />}
+  </>
 }
 
-function PendingChannels({ agentSlug, isOwner, steps, refresh }: {
+function PendingChannels({ agentSlug, isOwner, steps, refresh, onSetup }: {
   agentSlug: string
   isOwner: boolean
   steps: FinishedSetup['steps']
   refresh: () => Promise<unknown>
+  onSetup: (target: ChannelSetupTarget) => void
 }) {
-  const [target, setTarget] = useState<ChannelSetupTarget | null>(null)
   const integrations = useAgentIntegrations(agentSlug)
   const available = useAvailableAgentIntegrationProviders()
   const dismiss = useSetChannelDeferred(agentSlug)
@@ -58,7 +67,7 @@ function PendingChannels({ agentSlug, isOwner, steps, refresh }: {
               <ServiceIcon slug={provider.slug} fallback="mcp" className={`size-4 shrink-0 ${provider.iconClassName ?? ''}`} />
               <span className="min-w-0 flex-1 truncate text-sm">{label}</span>
               <div className="ml-10 shrink-0 transition-transform duration-150 ease-out group-hover/reminder:-translate-x-10 group-focus-within/reminder:-translate-x-10 has-touch:-translate-x-10 motion-reduce:transition-none">
-                <ChannelAction action="Finish setup" title={label} reason={reason} onSetup={() => setTarget(setup)} />
+                <ChannelAction action="Finish setup" title={label} reason={reason} onSetup={() => onSetup(setup)} />
               </div>
               <Button type="button" size="icon" variant="ghost" aria-label={`Dismiss ${label} setup`}
                 className="pointer-events-none absolute right-0 size-8 translate-x-1 opacity-0 transition-[opacity,transform] duration-150 ease-out group-hover/reminder:pointer-events-auto group-hover/reminder:translate-x-0 group-hover/reminder:opacity-100 group-focus-within/reminder:pointer-events-auto group-focus-within/reminder:translate-x-0 group-focus-within/reminder:opacity-100 has-touch:pointer-events-auto has-touch:translate-x-0 has-touch:opacity-100 motion-reduce:transition-none"
@@ -70,11 +79,6 @@ function PendingChannels({ agentSlug, isOwner, steps, refresh }: {
           )
         })}
       </div>
-      {target && <ChannelSetupDialog target={target} integrations={integrations.data} agentSlug={agentSlug}
-        onClose={() => {
-          setTarget(null)
-          void refresh()
-        }} />}
     </HomeGlassPanel>
   )
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
+import { ArrowUpRight, RefreshCw } from 'lucide-react'
 import { useAgent } from '@renderer/hooks/use-agents'
-import { useAgentIntegration, useAgentIntegrationSetup, useAuthorizeAgentIntegration, useCreateAgentIntegration } from '@renderer/hooks/use-agent-integrations'
+import { useAgentIntegration, useAgentIntegrationSetup, useAgentIntegrationSetupCheck, useAuthorizeAgentIntegration, useCreateAgentIntegration } from '@renderer/hooks/use-agent-integrations'
 import { useLoginWindow } from '@renderer/hooks/use-login-window'
 import { Button } from '@renderer/components/ui/button'
 import { DetailCard } from '@renderer/components/triggers/detail-card'
@@ -17,6 +18,27 @@ const OWNERS = [
   { value: 'organization', label: 'An organization' },
 ] as const
 type Owner = typeof OWNERS[number]['value']
+
+/** The one place the owner-approval wait is worded, so the setup window and the settings card can't drift apart. */
+function OwnerApprovalWait({ closable, link }: { closable?: boolean; link?: string }) {
+  return <IntegrationSetupFeedback state="waiting">
+    <span className="block text-foreground">Waiting for an owner to approve it on GitHub.</span>
+    <span className="block">{closable && 'You can close this. '}It connects on its own.</span>
+    {link && <a className="mt-1 inline-flex items-center gap-1 text-primary underline" href={link} target="_blank" rel="noreferrer">View GitHub App<ArrowUpRight aria-hidden="true" className="size-3.5" /></a>}
+  </IntegrationSetupFeedback>
+}
+
+/** A check someone asked for spins its icon at least one turn, so a fast answer still shows it ran. */
+function useCheckAgain(refetch: (options: { cancelRefetch: boolean }) => Promise<unknown>) {
+  const [checking, setChecking] = useState(false)
+  const run = async () => {
+    setChecking(true)
+    // Joins a timer check already on its way rather than starting a second one.
+    await Promise.all([refetch({ cancelRefetch: false }), new Promise(resolve => setTimeout(resolve, 1000))])
+    setChecking(false)
+  }
+  return { checking, run, icon: <RefreshCw aria-hidden="true" className={checking ? 'animate-spin' : undefined} /> }
+}
 
 export function GitHubSetupForm({ agentSlug, onClose, initial, integration: resumed }: IntegrationSetupProps) {
   const { data: agent } = useAgent(agentSlug)
@@ -62,9 +84,13 @@ export function GitHubSetupForm({ agentSlug, onClose, initial, integration: resu
     } catch (failure) { setError(failure instanceof Error ? failure.message : 'Could not connect GitHub') }
   }
   const busy = create.isPending || authorize.isPending
-  const failure = error ?? setup.error?.message ?? refreshError?.message ?? integration?.healthMessage
+  // Until the first read lands, the setup it resumed says whether an owner is being waited on.
+  const current = integration ?? resumed
+  const requested = !!current && isPublicGitHubIntegration(current) && !!current.settings.installRequested
+  const check = useAgentIntegrationSetupCheck(id, requested && !connected)
+  const checkAgain = useCheckAgain(check.refetch)
+  const failure = error ?? setup.error?.message ?? refreshError?.message ?? (requested ? check.data?.error : undefined) ?? integration?.healthMessage
   const waiting = login.waiting && !failure
-  const requested = !!integration && isPublicGitHubIntegration(integration) && !!integration.settings.installRequested
   const connectLabel = id ? 'Finish setup' : 'Connect GitHub'
   return <IntegrationSetupWizard provider="github" label="GitHub"
     description="Give this agent access to your selected GitHub repositories."
@@ -86,9 +112,11 @@ export function GitHubSetupForm({ agentSlug, onClose, initial, integration: resu
       },
       {
         label: 'Create the app',
-        subtitle: <><strong>{connectLabel}</strong> opens GitHub with the app’s settings filled in. Create it, install it and choose the repositories it can access.</>,
+        subtitle: requested ? <><strong>Check again</strong> asks GitHub whether an owner approved the install.</>
+          : <><strong>{connectLabel}</strong> opens GitHub with the app’s settings filled in. Create it, install it and choose the repositories it can access.</>,
         content: <IntegrationSetupField id="github-app-name" label="App name" {...name.input} disabled={busy || !!id} />,
-        action: connected ? undefined : { label: connectLabel, busy, disabled: !displayName || !setup.data, onClick: () => void connect(), external: true },
+        action: connected ? undefined : requested ? { label: 'Check again', icon: checkAgain.icon, disabled: checkAgain.checking, onClick: () => void checkAgain.run() }
+          : { label: connectLabel, busy, disabled: !displayName || !setup.data, onClick: () => void connect(), external: true },
       },
       {
         label: 'Using GitHub',
@@ -105,7 +133,8 @@ export function GitHubSetupForm({ agentSlug, onClose, initial, integration: resu
     ]}
     feedback={!connected && (failure || waiting || requested) && <>
       {failure && <IntegrationSetupFeedback state="error">{failure}</IntegrationSetupFeedback>}
-      {requested ? <IntegrationSetupFeedback state="pending">Waiting for an owner to approve the install on GitHub.</IntegrationSetupFeedback>
+      {requested ? <OwnerApprovalWait closable
+        link={current && isPublicGitHubIntegration(current) ? current.settings.appUrl : undefined} />
         : waiting && <IntegrationSetupFeedback state="pending">Finish creating and installing the app in GitHub. This window updates when you’re done.</IntegrationSetupFeedback>}
     </>}
   />
@@ -117,6 +146,10 @@ export function GitHubConnectionSettings({ integration }: { integration: PublicA
   const closeLogin = login.close
   const [error, setError] = useState<string | null>(null)
   const pending = (integration.authorizationPendingUntil ?? 0) > Date.now()
+  const requested = !pending && isPublicGitHubIntegration(integration) && !!integration.settings.installRequested
+  const check = useAgentIntegrationSetupCheck(integration.id, requested && !integration.hasCredentials)
+  const checkAgain = useCheckAgain(check.refetch)
+  const failure = error ?? (requested ? check.data?.error : undefined) ?? integration.healthMessage
   useEffect(() => { if (integration.hasCredentials && !pending) closeLogin() }, [integration.hasCredentials, pending, closeLogin])
   if (!isPublicGitHubIntegration(integration)) return null
   const connect = async () => {
@@ -129,10 +162,13 @@ export function GitHubConnectionSettings({ integration }: { integration: PublicA
       {integration.settings.botLogin && <p>{integration.settings.botLogin}{integration.settings.account ? ` · ${integration.settings.account}` : ''}</p>}
       {integration.settings.appUrl && <a className="text-primary underline" href={integration.settings.appUrl} target="_blank" rel="noreferrer">View GitHub App</a>}
       <p className="text-xs text-muted-foreground">The app receives issue and pull request events through webhooks. Manage its repository access in GitHub.</p>
-      <Button size="sm" variant="outline" disabled={authorize.isPending} onClick={() => void connect()}>Reconnect GitHub</Button>
+      <div className="flex gap-2">
+        <Button size="sm" variant="outline" disabled={authorize.isPending} onClick={() => void connect()}>Reconnect GitHub<ArrowUpRight aria-hidden="true" /></Button>
+        {requested && <Button size="sm" variant="outline" icon={checkAgain.icon} disabled={checkAgain.checking} onClick={() => void checkAgain.run()}>Check again</Button>}
+      </div>
       {pending && <IntegrationSetupFeedback state="pending">Finish installation in GitHub.</IntegrationSetupFeedback>}
-      {!pending && integration.settings.installRequested && <IntegrationSetupFeedback state="pending">Waiting for an owner to approve the install on GitHub.</IntegrationSetupFeedback>}
-      {(error || integration.healthMessage) && <IntegrationSetupFeedback state="error">{error ?? integration.healthMessage}</IntegrationSetupFeedback>}
+      {requested && <OwnerApprovalWait />}
+      {failure && <IntegrationSetupFeedback state="error">{failure}</IntegrationSetupFeedback>}
     </div>
   </DetailCard>
 }

@@ -18,6 +18,8 @@ export interface IntegrationSetupWizardAction {
   testId?: string
   /** It opens another site or app (Slack, GitHub, Linear): the button shows the arrow that says so on hover. */
   external?: boolean
+  /** Leading icon. */
+  icon?: ReactNode
 }
 
 /** One screen of a setup: a single thing to do, and whatever it needs. */
@@ -186,7 +188,7 @@ export function IntegrationSetupWizard({ provider, label, verb = 'Connect', head
               </Button>
             )}
             {action ? (
-              <Button type="button" size="sm" className={cn(SETUP_PRIMARY_BUTTON, action.external && EXTERNAL_BUTTON)} onClick={action.onClick} disabled={action.disabled} loading={action.busy}
+              <Button type="button" size="sm" className={cn(SETUP_PRIMARY_BUTTON, action.external && EXTERNAL_BUTTON)} onClick={action.onClick} disabled={action.disabled} loading={action.busy} icon={action.icon}
                 data-testid={action.testId ?? (last ? 'integration-setup-finish' : 'integration-setup-next')}>
                 {action.busy ? action.busyLabel ?? action.label : action.label}
                 {action.external && <ExternalArrow reveal />}

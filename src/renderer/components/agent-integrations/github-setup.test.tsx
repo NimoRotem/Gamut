@@ -17,6 +17,7 @@ let failAuthorization: boolean
 const onClose = vi.fn()
 const integration = () => ({ ...makeChatIntegration(), id: 'github-1', agentSlug: 'a', provider: 'github', settings: connected ? { botLogin: 'triage-helper-42[bot]' } : {}, hasCredentials: connected, authorizationPendingUntil: connected ? undefined : Date.now() + 900000 })
 const creates = () => mocks.request.mock.calls.filter(([url, options]) => url === '/api/agent-integrations/agents/a' && options?.method === 'POST')
+const checks = () => mocks.request.mock.calls.filter(([url]) => url === '/api/agent-integrations/github-1/finish-setup')
 function renderForm() { return render(<QueryClientProvider client={client}><Dialog open><DialogContent><GitHubSetupForm agentSlug="a" onClose={onClose} /></DialogContent></Dialog></QueryClientProvider>) }
 beforeEach(() => {
   vi.clearAllMocks(); connected = false; failAuthorization = false
@@ -109,6 +110,7 @@ it('shows the connected bot identity and reuses the same authorization flow for 
   fireEvent.click(screen.getByRole('button', { name: 'Reconnect GitHub' }))
   await waitFor(() => expect(fakeLoginWindow.navigate).toHaveBeenCalledWith(expect.stringContaining('/providers/github/launch')))
   expect(creates()).toHaveLength(0)
+  expect(checks()).toHaveLength(0)
 })
 
 it('resumes a half-made setup at creating the app and authorizes the saved row', async () => {
@@ -120,4 +122,32 @@ it('resumes a half-made setup at creating the app and authorizes the saved row',
   await waitFor(() => expect(fakeLoginWindow.navigate).toHaveBeenCalled())
   expect(mocks.request).toHaveBeenCalledWith('/api/agent-integrations/github-1/authorize', expect.anything())
   expect(creates()).toHaveLength(0)
+  expect(checks()).toHaveLength(0)
+})
+
+it('asks GitHub as soon as a setup waiting on an owner is on screen, and again on Check again, without reopening GitHub', async () => {
+  const waiting = { ...integration(), authorizationPendingUntil: undefined, settings: { installRequested: true, appUrl: 'https://github.com/apps/release-helper' } }
+  mocks.request.mockImplementation(async (url: string) => url.includes('/providers/github/setup?') ? Response.json({ transports: ['relay'] }) : Response.json(connected ? integration() : waiting))
+  render(<QueryClientProvider client={client}><Dialog open><DialogContent><GitHubSetupForm agentSlug="a" onClose={onClose} integration={waiting} /></DialogContent></Dialog></QueryClientProvider>)
+  expect(await screen.findByText('Waiting for an owner to approve it on GitHub.')).toBeVisible()
+  expect(screen.getByText('You can close this. It connects on its own.')).toBeVisible()
+  expect(screen.getByRole('link', { name: 'View GitHub App' })).toHaveAttribute('href', 'https://github.com/apps/release-helper')
+  await waitFor(() => expect(checks()).toHaveLength(1))
+  connected = true
+  fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+  await waitFor(() => expect(screen.getByTestId('integration-setup-step')).toHaveAttribute('data-step', '3'))
+  expect(checks()).toHaveLength(2)
+  expect(fakeLoginWindow.navigate).not.toHaveBeenCalled()
+})
+
+it('offers Check again beside Reconnect on the settings card while an owner’s approval is pending, and shows a failed check until one succeeds', async () => {
+  mocks.request.mockImplementationOnce(async () => Response.json({ error: 'GitHub is unavailable' }, { status: 502 }))
+  render(<QueryClientProvider client={client}><GitHubConnectionSettings integration={{ ...makeChatIntegration(), id: 'github-1', agentSlug: 'a', provider: 'github', hasCredentials: false, settings: { installRequested: true } }} /></QueryClientProvider>)
+  expect(await screen.findByText('Waiting for an owner to approve it on GitHub.')).toBeVisible()
+  expect(screen.getByText('It connects on its own.')).toBeVisible()
+  expect(await screen.findByText('GitHub is unavailable')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Reconnect GitHub' })).toBeEnabled()
+  fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+  await waitFor(() => expect(checks()).toHaveLength(2))
+  await waitFor(() => expect(screen.queryByText('GitHub is unavailable')).toBeNull())
 })

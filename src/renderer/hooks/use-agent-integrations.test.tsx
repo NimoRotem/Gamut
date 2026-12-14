@@ -13,9 +13,13 @@ import {
   useSetRequireApproval,
   useAuthorizeAgentIntegration,
   useAvailableAgentIntegrationProviders,
+  useAgentIntegrationSetupCheck,
 } from './use-agent-integrations'
+import { captureRendererException } from '@renderer/lib/error-reporting'
+import { createAppQueryClient } from '@renderer/lib/query-client'
 
 vi.mock('@renderer/lib/api', () => ({ apiFetch: vi.fn() }))
+vi.mock('@renderer/lib/error-reporting', () => ({ captureRendererException: vi.fn() }))
 
 // Each write must invalidate every status-filtered list for the affected agent,
 // without invalidating another agent's list. Use the real query-cache matching.
@@ -170,5 +174,28 @@ describe('available providers', () => {
       await waitFor(() => expect(result.current.isSuccess).toBe(true))
       expect(providerReads()).toBe(1)
     } finally { unmount(); client.clear() }
+  })
+})
+
+describe('setup check while an owner approves', () => {
+  it('asks every 10 s, keeps a failed check as its answer without reporting it, and stops once refused', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.mocked(apiFetch).mockReset().mockImplementation(async () => Response.json({ error: 'GitHub is unavailable' }, { status: 502 }))
+    const client = createAppQueryClient()
+    const { result, unmount } = renderHook(() => useAgentIntegrationSetupCheck('int-1', true), {
+      wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    })
+    await waitFor(() => expect(result.current.data).toEqual({ error: 'GitHub is unavailable', stop: false }))
+    await act(() => vi.advanceTimersByTimeAsync(10_000))
+    expect(apiFetch).toHaveBeenCalledTimes(2)
+    vi.mocked(apiFetch).mockImplementation(async () => Response.json({ error: 'Forbidden' }, { status: 403 }))
+    await act(() => vi.advanceTimersByTimeAsync(10_000))
+    await waitFor(() => expect(result.current.data?.stop).toBe(true))
+    await act(() => vi.advanceTimersByTimeAsync(30_000))
+    expect(apiFetch).toHaveBeenCalledTimes(3)
+    expect(captureRendererException).not.toHaveBeenCalled()
+    unmount()
+    client.clear()
+    vi.useRealTimers()
   })
 })
