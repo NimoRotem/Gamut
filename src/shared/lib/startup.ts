@@ -35,6 +35,8 @@ import { setupBrowserStreamProxy } from '../../main/browser-stream-proxy'
 import { setupCloudStreamProxy } from '../../main/cloud-stream-proxy'
 import { setupArtifactStreamProxy } from '../../main/artifact-stream-proxy'
 import { setupMeetingFramesSocket } from '../../main/meeting-frames-socket'
+import { setupLocalVoiceSocket } from '../../main/local-voice-socket'
+import { LocalVoiceService } from './voice/local/local-voice-service'
 import { setServerAnalyticsVersion } from './analytics/server-analytics'
 import { APP_VERSION } from './config/version'
 import { shutdownComputerUse } from './computer-use/executor'
@@ -125,6 +127,8 @@ function backgroundServices(): Service[] {
     getWebhookRelay(),
     new ContainerHostService(),
     new OllamaCatalogService(),
+    // Voice model downloads, and the voice worker, which starts on first use.
+    new LocalVoiceService(),
     // Before the containers: browsers and brokers close against a live runtime.
     new ReleasedAtShutdown('host-browser', async () => {
       await credentialBroker.shutdown()
@@ -339,6 +343,7 @@ export function setupServerHandlers(server: ServerType): void {
   setupBrowserStreamProxy(server)
   setupArtifactStreamProxy(server)
   setupMeetingFramesSocket(server)
+  setupLocalVoiceSocket(server)
   // Self-gated to Electron main outside auth mode; a no-op everywhere else.
   setupCloudStreamProxy(server)
 }

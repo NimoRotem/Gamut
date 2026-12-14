@@ -37,8 +37,8 @@ export function AgentAvatarWithBadge({
   const compact = size < 20
 
   // Cut a gap in the orb so the badge clears it on any row background. Padding
-  // keeps the mask from clipping the needs-input hop. The centre is 5px inside
-  // the avatar's corner (1px on the small avatars beside a result's owner).
+  // above leaves room for a 24% hop with a hat up to 25% above a 32px orb.
+  // The centre is 5px inside the corner (1px beside a result's owner).
   const inset = compact ? 1 : 5
   const badgeSize = mention ? (compact ? 10 : 14) : (compact ? 4 : 6)
   const offset = inset - badgeSize / 2
@@ -50,7 +50,7 @@ export function AgentAvatarWithBadge({
   return (
     <span className="relative inline-flex shrink-0">
       <span
-        className="pointer-events-none -m-3 box-content inline-flex items-center justify-center p-3"
+        className="pointer-events-none -mx-3 -mb-3 -mt-4 box-content inline-flex items-center justify-center px-3 pb-3 pt-4"
         style={{ width: size, height: size, maskImage }}
       >
         {avatar}

@@ -7,7 +7,7 @@ import { maxBoundParameters } from '@shared/lib/db/bound-parameters'
 import { serializeByKey } from '@shared/lib/utils/keyed-queue'
 import { userSettings } from '@shared/lib/db/schema'
 import { getSettings } from '@shared/lib/config/settings'
-import { personalVoices, personalVoicesSchema, voiceRouting, type VoiceSettings } from '@shared/lib/voice/routing'
+import { personalVoicesSchema, voiceRouting, type VoiceSettings } from '@shared/lib/voice/routing'
 import { ttsSpeedSchema } from '@shared/lib/voice/tts-preferences'
 import { experimentEnabled, isKnownExperiment, type ExperimentId } from '@shared/lib/experiments'
 
@@ -125,7 +125,7 @@ export const agentFolderSettingsWriteSchema = z.object({
  */
 const userVoiceSettingsSchema = z
   .object({
-    ttsVoice: z.string().min(1).optional().catch(undefined),
+    // One pick per connection: the voice a person hears is the one for the connection reading aloud.
     ttsVoices: personalVoicesSchema.optional().catch(undefined),
     ttsSpeed: ttsSpeedSchema.optional().catch(undefined),
     holdSound: z.boolean().optional().catch(undefined),
@@ -150,6 +150,7 @@ export type UserVoiceSettingsWrite = NonNullable<z.infer<typeof userVoiceSetting
 
 export const userSettingsSchema = z.object({
   theme: z.enum(['system', 'light', 'dark']).default('system'),
+  avatarAddonsEnabled: z.boolean().default(true),
   notifications: notificationSettingsSchema.default({
     enabled: true,
     sessionComplete: true,
@@ -242,6 +243,15 @@ export const userSettingsSchema = z.object({
 })
 
 export type UserSettingsData = z.infer<typeof userSettingsSchema>
+
+/**
+ * What `GET`/`PUT /api/user-settings` answer: the person's voice on the
+ * connection that reads aloud now (`ttsVoice`), in place of the stored
+ * per-connection picks. The renderer and the iOS app read this shape.
+ */
+export type UserSettingsResponse = Omit<UserSettingsData, 'voice'> & {
+  voice?: Omit<NonNullable<UserSettingsData['voice']>, 'ttsVoices'> & { ttsVoice?: string }
+}
 /** What a write may carry: the stored shape, except the voice may be unset with null. */
 export type UserSettingsWrite = Omit<Partial<UserSettingsData>, 'voice'> & { voice?: Partial<UserVoiceSettingsWrite> }
 
@@ -382,11 +392,10 @@ function mergeVoice(
   const merged = { ...current, ...rest }
   if (ttsVoice !== undefined) {
     const { tts } = voiceRouting(voice)
-    const picks = { ...personalVoices(voice, current) }
+    const picks = { ...current?.ttsVoices }
     if (tts && ttsVoice === null) delete picks[tts]
     else if (tts && ttsVoice) picks[tts] = ttsVoice
     merged.ttsVoices = picks
-    delete merged.ttsVoice
   }
   return merged
 }

@@ -9,7 +9,9 @@ import { getSettings, type AppSettings, type VoiceProvider } from '@shared/lib/c
 import { resolveAgentCapabilities } from '@shared/lib/config/capability-policy-schema'
 import { getVoiceProvider } from '@shared/lib/voice'
 import { STT_PROVIDERS } from '@shared/lib/voice/provider-types'
-import { defaultTtsVoice, personalTtsVoice, supportsLegacyChainedCall, voiceRouting } from '@shared/lib/voice/routing'
+import type { VoiceRole } from '@shared/lib/voice/connection-types'
+import { defaultTtsVoice, personalTtsVoice, voiceRouting } from '@shared/lib/voice/routing'
+import { mobileConfiguredFields } from '@shared/lib/voice/mobile-compat'
 import { liveMappingSchema, voiceHistorySchema, type LiveAgentContext } from '@shared/lib/voice/live-types'
 import { resolveLiveConversationSetting } from '@shared/lib/agent-integrations/live-setting'
 import { VOICE_LIVE_BODY_MAX_BYTES } from '@shared/lib/voice/conversation-types'
@@ -23,35 +25,32 @@ const voice = new Hono<LimitedJsonBodyEnv>()
 
 voice.use('*', Authenticated())
 
-function configuredProvider<T extends VoiceProvider>(id: T | null, settings: AppSettings) {
+function configuredProvider<T extends VoiceProvider>(id: T | null, role: VoiceRole, settings: AppSettings) {
   const provider = id && getVoiceProvider(id)
-  return provider?.apiKeyStatusFrom(settings).isConfigured ? provider : null
+  return provider?.isReadyFor(role, settings) ? provider : null
 }
 
 // Readable by all members. Never include credentials or admin-only settings.
 voice.get('/configured', async (c) => {
   const settings = await getSettings()
   const routing = voiceRouting(settings.voice)
-  const stt = configuredProvider(routing.stt, settings)
-  const tts = configuredProvider(routing.tts, settings)
+  const stt = configuredProvider(routing.stt, 'stt', settings)
+  const tts = configuredProvider(routing.tts, 'tts', settings)
   const chained = routing.conversation === 'chained'
   const realtime = routing.conversation && routing.conversation !== 'chained'
-    ? configuredProvider(routing.conversation, settings) : null
+    ? configuredProvider(routing.conversation, 'conversation', settings) : null
   const live = realtime?.getLiveConversation()
   const engine = chained && stt && tts ? 'chained' : realtime?.getConversationEngine() ?? null
 
-  // Older iOS builds infer a chained call from configured + supportsTts even
-  // with a null engine. They can only chain Deepgram's two sockets. Keep
-  // dictation available, but never invite them to dial an incompatible call.
-  const legacyEngine = engine === 'chained' && !supportsLegacyChainedCall(routing) ? null : engine
-  const configured = !!stt || (!!live && !c.req.path.endsWith('/stt/configured'))
   return c.json({
     capabilities: { stt: !!stt, tts: !!tts, conversation: engine },
-    configured,
     sttProvider: stt?.id,
     sttProtocol: stt?.getSttProtocol(),
-    conversationEngine: legacyEngine,
-    supportsTts: !!tts && (!configured || !!legacyEngine),
+    // What the shipped iOS and watch apps read instead of `capabilities`.
+    ...mobileConfiguredFields({
+      routing, sttProtocol: stt?.getSttProtocol(), tts: !!tts, engine, live: !!live,
+      watch: c.req.path.endsWith('/stt/configured'),
+    }),
     voices: tts?.getTtsVoices() ?? [],
     defaultVoice: tts?.resolveTtsVoice(defaultTtsVoice(settings.voice)),
     liveVoices: live?.getLiveVoices() ?? [],
@@ -188,8 +187,8 @@ voice.get('/token', async (c) => {
   }
 })
 
-// Keep the old response shape for cached/remote renderers, using the same setup path.
-async function initializeTts(c: Context<LimitedJsonBodyEnv>, legacy = false) {
+// Transport-neutral initialization. API keys never reach the renderer.
+voice.get('/tts-session', async (c) => {
   const settings = await getSettings()
   const { tts } = voiceRouting(settings.voice)
   if (!tts) return missingProvider(c)
@@ -201,17 +200,11 @@ async function initializeTts(c: Context<LimitedJsonBodyEnv>, legacy = false) {
       voice: provider.resolveTtsVoice(personalTtsVoice(settings.voice, own), defaultTtsVoice(settings.voice)),
       speed: resolveTtsSpeed(own?.ttsSpeed),
     }
-    if (!legacy) return c.json({ ...preferences, connection })
-    if (connection.transport !== 'websocket') return c.json({ error: 'This voice provider requires an updated client. Reload the app to use read-aloud.' }, 400)
-    return c.json({ ...preferences, token: connection.token })
+    return c.json({ ...preferences, connection })
   } catch (error) {
     return ttsError(c, error, `Could not initialize ${provider.name} text-to-speech. Please try again.`)
   }
-}
-
-// Transport-neutral initialization. API keys never reach the renderer.
-voice.get('/tts-session', (c) => initializeTts(c))
-voice.get('/tts-token', (c) => initializeTts(c, true))
+})
 
 voice.post('/tts', limitJsonBody(32 * 1024), async (c) => {
   const parsed = ttsSynthesisSchema.safeParse(c.get('limitedJsonBody'))

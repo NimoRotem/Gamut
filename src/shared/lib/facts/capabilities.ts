@@ -21,13 +21,15 @@ export function runtimeCapabilities(server: Pick<ServerFacts, 'os' | 'distributi
     // the bookmark of a pick in its open panel (`local-folder-access.ts`);
     // macOS's own git is a stub that installs the developer tools, and gh lives
     // outside the app.
+    // The speech models are data in the container, and the native library that
+    // runs them ships signed inside the bundle, so local voice stays.
     case 'mac-app-store':
-      return NOTHING_ON_THE_HOST
+      return { ...NOTHING_ON_THE_HOST, canRunVoiceModels: true }
     // A web deployment's machine is not the person's computer, so what acts on
     // the person's desktop is off. What acts on the server's own machine stays:
     // git for private skillsets, and looking for an installed Ollama.
     case 'deployment':
-      return { ...NOTHING_ON_THE_HOST, canFindHostApps: true, canRunHostGit: true }
+      return { ...NOTHING_ON_THE_HOST, canFindHostApps: true, canRunHostGit: true, canRunVoiceModels: true }
   }
 }
 
@@ -41,6 +43,7 @@ function desktopCapabilities(os: Os): ServerCapabilities {
     canReadHostFoldersByPath: true,
     canFindHostApps: true,
     canRunHostGit: true,
+    canRunVoiceModels: true,
   }
 }
 
@@ -51,6 +54,7 @@ const NOTHING_ON_THE_HOST: ServerCapabilities = {
   canReadHostFoldersByPath: false,
   canFindHostApps: false,
   canRunHostGit: false,
+  canRunVoiceModels: false,
 }
 
 /**

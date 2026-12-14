@@ -110,9 +110,11 @@
     "node-diff3": "^3.2.1",
     "pngjs": "^7.0.0",
     "semver": "~7.7.3",
+    "sherpa-onnx-node": "2.0.4",
     "tar": "^7.5.24",
     "tldts": "^7.4.24",
     "tokenx": "^2.1.0",
+    "unbzip2-stream": "1.4.3",
     "undici": "^8.12.4",
     "uuid": "^14.0.1",
     "web-push": "^3.6.7",
@@ -178,6 +180,7 @@
     "@types/react": "^18.2.0",
     "@types/react-dom": "^18.2.0",
     "@types/semver": "^7.8.0",
+    "@types/unbzip2-stream": "^1.4.3",
     "@types/web-push": "^3.6.4",
     "@types/ws": "^8.18.2",
     "@types/yauzl": "^2.10.3",
@@ -267,6 +270,9 @@
     "directories": {
       "output": "release"
     },
+    "beforePack": "./scripts/electron-builder/before-pack.cjs",
+    "afterPack": "./scripts/electron-builder/after-pack.cjs",
+    "afterAllArtifactBuild": "./scripts/electron-builder/after-all-artifact-build.cjs",
     "fileAssociations": [
       {
         "ext": "agent",
@@ -289,6 +295,9 @@
       "dist/**/*",
       "!node_modules/better-sqlite3/{build,deps,src,binding.gyp}",
       "!node_modules/agent-desktop/bin/**"
+    ],
+    "asarUnpack": [
+      "node_modules/sherpa-onnx-*/**"
     ],
     "npmRebuild": false,
     "extraResources": [

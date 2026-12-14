@@ -459,17 +459,6 @@ settings.put(
             getLlmProvider(provider).getDefaultModels(before.modelCatalog),
         })
 
-        // A default read-aloud voice must be one the (possibly just-picked)
-        // provider offers; the patch schema only knows it is a string.
-        const ttsVoice = body.voice?.ttsVoice
-        if (ttsVoice !== undefined) {
-          const providerId = voiceRouting(after.voice).tts
-          if (!providerId || !getVoiceProvider(providerId).hasTtsVoice(ttsVoice)) {
-            problem = { status: 400, message: 'Unknown text-to-speech voice for the selected voice provider' }
-            return false
-          }
-        }
-
         problem = validateSettingsTransition({
           before,
           after,
@@ -932,25 +921,6 @@ settings.post('/validate-nango-key', async (c) => {
     }
 
     return c.json({ valid: true })
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Validation failed'
-    return c.json({ valid: false, error: message })
-  }
-})
-
-// POST /api/settings/validate-stt-key - Validate an STT provider API key
-settings.post('/validate-stt-key', async (c) => {
-  try {
-    const { provider, apiKey } = await c.req.json()
-    if (!apiKey || typeof apiKey !== 'string') {
-      return c.json({ valid: false, error: 'API key is required' }, 400)
-    }
-    if (!provider || (provider !== 'deepgram' && provider !== 'openai')) {
-      return c.json({ valid: false, error: 'Invalid provider' }, 400)
-    }
-
-    const result = await getVoiceProvider(provider).validateKey(apiKey)
-    return c.json(result)
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Validation failed'
     return c.json({ valid: false, error: message })

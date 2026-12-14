@@ -19,12 +19,11 @@ import { apiFetch } from '@renderer/lib/api'
 import { AlertTriangle, Check, Loader2 } from 'lucide-react'
 import type { ApiKeyStatus, LlmProviderId } from '@shared/lib/config/settings'
 
-interface ProviderApiKeyInputProps {
+interface ProviderApiKeyInputBaseProps {
   providerId: LlmProviderId | string
   label: string
   placeholder?: string
   envVarName?: string
-  apiKeySettingsField: string
   /** Key in settings.apiKeyStatus to read status from. Defaults to providerId. */
   apiKeyStatusKey?: string
   /** POST endpoint for key validation. */
@@ -46,7 +45,26 @@ interface ProviderApiKeyInputProps {
   /** 'rows' puts label + help text left, input right (settings card rows).
       'stacked' (default) keeps label-above-input for narrow containers. */
   layout?: 'stacked' | 'rows'
+  /** Where the key comes from, when the caller knows it rather than `settings.apiKeyStatus`. */
+  status?: ApiKeyStatus
 }
+
+type ProviderApiKeyInputProps = ProviderApiKeyInputBaseProps & (
+  | {
+    /** The settings field the key is written to, once the validation endpoint accepts it. */
+    apiKeySettingsField: string
+    save?: undefined
+  }
+  | {
+    apiKeySettingsField?: undefined
+    /**
+     * Save through a route that checks the key itself (a voice connection), in
+     * place of the validation endpoint and the settings write. Null removes the
+     * saved key. Answers as the validation endpoint does.
+     */
+    save: (apiKey: string | null) => Promise<{ valid: boolean; error?: string }>
+  }
+)
 
 export function ProviderApiKeyInput({
   providerId,
@@ -66,6 +84,8 @@ export function ProviderApiKeyInput({
   validateButtonLabel = 'Save',
   disabled = false,
   layout = 'stacked',
+  status,
+  save,
 }: ProviderApiKeyInputProps) {
   const { data: settings } = useSettings()
   const updateSettings = useUpdateSettings()
@@ -77,7 +97,7 @@ export function ProviderApiKeyInput({
   const [showRemoveDialog, setShowRemoveDialog] = useState(false)
 
   const statusMap = settings?.apiKeyStatus as Record<string, ApiKeyStatus> | undefined
-  const apiKeyStatus: ApiKeyStatus | undefined = statusMap?.[apiKeyStatusKey ?? providerId]
+  const apiKeyStatus: ApiKeyStatus | undefined = status ?? statusMap?.[apiKeyStatusKey ?? providerId]
 
   const handleValidateAndSave = async () => {
     if (!apiKeyInput.trim()) return
@@ -85,6 +105,12 @@ export function ProviderApiKeyInput({
     setValidationResult(null)
 
     try {
+      if (save) {
+        const result = await save(apiKeyInput.trim())
+        setValidationResult(result)
+        if (result.valid) setApiKeyInput('')
+        return
+      }
       const body = validationBody
         ? validationBody(apiKeyInput.trim())
         : { provider: providerId, apiKey: apiKeyInput.trim() }
@@ -112,6 +138,12 @@ export function ProviderApiKeyInput({
   const handleRemoveApiKey = async () => {
     setIsRemoving(true)
     try {
+      if (save) {
+        const result = await save(null)
+        setValidationResult(result.valid ? null : result)
+        setShowRemoveDialog(false)
+        return
+      }
       await updateSettings.mutateAsync({
         apiKeys: { [apiKeySettingsField]: '' },
       })

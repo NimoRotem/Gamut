@@ -3,8 +3,11 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup, act } from '@testing-library/react'
 import { DraftsProvider, sessionDraftKey, useDraftsStore, type DraftsStore } from '@renderer/context/drafts-context'
 import { AnalyticsContext } from '@renderer/context/analytics-context'
+import { openExternalUrl } from '@renderer/lib/open-external'
 import { HtmlBlock, HtmlFormTargetProvider, formText } from './html-block'
+import { PREVIEW_READY } from './html-preview-channel'
 
+vi.mock('@renderer/lib/open-external', () => ({ openExternalUrl: vi.fn() }))
 const mutate = vi.fn()
 let sendPending = false
 vi.mock('@renderer/hooks/use-messages', () => ({ useSendMessage: () => ({ mutate, isPending: sendPending }) }))
@@ -32,6 +35,31 @@ describe('HtmlBlock', () => {
     expect(screen.queryByRole('button')).toBeNull()
   })
 
+  it('opens only safe absolute links from the first port of the current preview document', () => {
+    const { unmount } = render(<HtmlBlock source="<p>Hello</p>" fallback={<pre>source</pre>} />)
+    const frame = screen.getByTitle('HTML preview') as HTMLIFrameElement
+    const nonce = new DOMParser().parseFromString(frame.srcdoc, 'text/html').querySelector('script')!.nonce
+    const connect = (source: MessageEventSource | null, token: string) => {
+      const port = { onmessage: null, close: vi.fn() } as unknown as MessagePort
+      fireEvent(window, new MessageEvent('message', { source, data: { type: PREVIEW_READY, nonce: token }, ports: [port] }))
+      return port
+    }
+    expect(connect(window, nonce).onmessage).toBeNull()
+    expect(connect(frame.contentWindow, 'old').onmessage).toBeNull()
+    const port = connect(frame.contentWindow, nonce)
+    expect(connect(frame.contentWindow, nonce).onmessage).toBeNull()
+
+    const click = (data: unknown) => port.onmessage!(new MessageEvent('message', { data }))
+    for (const href of [null, {}, '/settings', 'javascript:alert(1)', 'data:text/html,x', 'file:///tmp/x', 'x-apple.systempreferences:privacy']) {
+      click(href)
+    }
+    expect(openExternalUrl).not.toHaveBeenCalled()
+    click('https://example.com/docs?x=1#section')
+    expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith('https://example.com/docs?x=1#section')
+    unmount()
+    expect(port.close).toHaveBeenCalledOnce()
+  })
+
   it('coalesces a growing fence on its own document’s port and cancels pending work on unmount', () => {
     vi.useFakeTimers()
     try {
@@ -41,7 +69,7 @@ describe('HtmlBlock', () => {
       const nonce = new DOMParser().parseFromString(frame.srcdoc, 'text/html').querySelector('script')!.nonce
       const port = { postMessage: vi.fn(), close: vi.fn() }
       const ready = (source: MessageEventSource | null, token: string) => fireEvent(window, new MessageEvent('message', {
-        source, data: { type: 'superagent:html-block-stream-ready', nonce: token }, ports: [port as unknown as MessagePort],
+        source, data: { type: PREVIEW_READY, nonce: token }, ports: [port as unknown as MessagePort],
       }))
       rerender(block('<p>AB'))
       ready(window, nonce)

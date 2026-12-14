@@ -1,20 +1,36 @@
 import { describe, expect, it } from 'vitest'
-import { defaultTtsVoice, patchVoiceSettings, personalTtsVoice, voiceRouting } from './routing'
+import { defaultTtsVoice, patchVoiceConnection, patchVoiceSettings, personalTtsVoice, voiceRouting } from './routing'
 
-describe('upgrading single-provider voice settings', () => {
-  it('keeps workspace and personal voices on their original connection, even with a shared catalogue', () => {
-    const legacy = { sttProvider: 'platform', ttsVoice: 'marin' } as const
-    const user = { ttsVoice: 'cedar' }
-    expect(voiceRouting(legacy)).toEqual({ stt: 'platform', tts: 'platform', conversation: 'platform' })
-    expect(personalTtsVoice(legacy, user)).toBe('cedar')
+describe('voice routing', () => {
+  it('reads unset voice as every role off', () => {
+    expect(voiceRouting(undefined)).toEqual({ stt: null, tts: null, conversation: null })
+    expect(voiceRouting({ connections: { deepgram: { ttsVoice: 'aura-2-luna-en' } } })).toEqual({ stt: null, tts: null, conversation: null })
+  })
 
-    const switched = patchVoiceSettings(legacy, { routing: { tts: 'openai' } })
-    expect(defaultTtsVoice(switched)).toBeUndefined()
+  it('pins the other roles on a partial edit, and starts from the default routing only when voice was never set up', () => {
+    const platform = { stt: 'platform', tts: 'platform', conversation: 'platform' } as const
+    expect(patchVoiceSettings(undefined, { defaultRouting: platform }).routing).toEqual(platform)
+    expect(patchVoiceSettings(undefined, { routing: { tts: 'openai' } }).routing).toEqual({ stt: null, tts: 'openai', conversation: null })
+
+    const chosen = patchVoiceSettings(undefined, { routing: { stt: 'deepgram' } })
+    expect(patchVoiceSettings(chosen, { defaultRouting: platform }).routing).toEqual({ stt: 'deepgram', tts: null, conversation: null })
+    expect(patchVoiceSettings(chosen, { routing: { conversation: 'chained' } }).routing).toEqual({ stt: 'deepgram', tts: null, conversation: 'chained' })
+  })
+
+  it('keeps workspace and personal voices with their connection across routing changes', () => {
+    let voice = patchVoiceSettings(undefined, { routing: { stt: 'platform', tts: 'platform', conversation: 'platform' } })
+    voice = patchVoiceConnection(voice, 'platform', { ttsVoice: 'marin' })
+    voice = patchVoiceConnection(voice, 'openai', { ttsVoice: 'ash' })
+    const user = { ttsVoices: { platform: 'cedar' } }
+    expect(defaultTtsVoice(voice)).toBe('marin')
+    expect(personalTtsVoice(voice, user)).toBe('cedar')
+
+    const switched = patchVoiceSettings(voice, { routing: { tts: 'openai' } })
+    expect(defaultTtsVoice(switched)).toBe('ash')
     expect(personalTtsVoice(switched, user)).toBeUndefined()
-    const edited = patchVoiceSettings(switched, { ttsVoice: 'ash' })
-    const restored = patchVoiceSettings(edited, { routing: { tts: 'platform' } })
+
+    const restored = patchVoiceSettings(switched, { routing: { tts: 'platform' } })
     expect(defaultTtsVoice(restored)).toBe('marin')
     expect(personalTtsVoice(restored, user)).toBe('cedar')
-    expect(defaultTtsVoice(patchVoiceSettings(restored, { routing: { tts: 'openai' } }))).toBe('ash')
   })
 })
