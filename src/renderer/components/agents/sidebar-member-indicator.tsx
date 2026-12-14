@@ -1,4 +1,4 @@
-import { UserPlus } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import { AgentShareRows } from './agent-share-rows'
 import { useAgentMemberAgents } from '@renderer/hooks/use-agent-member-agents'
 import { useAgentMembers } from '@renderer/hooks/use-agent-members'
@@ -24,7 +24,7 @@ export function SidebarMemberIndicator({ agentSlug, agentName, memberCount = 0, 
   /**
    * For a list where this is the only word on who has the agent (the admin's
    * list of every agent in Settings): the people alone, a lone one too, having
-   * no one said in words, and Invite opening on members alone.
+   * no one said in words, and Add Members opening on members alone.
    */
   standalone?: boolean
   className?: string
@@ -44,6 +44,7 @@ export function SidebarMemberIndicator({ agentSlug, agentName, memberCount = 0, 
   const people = loadPeople ? members?.filter(member => !member.invited) : undefined
   const count = (isAuthMode ? people?.length ?? memberCount : 0) + agents.length
   if (standalone ? !members && !isError : count < 2 && !agents.length) return null
+  const countLabel = `${count} ${count === 1 ? 'member' : 'members'}`
   const nobody = standalone && !count
     ? isError ? 'Could not load members' : members?.length ? 'Invited, not joined yet' : 'No members'
     : null
@@ -53,13 +54,13 @@ export function SidebarMemberIndicator({ agentSlug, agentName, memberCount = 0, 
       users={people ?? []} agents={agents}
       count={count} maxFaces={maxFaces} variant={variant} className={className}
       trigger={nobody && <span className="truncate px-1.5 text-xs text-muted-foreground">{nobody}</span>}
-      label={`${count} ${count === 1 ? 'member' : 'members'} of ${agentName}`} rosterLabel={`${agentName} members`}
+      label={`${countLabel} of ${agentName}`} rosterLabel={`${agentName} members`}
       testIds={{ trigger: `${testId}-${agentSlug}`, count: `${testId}-count-${agentSlug}`, list: `${testId}-list-${agentSlug}` }}
     >
-      {/* No "N members" title: the list says it. Invite, for those who can,
-          sits at the top right. */}
-      {canInvite && (
-        <div className="flex justify-end px-2 py-1.5">
+      {/* The count on the left; Add Members, for those who can, on the right. */}
+      <div className="flex items-center justify-between gap-2 px-2 py-1.5">
+        <p className="truncate text-xs text-muted-foreground" data-testid={`${testId}-total-${agentSlug}`}>{nobody ?? countLabel}</p>
+        {canInvite && (
           <AgentSharePopover
             agentSlug={agentSlug}
             agentName={agentName}
@@ -69,16 +70,16 @@ export function SidebarMemberIndicator({ agentSlug, agentName, memberCount = 0, 
                 type="button"
                 size="xs"
                 variant="outline"
-                className="h-6 px-2 text-[11px] [&_svg]:size-3"
+                className="h-6 shrink-0 px-2 text-[11px] [&_svg]:size-3"
                 data-testid={`${testId}-invite-${agentSlug}`}
               >
-                <UserPlus aria-hidden="true" />
-                Invite
+                <Plus aria-hidden="true" />
+                Add Members
               </Button>
             )}
           />
-        </div>
-      )}
+        )}
+      </div>
       {isLoading && <p role="status" className="px-2 py-3 text-xs text-muted-foreground">Loading members…</p>}
       {isError && <button type="button" onClick={() => void refetch()} className="m-2 rounded text-xs text-muted-foreground underline outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry members</button>}
       <div className="max-h-80 overflow-y-auto">

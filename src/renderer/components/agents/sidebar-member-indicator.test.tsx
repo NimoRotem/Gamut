@@ -44,13 +44,13 @@ describe('SidebarMemberIndicator', () => {
     render(<SidebarMemberIndicator {...props} />)
     fireEvent.click(screen.getByRole('button', { name: '6 members of Shared Agent' }))
     if (canInvite) {
-      expect(screen.getByRole('button', { name: 'Invite' })).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Add Members' })).toBeVisible()
       expect(vi.mocked(AgentSharePopover).mock.calls[0]?.[0]).toEqual(expect.objectContaining({
         agentSlug: props.agentSlug,
         agentName: props.agentName,
       }))
     } else {
-      expect(screen.queryByRole('button', { name: 'Invite' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Add Members' })).toBeNull()
       expect(AgentSharePopover).not.toHaveBeenCalled()
     }
   })
@@ -69,6 +69,7 @@ describe('SidebarMemberIndicator', () => {
     if (overflow) expect(total).toHaveTextContent(overflow)
     else expect(total).toBeNull()
     fireEvent.click(trigger)
+    expect(screen.getByTestId('sidebar-members-total-shared-agent')).toHaveTextContent(`${count} members`)
     expect(screen.getAllByRole('listitem')).toHaveLength(count)
     expect(screen.getByText(`person-${count - 1}@example.test`)).toBeInTheDocument()
     expect(within(screen.getByRole('dialog')).queryByRole('button')).toBeNull()
@@ -98,7 +99,7 @@ describe('SidebarMemberIndicator', () => {
     render(<SidebarMemberIndicator {...props} />)
     const trigger = screen.getByRole('button', { name: '6 members of Shared Agent' })
     fireEvent.focus(trigger)
-    const invite = screen.getByRole('button', { name: 'Invite' })
+    const invite = screen.getByRole('button', { name: 'Add Members' })
     fireEvent.pointerDown(invite)
     fireEvent.blur(trigger, { relatedTarget: null })
     expect(screen.getByRole('dialog')).toBeVisible()
