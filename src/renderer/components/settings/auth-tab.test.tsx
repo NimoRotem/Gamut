@@ -20,7 +20,6 @@ describe('AuthTab', () => {
           signupMode: 'invitation_only',
           requireAdminApproval: true,
           allowLocalAuth: true,
-          allowSocialAuth: false,
           passwordMinLength: 12,
           trustedOrigins: [],
         },
