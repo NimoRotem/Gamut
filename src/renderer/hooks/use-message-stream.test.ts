@@ -2924,7 +2924,7 @@ describe('useMessageStream', () => {
       const { useMessageStream } = await getHookModule()
       const wrapper = createWrapper()
       const detail = ['session', 'known-writer', 'agent-1']
-      const before = { id: 'known-writer', participants: [{ id: 'u1', name: 'Sam', lastMessageId: 'older' }, { id: 'u2' }] }
+      const before = { id: 'known-writer', participants: [{ id: 'u1', name: 'Sam', lastMessageId: 'older', lastWroteAt: '2026-12-08T10:00:00.000Z' }, { id: 'u2' }] }
       const readDetail = vi.fn().mockResolvedValue(before)
       renderHook(() => {
         useMessageStream('known-writer', 'agent-1')
@@ -2932,15 +2932,26 @@ describe('useMessageStream', () => {
       }, { wrapper })
       await vi.waitFor(() => expect(wrapper.queryClient.getQueryData(detail)).toEqual(before))
       const es = MockEventSource.instances[MockEventSource.instances.length - 1]
-      const event = { type: 'user_message', uuid: 'newer', content: 'Hello', sender: { id: 'u1' } }
+      const event = { type: 'user_message', uuid: 'newer', content: 'Hello', sender: { id: 'u1' }, wroteAt: '2026-12-08T10:01:00.000Z' }
       act(() => es.simulateMessage(event))
       const patched = wrapper.queryClient.getQueryData(detail)
       expect(patched).toEqual({ ...before, participants: [
-        { ...before.participants[0], lastMessageId: 'newer', lastWroteAt: expect.stringMatching(/^\d{4}-/) }, before.participants[1],
+        { ...before.participants[0], lastMessageId: 'newer', lastWroteAt: event.wroteAt }, before.participants[1],
       ] })
       act(() => es.simulateMessage(event))
+      // A delayed echo and a lower ID at the same millisecond both lose the SQL tie-break.
+      act(() => es.simulateMessage({ ...event, uuid: 'older', wroteAt: '2026-12-08T10:00:00.000Z' }))
+      act(() => es.simulateMessage({ ...event, uuid: 'lower' }))
       expect(wrapper.queryClient.getQueryData(detail)).toBe(patched)
+      act(() => es.simulateMessage({ ...event, uuid: 'winner' }))
+      expect(wrapper.queryClient.getQueryData(detail)).toMatchObject({
+        participants: [{ lastMessageId: 'winner', lastWroteAt: event.wroteAt }, before.participants[1]],
+      })
       expect(readDetail).toHaveBeenCalledTimes(1)
+
+      // An older server has no authoritative timestamp.
+      act(() => es.simulateMessage({ ...event, uuid: 'unknown', wroteAt: undefined }))
+      await vi.waitFor(() => expect(readDetail).toHaveBeenCalledTimes(2))
     })
 
     it('rereads the session when a teammate writes, so who took part and when is current', async () => {

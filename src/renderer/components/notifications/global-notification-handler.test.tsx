@@ -821,6 +821,24 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
     expect([...own, ...others, ...shared].filter(key => !isStale(key))).toEqual([])
   })
 
+  it('refreshes the sender and another viewer after a queued message is withdrawn', async () => {
+    const detail = ['session', 'sess-1', 'agent-x']
+    const recent = ['sessions', 'agent-x', 'recent', 6]
+    const viewers = [queryClient, new QueryClient()]
+    for (const client of viewers) {
+      client.setQueryData(detail, { participants: [{ id: 'sam', lastMessageId: 'withdrawn' }] })
+      client.setQueryData(recent, [{ id: 'sess-1' }])
+      render(<QueryClientProvider client={client}><GlobalNotificationHandler /></QueryClientProvider>)
+      simulateSSEMessage(getLatestEventSource(), { type: 'session_updated', sessionId: 'sess-1', agentSlug: 'agent-x' })
+    }
+    await waitFor(() => {
+      for (const client of viewers) {
+        expect(client.getQueryState(detail)?.isInvalidated).toBe(true)
+        expect(client.getQueryState(recent)?.isInvalidated).toBe(true)
+      }
+    })
+  })
+
   it('ignores the initiating cache’s echo but refreshes another window', () => {
     const key = ['notifications', 'unread-count']
     queryClient.setQueryData(key, { count: 0 })
