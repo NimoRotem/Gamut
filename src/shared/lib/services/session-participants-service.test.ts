@@ -13,6 +13,7 @@ vi.mock('../db', () => ({
 }))
 
 import { getSessionRosters, sessionRostersQuery, type SessionRoster } from './session-participants-service'
+import { getSessionNotificationRecipientIds } from './notification-service'
 import { getUserSummaries } from './user-profile-service'
 
 /**
@@ -131,6 +132,27 @@ describe('getSessionRosters', () => {
 
   afterEach(async () => {
     await handle.close()
+  })
+
+  it('reads notification IDs in one statement, once per writer who is still a member', async () => {
+    await testDb.insert(schema.agentAcl).values(['ann', 'bob', 'cat'].map(userId => ({
+      id: userId, agentSlug: 'agent-a', userId, role: 'user' as const, createdAt: new Date(0),
+    }))).run()
+    await authored('s1', 'cat', 100)
+    await authored('s1', 'bob', 150)
+    await authored('s1', 'cat', 160)
+    await authored('s1', null, 180)
+    await agentAuthored('s1', 'agent-b', 200) // Ann was billed but did not write.
+    await authored('s1', 'ann', 250, 'agent-b')
+    await authored('s2', 'ann', 260)
+
+    const statements = countStatements()
+    expect(await getSessionNotificationRecipientIds('agent-a', 's1')).toEqual(['cat', 'bob'])
+    expect(statements()).toBe(1)
+    await testDb.delete(schema.agentAcl).where(eq(schema.agentAcl.userId, 'cat')).run()
+    expect(await getSessionNotificationRecipientIds('agent-a', 's1')).toEqual(['bob'])
+    await testDb.delete(schema.user).where(eq(schema.user.id, 'bob')).run()
+    expect(await getSessionNotificationRecipientIds('agent-a', 's1')).toEqual([])
   })
 
   it('lists each person once, in the order they first wrote', async () => {

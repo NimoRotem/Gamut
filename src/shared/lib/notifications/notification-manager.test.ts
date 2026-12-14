@@ -26,7 +26,7 @@ const mocks = vi.hoisted(() => ({
   isAuthMode: vi.fn(() => false),
   captureException: vi.fn(),
   getAgentOwnerUserId: vi.fn((_agentSlug: string): string | null => null),
-  getSessionRosters: vi.fn(async (_agentSlug: string, _sessionIds: readonly string[]) => new Map<string, { people: Array<{ id: string }>; agents: [] }>()),
+  getSessionNotificationRecipientIds: vi.fn(async (_agentSlug: string, _sessionId: string): Promise<string[]> => []),
   apnsSignal: vi.fn(async (_signal: unknown) => {}),
 }))
 
@@ -36,6 +36,7 @@ vi.mock('@shared/lib/services/notification-service', () => ({
   createNotification: mocks.createNotification,
   deleteMessageNotifications: mocks.deleteMessageNotifications,
   getAgentAccessUserIds: mocks.getAgentAccessUserIds,
+  getSessionNotificationRecipientIds: mocks.getSessionNotificationRecipientIds,
 }))
 vi.mock('@shared/lib/services/session-service', () => ({
   getSessionMetadata: mocks.getSessionMetadata,
@@ -93,9 +94,6 @@ vi.mock('./channels/apns-relay-channel', () => ({
     signal = mocks.apnsSignal
   },
 }))
-vi.mock('@shared/lib/services/session-participants-service', () => ({
-  getSessionRosters: mocks.getSessionRosters,
-}))
 
 const mockCreateNotification = mocks.createNotification
 const mockGetSessionMetadata = mocks.getSessionMetadata
@@ -110,7 +108,7 @@ beforeEach(() => {
   mocks.isAuthMode.mockReturnValue(false)
   mocks.getAgentOwnerUserId.mockReturnValue(null)
   mocks.getAgentAccessUserIds.mockResolvedValue(['user-a'])
-  mocks.getSessionRosters.mockResolvedValue(new Map())
+  mocks.getSessionNotificationRecipientIds.mockResolvedValue([])
   mocks.getUserSettings.mockReturnValue({
     notifications: {
       enabled: true,
@@ -715,20 +713,20 @@ describe('withdrawSessionMentions', () => {
 })
 
 describe('who a session notification is for (auth mode)', () => {
-  const participants = (...ids: string[]) => new Map([['sess-1', { people: ids.map((id) => ({ id })), agents: [] as [] }]])
   beforeEach(() => {
     mocks.isAuthMode.mockReturnValue(true)
     mocks.getAgentAccessUserIds.mockResolvedValue(['user-a', 'user-b', 'user-c'])
   })
 
   it('writes one row for each member who wrote in the session, and tells each of them alone', async () => {
-    mocks.getSessionRosters.mockResolvedValue(participants('user-a', 'user-b'))
+    mocks.getSessionNotificationRecipientIds.mockResolvedValue(['user-a', 'user-b'])
     const { backgroundSettled } = await import('@shared/lib/background')
 
     await notificationManager.triggerSessionComplete('sess-1', 'agent-x', { responseText: 'Done.' })
     await backgroundSettled()
 
-    expect(mocks.getSessionRosters).toHaveBeenCalledWith('agent-x', ['sess-1'])
+    expect(mocks.getSessionNotificationRecipientIds).toHaveBeenCalledWith('agent-x', 'sess-1')
+    expect(mocks.getAgentAccessUserIds).not.toHaveBeenCalled()
     expect(mockCreateNotification.mock.calls.map(([row]) => (row as { recipientUserId?: string }).recipientUserId)).toEqual(['user-a', 'user-b'])
     const frames = mockPublishGlobal.mock.calls.map(([frame]) => frame as { type: string; recipientUserId?: string })
     expect(frames.filter((frame) => frame.type === 'os_notification').map((frame) => frame.recipientUserId)).toEqual(['user-a', 'user-b'])
@@ -737,7 +735,7 @@ describe('who a session notification is for (auth mode)', () => {
   })
 
   it('carries on past a participant whose row fails to write, and still tells the caller', async () => {
-    mocks.getSessionRosters.mockResolvedValue(participants('user-a', 'user-b'))
+    mocks.getSessionNotificationRecipientIds.mockResolvedValue(['user-a', 'user-b'])
     mockCreateNotification.mockRejectedValueOnce(new Error('db hiccup'))
     const { backgroundSettled } = await import('@shared/lib/background')
 
@@ -749,20 +747,14 @@ describe('who a session notification is for (auth mode)', () => {
   })
 
   it('addresses a wait to the participants too', async () => {
-    mocks.getSessionRosters.mockResolvedValue(participants('user-c'))
+    mocks.getSessionNotificationRecipientIds.mockResolvedValue(['user-c'])
     await notificationManager.triggerSessionWaitingInput('sess-1', 'agent-x', { kind: 'secret', payload: {} })
     expect(mockCreateNotification).toHaveBeenCalledTimes(1)
     expect(mockCreateNotification).toHaveBeenCalledWith(expect.objectContaining({ type: 'session_waiting', recipientUserId: 'user-c' }))
   })
 
-  it('leaves out a participant who is no longer a member', async () => {
-    mocks.getSessionRosters.mockResolvedValue(participants('user-a', 'former-member'))
-    await notificationManager.triggerSessionComplete('sess-1', 'agent-x', { responseText: 'Done.' })
-    expect(mockCreateNotification.mock.calls.map(([row]) => (row as { recipientUserId?: string }).recipientUserId)).toEqual(['user-a'])
-  })
-
   it('tells everyone, in one shared row, when no member has written in the session', async () => {
-    mocks.getSessionRosters.mockResolvedValue(participants('former-member'))
+    mocks.getSessionNotificationRecipientIds.mockResolvedValue([])
     await notificationManager.triggerSessionWaitingInput('sess-1', 'agent-x', { kind: 'secret', payload: {} })
     expect(mockCreateNotification).toHaveBeenCalledTimes(1)
     expect(mockCreateNotification.mock.calls[0][0]).not.toHaveProperty('recipientUserId')
@@ -770,14 +762,14 @@ describe('who a session notification is for (auth mode)', () => {
   })
 
   it('tells everyone when the participants cannot be read', async () => {
-    mocks.getSessionRosters.mockRejectedValue(new Error('db down'))
+    mocks.getSessionNotificationRecipientIds.mockRejectedValue(new Error('db down'))
     await notificationManager.triggerSessionComplete('sess-1', 'agent-x', { responseText: 'Done.' })
     expect(mockCreateNotification).toHaveBeenCalledTimes(1)
     expect(mockCreateNotification.mock.calls[0][0]).not.toHaveProperty('recipientUserId')
   })
 
   it('summarizes only when a participant wants completions, not any member', async () => {
-    mocks.getSessionRosters.mockResolvedValue(participants('user-a'))
+    mocks.getSessionNotificationRecipientIds.mockResolvedValue(['user-a'])
     mocks.getUserSettings.mockImplementation((userId: string) => ({
       notifications: { enabled: true, sessionComplete: userId !== 'user-a', sessionWaiting: true },
     }))
@@ -787,16 +779,16 @@ describe('who a session notification is for (auth mode)', () => {
   })
 
   it('keeps chat-integration events for everyone', async () => {
-    mocks.getSessionRosters.mockResolvedValue(participants('user-a'))
+    mocks.getSessionNotificationRecipientIds.mockResolvedValue(['user-a'])
     await notificationManager.triggerChatIntegrationEvent('integration-1', 'agent-x', 'Slack bot', 'connected')
-    expect(mocks.getSessionRosters).not.toHaveBeenCalled()
+    expect(mocks.getSessionNotificationRecipientIds).not.toHaveBeenCalled()
     expect(mockCreateNotification.mock.calls[0][0]).not.toHaveProperty('recipientUserId')
   })
 
   it('reads no participants without sign-in', async () => {
     mocks.isAuthMode.mockReturnValue(false)
     await notificationManager.triggerSessionComplete('sess-1', 'agent-x', { responseText: 'Done.' })
-    expect(mocks.getSessionRosters).not.toHaveBeenCalled()
+    expect(mocks.getSessionNotificationRecipientIds).not.toHaveBeenCalled()
     expect(mockCreateNotification).toHaveBeenCalledTimes(1)
   })
 })
