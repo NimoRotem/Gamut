@@ -12,6 +12,8 @@ Auth mode only. Desktop sends and shows nothing. The rows below show only for an
 | A dashboard's header (`DashboardPresenceRow`) | Who has the dashboard open now, and a list with who has access | Presence, the members |
 | The session rows on an agent's home (`RelatedSessions`, the same `PresenceRow` at `sm`) | Who is in each session now (people, then agents waiting on its answer, as the header shows them), then who wrote in it | Presence, once for the whole list (`usePeopleHereBySession`), and the session list (who wrote, and who waits) |
 
+Agent Home shows the three newest sessions from the sidebar's six-row cache. The same request returns the total visible session count. When more sessions are available, expanding the list, filtering it or sorting oldest first loads the rest of the rosters.
+
 Nothing else shows presence. The sidebar does not: an agent's member faces there and on its home say who has access, and its session and dashboard rows carry no faces.
 
 The header rows leave the viewer out, who knows they are there. The rows on an agent's home draw the viewer like anyone else: that page is not the session, so they are here only when another tab of theirs is. A row fades everyone who is away, as the session's header does, so a session nobody is in shows every face faded.
