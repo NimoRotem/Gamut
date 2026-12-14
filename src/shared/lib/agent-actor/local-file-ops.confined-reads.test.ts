@@ -760,6 +760,49 @@ describe.skipIf(!supported)('LocalFileOps reads of a tampered workspace', () => 
           expect(listed.every((entry) => entry.path === `large/${entry.name}`)).toBe(true)
         })
 
+        it('looks at entries the storage left unsaid several at a time, and settles each one', async () => {
+          fs.mkdirSync(path.join(space.root, 'unsaid'))
+          for (let i = 0; i < 200; i++) {
+            if (i % 10 === 0) fs.mkdirSync(path.join(space.root, 'unsaid', `d${i}`))
+            else fs.writeFileSync(path.join(space.root, 'unsaid', `f${i}`), '')
+          }
+          fs.symlinkSync('f1', path.join(space.root, 'unsaid', 'link'))
+          const { calls } = await workspaceConfinement()
+          // Taken before spying: read after, they would be the spies themselves.
+          const listFolder = calls!.listFolder.bind(calls)
+          const openAt = calls!.openAt.bind(calls)
+          const statAt = calls!.statAt?.bind(calls)
+          // The folder is held before the looks are counted: opening it is not a look at an entry.
+          await files.list('unsaid')
+          let inFlight = 0
+          let most = 0
+          const counted = async <Result>(look: () => Promise<Result>): Promise<Result> => {
+            most = Math.max(most, ++inFlight)
+            try {
+              await settle()
+              return await look()
+            } finally {
+              inFlight--
+            }
+          }
+          const spies: { mockRestore: () => void }[] = [
+            vi.spyOn(calls!, 'listFolder').mockImplementation(async (fd) => (await listFolder(fd)).map((entry) => ({ ...entry, kind: 'unknown' as const }))),
+            vi.spyOn(calls!, 'openAt').mockImplementation((...args) => counted(() => openAt(...args))),
+          ]
+          // Present on macOS only, so typed as optional: spied on through a type that says it is there.
+          if (statAt) spies.push(vi.spyOn(calls as unknown as { statAt: typeof statAt }, 'statAt').mockImplementation((...args) => counted(() => statAt(...args))))
+          try {
+            const listed = await files.list('unsaid')
+            expect(listed).toHaveLength(200)
+            expect(listed.filter((entry) => entry.kind === 'directory')).toHaveLength(20)
+            expect(listed.some((entry) => entry.name === 'link')).toBe(false)
+            expect(most).toBeGreaterThan(1)
+            expect(most).toBeLessThanOrEqual(32)
+          } finally {
+            for (const spy of spies) spy.mockRestore()
+          }
+        })
+
         describe('the names that may be files', () => {
           beforeEach(() => {
             fs.mkdirSync(path.join(space.root, 'mixed', 'folder'), { recursive: true })

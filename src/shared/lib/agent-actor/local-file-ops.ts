@@ -66,6 +66,12 @@ import {
   type RootInUse,
 } from '@shared/lib/workspace-confinement'
 
+/**
+ * How many entries of a listing are looked at at a time, when the storage left their kind unsaid. Half of
+ * what the native calls allow in flight, so a large listing does not hold every other operation back.
+ */
+const UNSAID_LOOKS_AT_A_TIME = 32
+
 export interface LocalFileOpsDeps {
   getAgentWorkspaceDir: (slug: string) => string
 }
@@ -725,9 +731,19 @@ export class LocalFileOps implements StoreFileOps {
         try {
           const listed = await calls.listFolder(folder)
           if (!lookAtUnsaid) return listed
-          for (const entry of listed) {
-            if (entry.kind === 'unknown') entry.kind = await statName(calls, folder, entry.name).then((facts) => facts.kind, () => 'other' as const)
-          }
+          // Several at a time: on network storage each look is a round trip, and storage that leaves every
+          // kind unsaid makes a listing as many round trips as the directory has entries. All of them have
+          // answered before `folder` is closed below: a look never rejects.
+          const inTurn = pLimit(UNSAID_LOOKS_AT_A_TIME)
+          await Promise.all(
+            listed
+              .filter((entry) => entry.kind === 'unknown')
+              .map((entry) =>
+                inTurn(async () => {
+                  entry.kind = await statName(calls, folder, entry.name).then((facts) => facts.kind, () => 'other' as const)
+                }),
+              ),
+          )
           return listed
         } finally {
           await calls.close(folder)
