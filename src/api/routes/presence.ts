@@ -50,10 +50,9 @@ async function checkLocation(c: Context, location: PresenceLocation): Promise<Lo
 }
 
 /**
- * POST /api/presence: a visible tab says where in the app it is (any route,
- * docs/presence.md), renews that every 30 s, reports again when its route or
- * its page's details change, and says when it leaves. The person's own record
- * is the only one written.
+ * POST /api/presence: a visible tab reports its location on an agent every
+ * 30 s, when it moves or its details change, and says when it leaves
+ * (docs/presence.md). Only the reporter's own record is written.
  *
  * Anyone who can open an agent is shown on it while they are there, Viewers
  * included. There is no way to be on an agent without being shown.
