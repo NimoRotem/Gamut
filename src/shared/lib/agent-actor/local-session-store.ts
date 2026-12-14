@@ -53,6 +53,7 @@ export function createLocalSessionStore(
     index: new SessionIndex({
       files,
       transcriptsDir: CLI_TRANSCRIPTS_DIR,
+      transcriptNames: () => files.listPossibleFileNames(CLI_TRANSCRIPTS_DIR),
       key,
       storage: (deps.sessionIndexStorage ?? createDbSessionIndexStorage)(slug),
       // A `session-metadata.json` still in the workspace is taken in before

@@ -759,6 +759,42 @@ describe.skipIf(!supported)('LocalFileOps reads of a tampered workspace', () => 
           expect(listed.filter((entry) => entry.kind === 'directory')).toHaveLength(300)
           expect(listed.every((entry) => entry.path === `large/${entry.name}`)).toBe(true)
         })
+
+        describe('the names that may be files', () => {
+          beforeEach(() => {
+            fs.mkdirSync(path.join(space.root, 'mixed', 'folder'), { recursive: true })
+            fs.writeFileSync(path.join(space.root, 'mixed', 'a.jsonl'), '')
+            fs.symlinkSync('a.jsonl', path.join(space.root, 'mixed', 'link.jsonl'))
+          })
+
+          it('are the regular files alone on storage that says what each entry is', async () => {
+            expect(await files.listPossibleFileNames('mixed')).toEqual(['a.jsonl'])
+          })
+
+          it('include every entry the storage left unsaid, and none of them is looked at', async () => {
+            const { calls } = await workspaceConfinement()
+            const listFolder = calls!.listFolder.bind(calls)
+            const unsaid = vi.spyOn(calls!, 'listFolder').mockImplementation(async (fd) => (await listFolder(fd)).map((entry) => ({ ...entry, kind: 'unknown' as const })))
+            // The folder is held before the looks are watched for: opening it is not a look at an entry.
+            await files.list('mixed')
+            const looks: { mock: { calls: unknown[][] }; mockRestore: () => void }[] = [vi.spyOn(calls!, 'openAt'), vi.spyOn(calls!, 'openBeneathKernel')]
+            // Present on macOS only, so typed as optional: spied on through a type that says it is there.
+            if (calls!.statAt) looks.push(vi.spyOn(calls as unknown as { statAt: (...args: unknown[]) => Promise<unknown> }, 'statAt'))
+            try {
+              expect((await files.listPossibleFileNames('mixed')).sort()).toEqual(['a.jsonl', 'folder', 'link.jsonl'])
+              const lookedAt = looks.flatMap((look) => look.mock.calls.map((call) => call[1]))
+              expect(lookedAt.filter((name) => ['a.jsonl', 'folder', 'link.jsonl'].includes(String(name)))).toEqual([])
+              // A full listing still settles each one: the link is left out, the folder is a folder.
+              expect((await files.list('mixed')).map((entry) => `${entry.name}:${entry.kind}`).sort()).toEqual(['a.jsonl:file', 'folder:directory'])
+            } finally {
+              for (const spy of [unsaid, ...looks]) spy.mockRestore()
+            }
+          })
+
+          it('answer as a listing does for a folder that is not there', async () => {
+            expect(await outcome(files.listPossibleFileNames('nowhere'))).toBe('error:not-found')
+          })
+        })
       })
     })
   }

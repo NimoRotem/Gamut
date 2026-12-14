@@ -252,6 +252,24 @@ describe('SessionIndex and the transcripts directory', () => {
     expect(entries.find((entry) => entry.sessionId === 'found')).toMatchObject({ meta: null, transcript: { size: 0 } })
   })
 
+  it('takes the names a store gives without a listing, and takes in only those that are files', async () => {
+    const files = new InMemoryFileOps()
+    await files.putDoc(transcript('real'), 'x')
+    await files.putDoc(`${CLI_TRANSCRIPTS_DIR}/folder.jsonl/inside.txt`, 'a folder named like a transcript')
+    const list = vi.spyOn(files, 'list')
+    const index = new SessionIndex({
+      files,
+      transcriptsDir: CLI_TRANSCRIPTS_DIR,
+      transcriptNames: async () => ['real.jsonl', 'folder.jsonl', 'gone.jsonl', 'notes.txt'],
+      key: () => 'workspace-one',
+      storage: createInMemorySessionIndexStorage(),
+      directoryTickMs: 0,
+    })
+
+    expect((await index.entries()).map((entry) => entry.sessionId)).toEqual(['real'])
+    expect(list).not.toHaveBeenCalled()
+  })
+
   it('does not look at the directory again while it is unchanged', async () => {
     const { index, files } = setup()
     await files.putDoc(transcript('s1'), 'x')

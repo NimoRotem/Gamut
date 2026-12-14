@@ -70,7 +70,7 @@ export interface LocalFileOpsDeps {
   getAgentWorkspaceDir: (slug: string) => string
 }
 
-export function createLocalFileOps(slug: string, deps: LocalFileOpsDeps): StoreFileOps {
+export function createLocalFileOps(slug: string, deps: LocalFileOpsDeps): LocalFileOps {
   // Read at call time: tests and embedded deployments change the data dir in-process.
   return new LocalFileOps(() => deps.getAgentWorkspaceDir(slug))
 }
@@ -702,15 +702,29 @@ export class LocalFileOps implements StoreFileOps {
 
   /** A directory's entries, read from the directory opened beneath the root: a link swapped in for it afterwards changes nothing. */
   private async listConfined(beneath: Beneath, dir: string): Promise<FileEntry[]> {
+    const { rel } = this.absolute(dir)
+    return (await this.folderEntries(beneath, dir, true))
+      .filter((entry) => entry.kind === 'file' || entry.kind === 'directory')
+      .map((entry) => ({
+        name: entry.name,
+        path: rel === '' ? entry.name : `${rel}/${entry.name}`,
+        kind: entry.kind as 'file' | 'directory',
+      }))
+  }
+
+  /**
+   * What the storage says is in a directory. With `lookAtUnsaid`, an entry whose kind the storage left
+   * unsaid is looked at, in the held directory; without, it keeps the kind `unknown`.
+   */
+  private async folderEntries(beneath: Beneath, dir: string, lookAtUnsaid: boolean): Promise<FolderEntry[]> {
     const { rel, root } = this.absolute(dir)
     const { calls } = beneath
-    let entries: FolderEntry[]
     try {
-      entries = await this.inRoot(root, async (held) => {
+      return await this.inRoot(root, async (held) => {
         const folder = await openBeneath(beneath, held.fd, rel, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY, undefined, 'readdir')
         try {
           const listed = await calls.listFolder(folder)
-          // A filesystem that does not say what an entry is: look at each such entry, in the held directory.
+          if (!lookAtUnsaid) return listed
           for (const entry of listed) {
             if (entry.kind === 'unknown') entry.kind = await statName(calls, folder, entry.name).then((facts) => facts.kind, () => 'other' as const)
           }
@@ -728,13 +742,21 @@ export class LocalFileOps implements StoreFileOps {
       if (code === 'EXDEV') throw new WorkspaceFileError('not-found')
       return fromFsError(error)
     }
-    return entries
-      .filter((entry) => entry.kind === 'file' || entry.kind === 'directory')
-      .map((entry) => ({
-        name: entry.name,
-        path: rel === '' ? entry.name : `${rel}/${entry.name}`,
-        kind: entry.kind as 'file' | 'directory',
-      }))
+  }
+
+  /**
+   * The names in a directory that are regular files, or whose kind the storage does not say. Network
+   * storage can leave the kind of nearly every entry unsaid, and `list` then looks at each of those: one
+   * look per entry, for a directory of tens of thousands. This asks for none. It is for a caller that
+   * looks at each file it takes in anyway, and so loses nothing by a name that turns out to be a link or
+   * a directory. A name whose kind the storage did say is here only when it is a regular file.
+   */
+  async listPossibleFileNames(dir: string): Promise<string[]> {
+    const beneath = await this.beneath()
+    if (!beneath) return (await this.list(dir)).filter((entry) => entry.kind === 'file').map((entry) => entry.name)
+    return (await this.folderEntries(beneath, dir, false))
+      .filter((entry) => entry.kind === 'file' || entry.kind === 'unknown')
+      .map((entry) => entry.name)
   }
 
   async stat(workspacePath: string): Promise<FileStat | null> {

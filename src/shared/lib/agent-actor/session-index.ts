@@ -92,6 +92,15 @@ export interface SessionIndexDeps {
   /** Identifies the storage behind `files`; what was learned from one directory is never applied to another. */
   key: () => string
   storage: SessionIndexStorage
+  /**
+   * The names in `transcriptsDir` that are regular files or may be, from a
+   * store that can give them without looking at each entry (local network
+   * storage, where a look per entry of a large directory is what a listing
+   * costs). A name that is not a regular file after all is harmless here: a
+   * transcript is statted before it is taken in. Not given, the directory is
+   * listed and only what the listing says is a file counts.
+   */
+  transcriptNames?: () => Promise<string[]>
   /** {@link DIRECTORY_TICK_MS}, for a test over a filesystem whose clock it knows. */
   directoryTickMs?: number
   /**
@@ -618,7 +627,10 @@ export class SessionIndex {
    * The session ids of the `.jsonl` files directly in the transcripts
    * directory. The store never lists a link: a real transcript is a regular
    * file the container wrote, and a link named like a session is an escape
-   * attempt (it resolves to another agent's transcript).
+   * attempt (it resolves to another agent's transcript). Names from
+   * `transcriptNames` can include one the storage did not say the kind of;
+   * that one is settled by the stat before it is taken in, which answers a
+   * file only for what is inside the workspace.
    */
   /**
    * Whether the transcripts directory can say that a session is gone: only
@@ -634,18 +646,20 @@ export class SessionIndex {
 
   /** The ids of the transcripts in the directory; none when it is not there. */
   private async transcriptIds(): Promise<string[]> {
-    let entries: Awaited<ReturnType<StoreFileOps['list']>>
+    let names: string[]
     try {
-      entries = await this.deps.files.list(this.deps.transcriptsDir)
+      names = this.deps.transcriptNames
+        ? await this.deps.transcriptNames()
+        : (await this.deps.files.list(this.deps.transcriptsDir)).filter((entry) => entry.kind === 'file').map((entry) => entry.name)
     } catch (error) {
       // Not there, or gone since it was statted (the agent is being removed
       // while it is read).
       if (error instanceof WorkspaceFileError && error.code === 'not-found') return []
       throw error
     }
-    return entries
-      .filter((entry) => entry.kind === 'file' && entry.name.endsWith('.jsonl'))
-      .map((entry) => entry.name.slice(0, -'.jsonl'.length))
+    return names
+      .filter((name) => name.endsWith('.jsonl'))
+      .map((name) => name.slice(0, -'.jsonl'.length))
       .filter(isSessionIdWellFormed)
   }
 
