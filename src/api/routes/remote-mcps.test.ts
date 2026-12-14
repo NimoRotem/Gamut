@@ -59,6 +59,11 @@ vi.mock('@shared/lib/mcp/oauth', () => ({
   discoverOAuthMetadata: (...args: unknown[]) => mockDiscoverOAuthMetadata(...args),
 }))
 
+const mockRevokeMcpTokens = vi.hoisted(() => vi.fn(async () => {}))
+vi.mock('@shared/lib/mcp/oauth-revocation', () => ({ revokeMcpTokens: mockRevokeMcpTokens }))
+const mockReplaceOAuthGrant = vi.hoisted(() => vi.fn(async () => {}))
+vi.mock('@shared/lib/mcp/oauth-grant', () => ({ replaceOAuthGrant: mockReplaceOAuthGrant }))
+
 vi.mock('@shared/lib/services/connection-sync-service', () => ({
   findAgentsAssignedRemoteMcp: (...args: unknown[]) =>
     mockFindAgentsAssignedRemoteMcp(...args),
@@ -1409,39 +1414,6 @@ describe('SSRF protection', () => {
       expect(await res.json()).toMatchObject({ liveRefresh: true })
       expect(mockSyncAgentsAssignedRemoteMcp).toHaveBeenCalledWith('mcp-1')
     })
-
-    // A later refresh must not bring the former OAuth account back (PR #2572 review).
-    const patch = async (existing: Record<string, unknown>, body: Record<string, unknown>) => {
-      mockDbFrom.mockReturnValue({ where: mockWhere })
-      mockWhere.mockReturnValue({ limit: mockLimit })
-      mockLimit.mockResolvedValueOnce([{ id: 'mcp-1', name: 'Tracker', url: 'https://mcp.example.com', ...existing }])
-        .mockResolvedValueOnce([{ id: 'mcp-1', name: 'Tracker', url: 'https://mcp.example.com', toolsJson: '[]' }])
-      mockSet.mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) })
-      const res = await app.request('http://localhost/api/remote-mcps/mcp-1', {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-      })
-      expect(res.status).toBe(200)
-      return mockSet.mock.calls.at(-1)![0]
-    }
-
-    it('clears the OAuth grant when the connection switches to a manual bearer token', async () => {
-      expect(await patch({ authType: 'oauth' }, { authType: 'bearer', accessToken: 'manual-token' })).toMatchObject({
-        authType: 'bearer', accessToken: 'manual-token', refreshToken: null, tokenExpiresAt: null,
-        oauthTokenEndpoint: null, oauthClientId: null, oauthClientSecret: null, oauthResource: null,
-      })
-    })
-
-    it('drops the refresh token when an OAuth connection gets a replacement access token', async () => {
-      const updates = await patch({ authType: 'oauth' }, { accessToken: 'pasted-token' })
-      expect(updates).toMatchObject({ accessToken: 'pasted-token', refreshToken: null, tokenExpiresAt: null })
-      expect(updates).not.toHaveProperty('oauthClientId')
-    })
-
-    it('keeps the OAuth grant when only the name changes', async () => {
-      const updates = await patch({ authType: 'oauth' }, { name: 'Renamed' })
-      expect(updates).not.toHaveProperty('refreshToken')
-      expect(updates).not.toHaveProperty('oauthTokenEndpoint')
-    })
   })
 })
 
@@ -1451,7 +1423,7 @@ describe('remote MCP runtime propagation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     app = createApp()
-    mockDeleteWhere.mockResolvedValue(undefined)
+    mockDeleteWhere.mockReturnValue({ returning: vi.fn().mockResolvedValue([{ id: 'mcp-1' }]) })
   })
 
   it('refreshes previously assigned agents after deleting the MCP row', async () => {
@@ -1477,6 +1449,60 @@ describe('remote MCP runtime propagation', () => {
     expect(
       mockDeleteWhere.mock.invocationCallOrder[0],
     ).toBeLessThan(mockSyncRemoteMcpAgents.mock.invocationCallOrder[0])
+  })
+
+  it('revokes the grant the delete removed, not the one read before it (SUP-2027)', async () => {
+    const read = { id: 'mcp-1', name: 'Calendar', url: 'https://mcp.example.com', authType: 'oauth', refreshToken: 'refresh-1' }
+    // A refresh landed between the read and the delete.
+    const deleted = { ...read, refreshToken: 'refresh-2' }
+    mockDbFrom.mockReturnValue({ where: mockWhere })
+    mockWhere.mockReturnValue({ limit: mockLimit })
+    mockLimit.mockResolvedValue([read])
+    mockDeleteWhere.mockReturnValue({ returning: vi.fn().mockResolvedValue([deleted]) })
+
+    const res = await app.request('http://localhost/api/remote-mcps/mcp-1', { method: 'DELETE' })
+
+    expect(res.status).toBe(200)
+    await vi.waitFor(() => expect(mockRevokeMcpTokens).toHaveBeenCalledExactlyOnceWith(deleted))
+  })
+
+  it('revokes nothing when another request deleted the row first', async () => {
+    mockDbFrom.mockReturnValue({ where: mockWhere })
+    mockWhere.mockReturnValue({ limit: mockLimit })
+    mockLimit.mockResolvedValue([{ id: 'mcp-1', name: 'Calendar', authType: 'oauth' }])
+    mockDeleteWhere.mockReturnValue({ returning: vi.fn().mockResolvedValue([]) })
+
+    expect((await app.request('http://localhost/api/remote-mcps/mcp-1', { method: 'DELETE' })).status).toBe(200)
+    expect(mockRevokeMcpTokens).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a manual token', { authType: 'bearer', accessToken: 'manual-token' }, true],
+    ['no auth', { authType: 'none' }, true],
+    ['a new token on the OAuth row', { accessToken: 'manual-token' }, true],
+    ['a different server', { url: 'https://other.example.com' }, true],
+    ['a rename', { name: 'Renamed' }, false],
+  ] as const)('on PATCH with %s, replaces the OAuth grant only when its target, token or auth type changes', async (_name, patch, replaces) => {
+    const existing = { id: 'mcp-1', name: 'Calendar', url: 'https://mcp.example.com', authType: 'oauth', refreshToken: 'refresh-1' }
+    mockDbFrom.mockReturnValue({ where: mockWhere })
+    mockWhere.mockReturnValue({ limit: mockLimit })
+    mockLimit.mockResolvedValue([existing])
+    mockSet.mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) })
+
+    const res = await app.request('http://localhost/api/remote-mcps/mcp-1', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    })
+
+    expect(res.status).toBe(200)
+    if (replaces) {
+      expect(mockReplaceOAuthGrant).toHaveBeenCalledExactlyOnceWith('mcp-1', expect.objectContaining(patch), existing)
+      expect(mockSet).not.toHaveBeenCalled()
+    } else {
+      expect(mockReplaceOAuthGrant).not.toHaveBeenCalled()
+      expect(mockSet.mock.calls.at(-1)![0]).not.toHaveProperty('refreshToken')
+    }
   })
 })
 

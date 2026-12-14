@@ -24,6 +24,9 @@ import { logAuditEvent } from '@shared/lib/services/audit-log-service'
 import { validateMcpDiscoveryUrl } from '@shared/lib/utils/url-safety'
 import { discoverTools, McpDiscoveryError } from '@shared/lib/mcp/discover-tools'
 import { withMcpAccessToken } from '@shared/lib/mcp/account-connection'
+import { revokeMcpTokens } from '@shared/lib/mcp/oauth-revocation'
+import { replaceOAuthGrant } from '@shared/lib/mcp/oauth-grant'
+import { background } from '@shared/lib/background'
 
 const isUnauthorizedDiscovery = (error: unknown) => error instanceof McpDiscoveryError && error.status === 401
 import {
@@ -585,29 +588,22 @@ remoteMcps.patch('/:id', Or(UsersMcpServer(), IsAdmin()), async (c) => {
     }
   }
 
-  const updates: Record<string, unknown> = { updatedAt: new Date() }
+  const updates: Partial<typeof remoteMcpServers.$inferInsert> = { updatedAt: new Date() }
   if (body.name !== undefined) updates.name = body.name.trim()
   if (body.url !== undefined) updates.url = body.url.trim()
   if (body.authType !== undefined) updates.authType = body.authType
   if (body.accessToken !== undefined) updates.accessToken = body.accessToken
-  // A replaced credential ends the OAuth grant: a later refresh must not bring the old account back.
-  const authType = body.authType ?? existing.authType
-  if (body.accessToken !== undefined || authType !== 'oauth') {
-    updates.refreshToken = null
-    updates.tokenExpiresAt = null
-  }
-  if (authType !== 'oauth') {
-    updates.oauthTokenEndpoint = null
-    updates.oauthClientId = null
-    updates.oauthClientSecret = null
-    updates.oauthResource = null
-  }
+  const changesTarget = updates.url !== undefined && updates.url !== existing.url
+  if (changesTarget && body.accessToken === undefined) updates.accessToken = null
   if (body.status !== undefined) updates.status = body.status
 
-  await db
-    .update(remoteMcpServers)
-    .set(updates)
-    .where(eq(remoteMcpServers.id, id))
+  const replacesGrant = existing.authType === 'oauth'
+    && (changesTarget || (body.authType !== undefined && body.authType !== 'oauth') || body.accessToken !== undefined)
+  if (replacesGrant) {
+    await replaceOAuthGrant(id, updates, existing)
+  } else {
+    await db.update(remoteMcpServers).set(updates).where(eq(remoteMcpServers.id, id))
+  }
 
   const [updated] = await db
     .select()
@@ -645,7 +641,9 @@ remoteMcps.delete('/:id', Or(UsersMcpServer(), IsAdmin()), async (c) => {
     console.warn(`Failed to resolve agents assigned MCP ${id} before delete:`, error)
   }
   const removedRules = await rulesAboutToBeRemoved({ kind: 'mcp', targetId: id })
-  await db.delete(remoteMcpServers).where(eq(remoteMcpServers.id, id))
+  // The grant as deleted, which a refresh may have replaced since the read above.
+  const [deleted] = await db.delete(remoteMcpServers).where(eq(remoteMcpServers.id, id)).returning()
+  if (deleted) background(revokeMcpTokens(deleted), { name: 'remote-mcps.revoke-deleted-tokens' })
   for (const rule of removedRules) await auditRuleChange('deleted', rule, { by: 'system', reason: 'mcp_deleted' }, getCurrentUserId(c))
   const liveRefresh = assignedAgentSlugs
     ? await syncRemoteMcpAgents(assignedAgentSlugs)

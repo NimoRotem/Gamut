@@ -7,11 +7,11 @@ import { createTestDatabase, type TestDatabase } from '../db/testing/create-test
 
 let testDb: AppDatabase
 let handle: TestDatabase
-const tokenEndpoint = vi.hoisted(() => vi.fn<(body: URLSearchParams) => Promise<Response>>())
+const tokenEndpoint = vi.hoisted(() => vi.fn<(body: URLSearchParams, headers?: Headers, url?: string) => Promise<Response>>())
 
 vi.mock('@shared/lib/db', () => ({ get db() { return testDb } }))
 vi.mock('./mcp-safe-fetch', () => ({
-  mcpSafeFetch: (_url: string, init: { body: URLSearchParams }) => tokenEndpoint(init.body),
+  mcpSafeFetch: (url: string, init: { body: URLSearchParams; headers: Headers }) => tokenEndpoint(init.body, new Headers(init.headers), url),
 }))
 vi.mock('../services/connection-sync-service', () => ({ resumeMcpReauthWaits: vi.fn(async () => {}) }))
 
@@ -415,5 +415,84 @@ describe('short-lived tokens (PR #2572 review)', () => {
     const next = (await resolveAccountMcpConnection('support-desk', 'mcp-1'))!
     expect(await next.authorization()).toEqual({ ok: true, accessToken: 'access-2' })
     expect(tokenEndpoint).toHaveBeenCalledOnce()
+  })
+})
+
+describe('client authentication on refresh (SUP-2027)', () => {
+  it('uses the method recorded at connect time', async () => {
+    await testDb.update(schema.remoteMcpServers).set({ oauthClientSecret: 'secret-1', oauthTokenAuthMethod: 'client_secret_basic' })
+      .where(eq(schema.remoteMcpServers.id, 'mcp-1'))
+    tokenEndpoint.mockResolvedValue(Response.json({ access_token: 'access-2' }))
+    const connection = (await resolveAccountMcpConnection('support-desk', 'mcp-1'))!
+
+    expect(await connection.authorization()).toEqual({ ok: true, accessToken: 'access-2' })
+    const [body, headers] = tokenEndpoint.mock.calls[0]
+    expect(headers!.get('Authorization')).toBe(`Basic ${Buffer.from('client-1:secret-1').toString('base64')}`)
+    expect(body.has('client_secret')).toBe(false)
+  })
+
+  it('keeps sending the secret in the body for connections saved before the method was recorded', async () => {
+    await testDb.update(schema.remoteMcpServers).set({ oauthClientSecret: 'secret-1' }).where(eq(schema.remoteMcpServers.id, 'mcp-1'))
+    tokenEndpoint.mockResolvedValue(Response.json({ access_token: 'access-2' }))
+    const connection = (await resolveAccountMcpConnection('support-desk', 'mcp-1'))!
+
+    await connection.authorization()
+    const [body, headers] = tokenEndpoint.mock.calls[0]
+    expect(headers!.has('Authorization')).toBe(false)
+    expect(body.get('client_id')).toBe('client-1')
+    expect(body.get('client_secret')).toBe('secret-1')
+  })
+})
+
+describe('a refresh that finishes after its grant is gone (SUP-2027)', () => {
+  const REVOKE = 'https://auth.example.com/revoke'
+
+  /** The token endpoint answers a new pair when told; the revocation endpoint answers at once. */
+  function refreshAnswersWhenTold(): () => void {
+    let answer = () => {}
+    tokenEndpoint.mockImplementation(async (_body, _headers, url) => {
+      if (url === REVOKE) return new Response(null, { status: 200 })
+      await new Promise<void>(resolve => { answer = resolve })
+      return Response.json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 })
+    })
+    return () => answer()
+  }
+
+  function revoked(): string[] {
+    return tokenEndpoint.mock.calls.filter(([, , url]) => url === REVOKE).map(([body]) => body.get('token')!)
+  }
+
+  beforeEach(async () => {
+    await testDb.update(schema.remoteMcpServers).set({ oauthRevocationEndpoint: REVOKE, oauthRevocationAuthMethod: 'none' })
+      .where(eq(schema.remoteMcpServers.id, 'mcp-1'))
+  })
+
+  it('does not hand out or keep the new pair of a server deleted mid-refresh, and revokes it', async () => {
+    const answer = refreshAnswersWhenTold()
+    const connection = (await resolveAccountMcpConnection('support-desk', 'mcp-1'))!
+    const request = connection.authorization()
+    await vi.waitFor(() => expect(tokenEndpoint).toHaveBeenCalledOnce())
+
+    await testDb.delete(schema.remoteMcpServers).where(eq(schema.remoteMcpServers.id, 'mcp-1'))
+    answer()
+
+    expect(await request).toMatchObject({ ok: false })
+    expect(await testDb.select().from(schema.remoteMcpServers)).toEqual([])
+    await vi.waitFor(() => expect(revoked()).toEqual(['refresh-2', 'access-2']))
+  })
+
+  it('keeps a manual token private from an in-flight request and revokes the new OAuth pair', async () => {
+    const answer = refreshAnswersWhenTold()
+    const connection = (await resolveAccountMcpConnection('support-desk', 'mcp-1'))!
+    const request = connection.authorization()
+    await vi.waitFor(() => expect(tokenEndpoint).toHaveBeenCalledOnce())
+
+    await testDb.update(schema.remoteMcpServers).set({ authType: 'bearer', accessToken: 'manual-token', refreshToken: null, tokenExpiresAt: null })
+      .where(eq(schema.remoteMcpServers.id, 'mcp-1'))
+    answer()
+
+    expect(await request).toEqual({ ok: false })
+    expect(await server()).toMatchObject({ accessToken: 'manual-token', refreshToken: null, status: 'active' })
+    await vi.waitFor(() => expect(revoked()).toEqual(['refresh-2', 'access-2']))
   })
 })

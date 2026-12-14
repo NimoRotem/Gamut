@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { MCP_TOKEN_AUTH_METHODS } from './oauth-client-auth'
 
 /**
  * How a callback's `iss` is checked (RFC 9207). Not secret: a callback is
@@ -44,10 +45,21 @@ export const mcpOAuthExchangeSchema = z.object({
   resource: z.string().min(1),
   clientId: z.string().min(1),
   clientSecret: z.string().min(1).optional(),
+  /** Absent on flows started before it was recorded: the secret then goes in the body. */
+  tokenAuthMethod: z.enum(MCP_TOKEN_AUTH_METHODS).optional(),
+  /** RFC 7009 endpoint, kept with the connection so its tokens can be revoked when it is deleted. Always HTTPS. */
+  revocationEndpoint: z.string().min(1).optional(),
+  /** Chosen from the revocation endpoint's own list, not the token endpoint's. */
+  revocationAuthMethod: z.enum(MCP_TOKEN_AUTH_METHODS).optional(),
   codeVerifier: z.string().min(1),
   /** Where the credentials go: the server being re-authorized, or a new one created by the callback. */
   target: z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('existing'), mcpId: z.string().min(1) }),
+    z.object({
+      kind: z.literal('existing'),
+      mcpId: z.string().min(1),
+      /** Written on the server when the flow starts; a later start replaces it, and this flow may then no longer write. */
+      flowId: z.string().min(1),
+    }),
     z.object({
       kind: z.literal('new'),
       name: z.string(),

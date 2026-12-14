@@ -8,6 +8,9 @@ import { resumeMcpReauthWaits } from '../services/connection-sync-service'
 import { resolveMcpPolicy } from '../proxy/policy-resolver'
 import { awaitReauth } from '../proxy/reauth-request'
 import { mcpSafeFetch } from './mcp-safe-fetch'
+import { applyTokenClientAuth } from './oauth-client-auth'
+import { revokeMcpTokens } from './oauth-revocation'
+import { background } from '../background'
 import { mcpRefreshResponseSchema, parseCachedMcpTools } from './connection-schema'
 import type { McpToolInfo } from './types'
 import type { McpAccessResult, McpAuthorization, McpConnection, McpInvocation, McpRecoveryResult, McpUnauthorizedRefresh } from './connection-types'
@@ -348,7 +351,12 @@ function refusesGrant(status: number): boolean {
   return status === 400 || status === 401
 }
 
-/** Attempt to refresh an expired OAuth token. */
+/**
+ * Attempt to refresh an expired OAuth token. The new pair is stored only while
+ * the server still holds the refresh token that was spent: a server deleted,
+ * reconnected or given a manual token meanwhile keeps what it has now, and the
+ * pair nobody holds is revoked.
+ */
 async function tryRefreshToken(mcp: RemoteMcpServer): Promise<RefreshOutcome> {
   if (!mcp.refreshToken || !mcp.oauthTokenEndpoint || !mcp.oauthClientId) {
     return REFUSED
@@ -358,18 +366,16 @@ async function tryRefreshToken(mcp: RemoteMcpServer): Promise<RefreshOutcome> {
     const body = new URLSearchParams({
       grant_type: 'refresh_token',
       refresh_token: mcp.refreshToken,
-      client_id: mcp.oauthClientId,
     })
-    if (mcp.oauthClientSecret) {
-      body.set('client_secret', mcp.oauthClientSecret)
-    }
     if (mcp.oauthResource) {
       body.set('resource', mcp.oauthResource)
     }
+    const headers = new Headers({ 'Content-Type': 'application/x-www-form-urlencoded' })
+    applyTokenClientAuth(mcp.oauthTokenAuthMethod, { clientId: mcp.oauthClientId, clientSecret: mcp.oauthClientSecret }, headers, body)
 
     const res = await mcpSafeFetch(mcp.oauthTokenEndpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      headers,
       body,
       signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
     })
@@ -386,11 +392,12 @@ async function tryRefreshToken(mcp: RemoteMcpServer): Promise<RefreshOutcome> {
       ? new Date(now.getTime() + data.expires_in * 1000)
       : null
 
+    const refreshToken = data.refresh_token || mcp.refreshToken
     const written = await db
       .update(remoteMcpServers)
       .set({
         accessToken: data.access_token,
-        refreshToken: data.refresh_token || mcp.refreshToken,
+        refreshToken,
         tokenExpiresAt: expiresAt,
         status: 'active',
         errorMessage: null,
@@ -399,7 +406,10 @@ async function tryRefreshToken(mcp: RemoteMcpServer): Promise<RefreshOutcome> {
       .where(sameGrant(mcp))
       .run()
     // Deleted or replaced while the provider answered: the new pair belongs to no connection.
-    if (!changesOf(written)) return SUPERSEDED
+    if (!changesOf(written)) {
+      background(revokeMcpTokens({ ...mcp, accessToken: data.access_token, refreshToken }), { name: 'mcp-refresh.revoke-orphaned-grant' })
+      return SUPERSEDED
+    }
 
     await resumeMcpReauthWaits(mcp.id)
 

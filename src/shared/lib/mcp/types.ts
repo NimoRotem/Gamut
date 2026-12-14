@@ -19,6 +19,9 @@ export interface OAuthMetadata {
   code_challenge_methods_supported?: string[]
   scopes_supported?: string[]
   authorization_response_iss_parameter_supported?: boolean
+  token_endpoint_auth_methods_supported?: string[]
+  revocation_endpoint?: string
+  revocation_endpoint_auth_methods_supported?: string[]
 }
 
 export interface OAuthTokenResponse {

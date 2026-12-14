@@ -793,6 +793,14 @@ export const remoteMcpServers = sqliteTable('remote_mcp_servers', {
   oauthClientId: text('oauth_client_id'),
   oauthClientSecret: text('oauth_client_secret'),
   oauthResource: text('oauth_resource'),
+  /** How the client authenticates at the token endpoint; null means the secret, if any, goes in the body. */
+  oauthTokenAuthMethod: text('oauth_token_auth_method', { enum: ['client_secret_basic', 'client_secret_post', 'none'] }),
+  oauthRevocationEndpoint: text('oauth_revocation_endpoint'),
+  oauthRevocationAuthMethod: text('oauth_revocation_auth_method', { enum: ['client_secret_basic', 'client_secret_post', 'none'] }),
+  /** The authorization server the client registration and grant belong to. */
+  oauthIssuer: text('oauth_issuer'),
+  /** The latest sign-in started for this server; only its callback may replace the grant. */
+  oauthPendingFlowId: text('oauth_pending_flow_id'),
 
   // Server metadata (cached from discovery)
   toolsJson: text('tools_json'),

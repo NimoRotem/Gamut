@@ -1,7 +1,10 @@
 import crypto from 'crypto'
 import { db } from '@shared/lib/db'
-import { remoteMcpServers } from '@shared/lib/db/schema'
-import { eq } from 'drizzle-orm'
+import { remoteMcpServers, type RemoteMcpServer } from '@shared/lib/db/schema'
+import { and, eq } from 'drizzle-orm'
+import { applyTokenClientAuth, chooseClientAuthMethod } from './oauth-client-auth'
+import { revokeMcpTokens, safeRevocationEndpoint } from './oauth-revocation'
+import { background } from '@shared/lib/background'
 import { mcpSafeFetch } from '@shared/lib/mcp/mcp-safe-fetch'
 import { statelessRequest } from '@shared/lib/mcp/discover-tools'
 import { validateMcpDiscoveryUrl } from '@shared/lib/utils/url-safety'
@@ -273,7 +276,7 @@ export async function registerDynamicClient(
   registrationEndpoint: string,
   redirectUri: string,
   clientName: string,
-): Promise<{ clientId: string; clientSecret?: string; scope?: string }> {
+): Promise<{ clientId: string; clientSecret?: string; scope?: string; tokenEndpointAuthMethod?: string }> {
   let res: Response
   try {
     res = await mcpSafeFetch(registrationEndpoint, {
@@ -299,7 +302,7 @@ export async function registerDynamicClient(
     )
   }
 
-  let data: { client_id: string; client_secret?: string; scope?: string }
+  let data: { client_id: string; client_secret?: string; scope?: string; token_endpoint_auth_method?: string }
   try {
     data = await res.json()
   } catch {
@@ -307,7 +310,12 @@ export async function registerDynamicClient(
       'The authorization server returned an invalid client registration response',
     )
   }
-  return { clientId: data.client_id, clientSecret: data.client_secret, scope: data.scope }
+  return {
+    clientId: data.client_id,
+    clientSecret: data.client_secret,
+    scope: data.scope,
+    tokenEndpointAuthMethod: data.token_endpoint_auth_method,
+  }
 }
 
 function isCustomSchemeRedirect(redirectUri: string): boolean {
@@ -386,7 +394,7 @@ async function registerDynamicClientWithFallback(
   clientName: string,
   authorizationEndpoint: string,
   resource?: string,
-): Promise<{ clientId: string; clientSecret?: string; scope?: string; redirectUri: string }> {
+): Promise<{ clientId: string; clientSecret?: string; scope?: string; tokenEndpointAuthMethod?: string; redirectUri: string }> {
   let lastError: McpOAuthSetupError | undefined
   for (let i = 0; i < redirectCandidates.length; i++) {
     const redirectUri = redirectCandidates[i]
@@ -459,10 +467,13 @@ function pendingFlowDescriptor(options: {
   resource: string
   clientId: string
   clientSecret?: string
+  registeredAuthMethod?: string
   codeVerifier: string
   target: McpOAuthExchange['target']
 }): Omit<PendingMcpOAuthFlow, 'state'> {
   const { metadata } = options
+  const client = { clientId: String(options.clientId), clientSecret: options.clientSecret, registeredMethod: options.registeredAuthMethod }
+  const revocationEndpoint = safeRevocationEndpoint(metadata.revocation_endpoint)
   return {
     issuer: {
       expected: typeof metadata.issuer === 'string' && metadata.issuer ? metadata.issuer : undefined,
@@ -479,6 +490,11 @@ function pendingFlowDescriptor(options: {
       resource: options.resource,
       clientId: String(options.clientId),
       clientSecret: options.clientSecret ? String(options.clientSecret) : undefined,
+      tokenAuthMethod: chooseClientAuthMethod(client, metadata.token_endpoint_auth_methods_supported),
+      ...(revocationEndpoint ? {
+        revocationEndpoint,
+        revocationAuthMethod: chooseClientAuthMethod(client, metadata.revocation_endpoint_auth_methods_supported),
+      } : {}),
       codeVerifier: options.codeVerifier,
       target: options.target,
     },
@@ -513,6 +529,20 @@ export async function validateAndConsumeOAuthErrorResponse(
  * Initiate an OAuth flow for a remote MCP server.
  * Returns the authorization URL to redirect the user to.
  */
+/**
+ * The method a stored client registered with, kept on reconnect while the
+ * issuer is the same. A client saved before methods were recorded sent its
+ * secret in the body, so it keeps doing that.
+ */
+function storedClientAuthMethod(
+  existing: Pick<RemoteMcpServer, 'oauthIssuer' | 'oauthTokenAuthMethod' | 'oauthClientSecret'>,
+  metadata: OAuthMetadata,
+): string | undefined {
+  if (existing.oauthIssuer && existing.oauthIssuer !== metadata.issuer) return undefined
+  if (existing.oauthTokenAuthMethod) return existing.oauthTokenAuthMethod
+  return existing.oauthClientSecret ? 'client_secret_post' : undefined
+}
+
 /**
  * Pick the redirect to send when the caller supplied its own client_id.
  *
@@ -575,6 +605,7 @@ export async function initiateOAuthFlow(
   let clientId: string | undefined
   let clientSecret: string | undefined
   let registeredScope: string | undefined
+  let registeredAuthMethod: string | undefined
   // Redirect actually used on the authorization + token requests. Defaults to the
   // preferred candidate; dynamic registration may switch it to a fallback the AS
   // accepts (e.g. an http loopback URL when the custom app scheme is rejected),
@@ -608,6 +639,7 @@ export async function initiateOAuthFlow(
       clientId = registration.clientId
       clientSecret = registration.clientSecret
       registeredScope = registration.scope
+      registeredAuthMethod = registration.tokenEndpointAuthMethod
       redirectUri = registration.redirectUri
     } catch (error) {
       if (!(error instanceof McpOAuthSetupError)) throw error
@@ -615,6 +647,7 @@ export async function initiateOAuthFlow(
         // Registration failed unexpectedly — fall back to the stored client.
         clientId = existing.oauthClientId
         clientSecret = existing.oauthClientSecret || undefined
+        registeredAuthMethod = storedClientAuthMethod(existing, metadata)
       } else {
         throw error
       }
@@ -622,6 +655,7 @@ export async function initiateOAuthFlow(
   } else if (existing?.oauthClientId) {
     clientId = existing.oauthClientId
     clientSecret = existing.oauthClientSecret || undefined
+    registeredAuthMethod = storedClientAuthMethod(existing, metadata)
   }
 
   if (!clientId) {
@@ -635,17 +669,10 @@ export async function initiateOAuthFlow(
   const { codeVerifier, codeChallenge } = generatePKCE()
   const state = crypto.randomBytes(16).toString('hex')
 
-  // Store OAuth metadata in the MCP server record
-  await db
-    .update(remoteMcpServers)
-    .set({
-      oauthTokenEndpoint: metadata.token_endpoint,
-      oauthClientId: clientId,
-      oauthClientSecret: clientSecret || null,
-      oauthResource: resource,
-      updatedAt: new Date(),
-    })
-    .where(eq(remoteMcpServers.id, mcpId))
+  // The grant is written whole by the callback. Until then the server keeps
+  // its current one, and only this flow's id marks it as the latest started.
+  const flowId = crypto.randomUUID()
+  await db.update(remoteMcpServers).set({ oauthPendingFlowId: flowId }).where(eq(remoteMcpServers.id, mcpId))
 
   // Store flow state for the callback, which may reach another process.
   await savePendingFlow(state, pendingFlowDescriptor({
@@ -656,8 +683,9 @@ export async function initiateOAuthFlow(
     resource,
     clientId,
     clientSecret,
+    registeredAuthMethod,
     codeVerifier,
-    target: { kind: 'existing', mcpId },
+    target: { kind: 'existing', mcpId, flowId },
   }))
 
   // Build authorization URL
@@ -735,6 +763,7 @@ export async function initiateNewServerOAuth(
   let clientId: string | undefined
   let clientSecret: string | undefined
   let registeredScope: string | undefined
+  let registeredAuthMethod: string | undefined
   // Redirect actually used on the authorization + token requests. Defaults to the
   // preferred candidate; dynamic registration may switch it to a fallback the AS
   // accepts (e.g. an http loopback URL when the custom app scheme is rejected),
@@ -756,6 +785,7 @@ export async function initiateNewServerOAuth(
     clientId = registration.clientId
     clientSecret = registration.clientSecret
     registeredScope = registration.scope
+    registeredAuthMethod = registration.tokenEndpointAuthMethod
     redirectUri = registration.redirectUri
   }
 
@@ -777,6 +807,7 @@ export async function initiateNewServerOAuth(
     resource,
     clientId,
     clientSecret,
+    registeredAuthMethod,
     codeVerifier,
     target: { kind: 'new', name, url: mcpUrl, userId: userId || undefined },
   }))
@@ -832,19 +863,17 @@ async function exchangeAuthorizationCode(
     grant_type: 'authorization_code',
     code,
     redirect_uri: exchange.redirectUri,
-    client_id: exchange.clientId,
     code_verifier: exchange.codeVerifier,
     resource: exchange.resource,
   })
-  if (exchange.clientSecret) {
-    body.set('client_secret', exchange.clientSecret)
-  }
+  const headers = new Headers({ 'Content-Type': 'application/x-www-form-urlencoded' })
+  applyTokenClientAuth(exchange.tokenAuthMethod, { clientId: exchange.clientId, clientSecret: exchange.clientSecret }, headers, body)
 
   let res: Response
   try {
     res = await mcpSafeFetch(exchange.tokenEndpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      headers,
       body,
       signal: AbortSignal.timeout(MCP_OAUTH_EXCHANGE_TIMEOUT_MS),
     })
@@ -884,53 +913,61 @@ function describeSaveError(error: unknown): string {
   return error instanceof Error ? error.name : 'unknown error'
 }
 
-/** Writes the tokens to the server row they belong to, creating it for a new server. */
+/**
+ * Writes the flow's whole grant (client, endpoints, methods, issuer, tokens)
+ * to the server row, creating it for a new server. An existing server is
+ * written only while this is still its latest started flow; null when a later
+ * start replaced it or the server was deleted, and the row is left as it was.
+ */
 async function saveConnectionCredentials(
-  exchange: McpOAuthExchange,
+  flow: PendingMcpOAuthFlow,
   tokens: McpOAuthTokenResponse,
-): Promise<string> {
+): Promise<string | null> {
+  const { exchange } = flow
   const now = new Date()
   const expiresIn = tokens.expires_in === null || tokens.expires_in === undefined ? Number.NaN : Number(tokens.expires_in)
   const expiresAt = Number.isFinite(expiresIn) && expiresIn > 0
     ? new Date(now.getTime() + expiresIn * 1000)
     : null
+  const grant = {
+    authType: 'oauth' as const,
+    accessToken: tokens.access_token,
+    refreshToken: tokens.refresh_token || null,
+    tokenExpiresAt: expiresAt,
+    oauthTokenEndpoint: exchange.tokenEndpoint,
+    oauthClientId: exchange.clientId,
+    oauthClientSecret: exchange.clientSecret || null,
+    oauthResource: exchange.resource,
+    oauthTokenAuthMethod: exchange.tokenAuthMethod ?? null,
+    oauthRevocationEndpoint: exchange.revocationEndpoint ?? null,
+    oauthRevocationAuthMethod: exchange.revocationAuthMethod ?? null,
+    oauthIssuer: flow.issuer.expected ?? null,
+    status: 'active' as const,
+    updatedAt: now,
+  }
 
   if (exchange.target.kind === 'new') {
-    // New server: INSERT with tokens
     const id = crypto.randomUUID()
     await db.insert(remoteMcpServers).values({
       id,
       name: exchange.target.name,
       url: exchange.target.url,
       userId: exchange.target.userId,
-      authType: 'oauth',
-      accessToken: tokens.access_token,
-      refreshToken: tokens.refresh_token || null,
-      tokenExpiresAt: expiresAt,
-      oauthTokenEndpoint: exchange.tokenEndpoint,
-      oauthClientId: exchange.clientId,
-      oauthClientSecret: exchange.clientSecret || null,
-      oauthResource: exchange.resource,
-      status: 'active',
+      ...grant,
       createdAt: now,
-      updatedAt: now,
     })
     return id
   }
 
-  // Existing server: UPDATE with tokens
-  await db
+  const [saved] = await db
     .update(remoteMcpServers)
-    .set({
-      accessToken: tokens.access_token,
-      refreshToken: tokens.refresh_token || null,
-      tokenExpiresAt: expiresAt,
-      status: 'active',
-      errorMessage: null,
-      updatedAt: now,
-    })
-    .where(eq(remoteMcpServers.id, exchange.target.mcpId))
-  return exchange.target.mcpId
+    .set({ ...grant, errorMessage: null, oauthPendingFlowId: null })
+    .where(and(
+      eq(remoteMcpServers.id, exchange.target.mcpId),
+      eq(remoteMcpServers.oauthPendingFlowId, exchange.target.flowId),
+    ))
+    .returning({ id: remoteMcpServers.id })
+  return saved?.id ?? null
 }
 
 /**
@@ -976,8 +1013,22 @@ export async function completeOAuthFlow(
   }
 
   try {
-    const mcpId = await saveConnectionCredentials(claim.flow.exchange, tokens)
-    return { success: true, mcpId, ...delivery }
+    const mcpId = await saveConnectionCredentials(claim.flow, tokens)
+    if (mcpId) return { success: true, mcpId, ...delivery }
+    // Nothing holds these tokens, so they are given back to the provider.
+    const { exchange } = claim.flow
+    background(revokeMcpTokens({
+      id: exchange.target.kind === 'existing' ? exchange.target.mcpId : 'new',
+      authType: 'oauth',
+      accessToken: tokens.access_token,
+      refreshToken: tokens.refresh_token || null,
+      oauthRevocationEndpoint: exchange.revocationEndpoint ?? null,
+      oauthRevocationAuthMethod: exchange.revocationAuthMethod ?? null,
+      oauthClientId: exchange.clientId,
+      oauthClientSecret: exchange.clientSecret ?? null,
+    }), { name: 'mcp-oauth.revoke-superseded-grant' })
+    console.error('[mcp/oauth] A later sign-in replaced this one, or the server was deleted; the tokens are dropped')
+    return { success: false, error: 'A newer sign-in for this connection replaced this one. Finish that one, or start the connection again', ...delivery }
   } catch (error) {
     console.error('[mcp/oauth] Could not save the connection:', describeSaveError(error))
     return { success: false, error: 'Could not save the connection. Start the connection again', ...delivery }

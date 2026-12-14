@@ -30,6 +30,7 @@ vi.mock('@shared/lib/db/schema', () => ({
 
 vi.mock('drizzle-orm', () => ({
   eq: (col: string, val: string) => ({ col, val }),
+  and: (...conditions: unknown[]) => ({ and: conditions }),
 }))
 
 // Mock global fetch
@@ -644,7 +645,9 @@ describe('oauth', () => {
       mockLimit.mockResolvedValue([
         { oauthClientId: 'existing-client-id', oauthClientSecret: null },
       ])
-      mockSet.mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) })
+      mockSet.mockReturnValue({
+        where: vi.fn(() => Object.assign(Promise.resolve(undefined), { returning: vi.fn().mockResolvedValue([{ id: 'mcp-1' }]) })),
+      })
 
       const initiated = await initiateOAuthFlow(
         'mcp-1',
@@ -827,10 +830,9 @@ describe('oauth', () => {
       // Verify no dynamic registration call was issued (only the 3 discovery fetches)
       expect(mockFetch.mock.calls.length).toBe(fetchCallCountBefore + 3)
 
-      // Verify the override credentials get persisted to the DB record
-      const updateArgs = mockSet.mock.calls[mockSet.mock.calls.length - 1][0]
-      expect(updateArgs.oauthClientId).toBe('override-client-id')
-      expect(updateArgs.oauthClientSecret).toBe('override-client-secret')
+      // The start marks only the flow; the client is saved with the grant by the callback.
+      expect(mockSet).toHaveBeenCalledTimes(1)
+      expect(Object.keys(mockSet.mock.calls[0][0])).toEqual(['oauthPendingFlowId'])
     })
 
     it('returns null when S256 is not supported and methods are specified', async () => {
