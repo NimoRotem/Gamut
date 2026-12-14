@@ -47,8 +47,6 @@ function readableFetchError(err: unknown): unknown {
 export class ParallelWebProvider extends BaseWebProvider {
   readonly id: WebProviderId = 'parallel'
   readonly name = 'Parallel'
-  protected readonly settingsKeyField = undefined
-  protected readonly envVarName = undefined
 
   async validateKey(): Promise<{ valid: boolean; error?: string }> {
     return { valid: false, error: 'Parallel Search MCP does not require an API key.' }

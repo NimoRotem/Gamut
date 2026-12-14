@@ -8,6 +8,8 @@ export {
   findWebProvider,
   getActiveWebProvider,
   getWebProvider,
+  hasWebProviderKey,
+  webProviderKeyStatusesFrom,
   resolveEffectiveWebVendor,
   resolveEffectiveWebVendorFrom,
 } from './web-provider-factory'
