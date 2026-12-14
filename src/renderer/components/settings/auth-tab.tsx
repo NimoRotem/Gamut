@@ -228,20 +228,6 @@ export function AuthTab({ hideLocalAuthSections = false }: AuthTabProps) {
                   />
                 }
               />
-              <SettingRow
-                name="Social sign-in"
-                help="The sign-in providers themselves are configured separately."
-                htmlFor="allow-social-auth"
-                right={
-                  <Switch
-                    id="allow-social-auth"
-                    data-testid="auth-allow-social"
-                    checked={auth.allowSocialAuth ?? false}
-                    onCheckedChange={(checked) => updateAuth({ allowSocialAuth: checked })}
-                    disabled={isLoading}
-                  />
-                }
-              />
             </SettingsCard>
           </SettingsSection>
 

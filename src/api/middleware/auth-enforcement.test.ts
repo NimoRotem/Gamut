@@ -18,7 +18,6 @@ vi.mock('@shared/lib/config/settings', () => ({
     requireAdminApproval: true,
     defaultUserRole: 'member',
     allowLocalAuth: true,
-    allowSocialAuth: false,
     passwordMinLength: 12,
     passwordMaxLength: 128,
     passwordRequireComplexity: true,

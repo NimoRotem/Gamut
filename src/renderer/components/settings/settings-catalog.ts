@@ -118,7 +118,7 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
     shownTo: authAdmins,
     keywords: [
       'Authentication', 'Security', 'Sign-up', 'Who can sign up', 'Signup mode',
-      'Social sign-in', 'Social login', 'Email and password sign-in', 'Minimum password length',
+      'Email and password sign-in', 'Email login', 'Minimum password length',
       'Sign out after idle minutes', 'Longest session', 'Max concurrent sessions',
       'Failed sign-ins before lockout', 'Role for new users',
       'Password policy', 'Lockout', 'Session timeout', 'Trusted origins',

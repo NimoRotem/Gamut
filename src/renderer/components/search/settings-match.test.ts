@@ -145,6 +145,7 @@ describe('the settings pages are worth searching', () => {
       ['needs your input', 'notifications', 'Agent needs your input'],
       ['who can sign up', 'auth', 'Who can sign up'],
       ['role for new users', 'auth', 'Role for new users'],
+      ['email login', 'auth', 'Email login'],
       ['open tabs', 'browser', 'Max open tabs per agent'],
       ['without a visible window', 'browser', 'Run Chrome without a visible window'],
       ['pointer and keyboard', 'computer-use', 'Let agents take your pointer and keyboard'],
