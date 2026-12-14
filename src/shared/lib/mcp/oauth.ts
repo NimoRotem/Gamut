@@ -527,6 +527,23 @@ function redirectForSuppliedClient(redirectCandidates: string[], fallback: strin
   return redirectCandidates.find((candidate) => /^https?:/i.test(candidate)) ?? fallback
 }
 
+/**
+ * MCP auth spec "Refresh Tokens" (SEP-2207): resource servers never list
+ * `offline_access`, so OIDC servers like Amplitude's (Ory Hydra) issue no
+ * refresh token unless the client adds it from the AS metadata. OIDC Core
+ * §11 has the AS ignore it without `prompt=consent`. With no scope selected
+ * nothing is added: a lone `offline_access` would replace the AS's default
+ * scopes and yield a token that can't call the server.
+ */
+export function withOfflineAccess(
+  scope: string | undefined,
+  authServerScopes: string[] | undefined,
+): { scope?: string; prompt?: 'consent' } {
+  if (!scope || !authServerScopes?.includes('offline_access')) return { scope }
+  if (scope.split(/\s+/).includes('offline_access')) return { scope }
+  return { scope: `${scope} offline_access`, prompt: 'consent' }
+}
+
 export async function initiateOAuthFlow(
   mcpId: string,
   mcpUrl: string,
@@ -668,9 +685,15 @@ export async function initiateOAuthFlow(
   // Servers like Robinhood challenge no scope and their DCR echoes none, so we
   // fall to (3) and send scopes_supported (["internal"]); without any scope the
   // AS ignores the request and bounces the user back with no consent screen.
-  const scope = challengeScope || registeredScope || scopesSupported?.join(' ')
+  const { scope, prompt } = withOfflineAccess(
+    challengeScope || registeredScope || scopesSupported?.join(' '),
+    metadata.scopes_supported,
+  )
   if (scope) {
     authUrl.searchParams.set('scope', scope)
+  }
+  if (prompt) {
+    authUrl.searchParams.set('prompt', prompt)
   }
 
   return {
@@ -782,9 +805,15 @@ export async function initiateNewServerOAuth(
   // Servers like Robinhood challenge no scope and their DCR echoes none, so we
   // fall to (3) and send scopes_supported (["internal"]); without any scope the
   // AS ignores the request and bounces the user back with no consent screen.
-  const scope = challengeScope || registeredScope || scopesSupported?.join(' ')
+  const { scope, prompt } = withOfflineAccess(
+    challengeScope || registeredScope || scopesSupported?.join(' '),
+    metadata.scopes_supported,
+  )
   if (scope) {
     authUrl.searchParams.set('scope', scope)
+  }
+  if (prompt) {
+    authUrl.searchParams.set('prompt', prompt)
   }
 
   return { authorizationUrl: authUrl.toString(), state }
