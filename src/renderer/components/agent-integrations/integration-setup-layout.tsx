@@ -10,14 +10,6 @@ import { Textarea } from '@renderer/components/ui/textarea'
 
 // The pieces a setup's steps are made of. The frame they sit in is `IntegrationSetupWizard`.
 
-/** An optional extra with its own button, e.g. an icon to download. */
-export function IntegrationSetupAside({ action, children }: { action: ReactNode; children: ReactNode }) {
-  return <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-    <p className="min-w-0 flex-1 basis-56 text-xs leading-relaxed text-muted-foreground [&_strong]:font-normal [&_strong]:text-foreground">{children}</p>
-    {action}
-  </div>
-}
-
 /** A step's instructions as numbered parts, each short enough to follow at a glance. Falsy entries are skipped. */
 export function IntegrationSetupList({ items }: { items: ReactNode[] }) {
   return <ol className="space-y-3">

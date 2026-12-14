@@ -335,6 +335,7 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
   }
 
   const policy = await checkCallerPolicy(caller, 'invoke', targetSlug, target.name, {
+    toolUseId: input.callerToolUseId,
     preview: prompt.slice(0, 200),
     fileTransfer: attachments.length ? { kind: 'send', paths: attachments } : undefined,
     savedDecision,

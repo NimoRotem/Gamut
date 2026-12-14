@@ -205,10 +205,11 @@ export interface UpdateSettingsError {
   status: number
 }
 
-export function useUpdateSettings() {
+export function useUpdateSettings(options?: { scope: { id: string } }) {
   const queryClient = useQueryClient()
 
   return useMutation<GlobalSettingsResponse, UpdateSettingsError, UpdateSettingsParams>({
+    scope: options?.scope,
     mutationFn: async (data) => {
       const res = await apiFetch('/api/settings?runningAgents=omit', {
         method: 'PUT',

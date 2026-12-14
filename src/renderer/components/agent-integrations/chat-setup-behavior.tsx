@@ -1,5 +1,6 @@
 import type { ChatProvider } from '@shared/lib/chat-integrations/config-schema'
-import { DEFAULT_SESSION_TIMEOUT_HOURS } from '@shared/lib/agent-integrations/public'
+import { DEFAULT_SESSION_TIMEOUT_HOURS, type PublicAgentIntegration } from '@shared/lib/agent-integrations/public'
+import { isPublicChatIntegration } from '@shared/lib/chat-integrations/public'
 import { IntegrationSetupToggle } from './integration-setup-layout'
 import { SessionTimeoutSelect } from './integration-settings-controls'
 
@@ -18,6 +19,18 @@ export interface ChatSetupBehaviorValue {
 
 export const DEFAULT_CHAT_SETUP_BEHAVIOR: ChatSetupBehaviorValue = {
   showToolCalls: false, sessionTimeout: DEFAULT_SESSION_TIMEOUT_HOURS, onlyMentioned: true, answerInThread: true, newSessionPerThread: true,
+}
+
+/** The options a setup left halfway was saved with; the defaults for a new one. */
+export function savedChatSetupBehavior(integration?: PublicAgentIntegration): ChatSetupBehaviorValue {
+  if (!integration || !isPublicChatIntegration(integration)) return DEFAULT_CHAT_SETUP_BEHAVIOR
+  const { settings } = integration
+  return {
+    showToolCalls: integration.showToolCalls, sessionTimeout: integration.sessionTimeout,
+    onlyMentioned: settings.onlyMentioned ?? DEFAULT_CHAT_SETUP_BEHAVIOR.onlyMentioned,
+    answerInThread: settings.answerInThread ?? DEFAULT_CHAT_SETUP_BEHAVIOR.answerInThread,
+    newSessionPerThread: settings.newSessionPerThread ?? DEFAULT_CHAT_SETUP_BEHAVIOR.newSessionPerThread,
+  }
 }
 
 /** Slack's channel behavior, as its stored config spells it. */

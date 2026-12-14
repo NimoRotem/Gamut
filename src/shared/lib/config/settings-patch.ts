@@ -30,6 +30,7 @@ import {
 import { customEnvVarsSchema } from '../container/reserved-env-vars'
 import { modelCatalogSettingsSchema } from '../llm-provider/model-catalog-schema'
 import { LLM_PROVIDER_IDS, type LlmProviderId } from '../llm-provider/provider-types'
+import { webProviderKey, type WebApiKeyProviderId } from '../web-provider/api-keys'
 import { WEB_PROVIDER_IDS } from '../web-provider/types'
 import { authNumberSettingsSchema } from './auth-number-settings'
 
@@ -147,6 +148,7 @@ export const apiKeySettingsPatchSchema = z.object({
   nangoSecretKey: z.string(),
   accountProviderUserId: z.string(),
   exaApiKey: z.string(),
+  contextApiKey: z.string().trim(),
   ydcApiKey: z.string(),
   tavilyApiKey: z.string(),
   firecrawlApiKey: z.string(),
@@ -274,12 +276,16 @@ interface ProviderDefaultModels {
   dashboardBuilderModel: string
 }
 
-export interface SettingsApplyContext {
+interface WebProviderContext {
+  hasWebProviderKey(id: WebApiKeyProviderId, settings: AppSettings): boolean
+}
+
+export interface SettingsApplyContext extends WebProviderContext {
   now: Date
   getProviderDefaultModels(provider: LlmProviderId): ProviderDefaultModels | undefined
 }
 
-export interface SettingsTransitionContext {
+export interface SettingsTransitionContext extends WebProviderContext {
   hasRunningAgents: boolean
   hostTotalMemoryBytes: number
   supportsCustomAgentImage(runner: ContainerRunner): boolean
@@ -423,7 +429,7 @@ export const appSettingsComponent = {
 export const apiKeySettingsComponent = {
   schema: apiKeySettingsPatchSchema,
 
-  apply({ before, patch }: ComponentApplyArgs<ApiKeySettingsPatch>): AppSettings {
+  apply({ before, patch, context }: ComponentApplyArgs<ApiKeySettingsPatch>): AppSettings {
     if (!patch) return before
 
     let apiKeys = before.apiKeys
@@ -433,10 +439,14 @@ export const apiKeySettingsComponent = {
       else apiKeys[field] = value
     }
 
-    return {
-      ...before,
-      apiKeys: apiKeys && Object.keys(apiKeys).length > 0 ? apiKeys : undefined,
+    const after = { ...before, apiKeys: apiKeys && Object.keys(apiKeys).length > 0 ? apiKeys : undefined }
+    // Only explicit removal of the last required key clears a pin. A simultaneous
+    // provider choice is applied next and validated against the merged keys.
+    const key = webProviderKey(before.webProvider)
+    if (key?.requiresApiKey && patch[key.field] === '' && !context.hasWebProviderKey(key.id, after)) {
+      delete after.webProvider
     }
+    return after
   },
 
   validate(_args: ComponentValidateArgs<ApiKeySettingsPatch>): SettingsProblem[] {
@@ -493,7 +503,11 @@ export const providerSettingsComponent = {
     }
   },
 
-  validate(_args: ComponentValidateArgs<ProviderSettingsPatch>): SettingsProblem[] {
+  validate({ patch, after, context }: ComponentValidateArgs<ProviderSettingsPatch>): SettingsProblem[] {
+    const key = webProviderKey(patch?.webProvider)
+    if (key?.requiresApiKey && !context.hasWebProviderKey(key.id, after)) {
+      return [{ status: 400, message: 'Add an API key before selecting this web provider.' }]
+    }
     return []
   },
 } satisfies SettingsComponent<typeof providerSettingsPatchSchema>

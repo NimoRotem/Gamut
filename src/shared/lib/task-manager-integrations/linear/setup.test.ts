@@ -218,12 +218,12 @@ describe('Linear identity lifecycle', () => {
     expect(fetchMock.mock.calls[0][0]).toBe('https://api.linear.app/oauth/revoke')
     expect(await getAgentIntegration(id)).toBeNull()
   })
-  it('exposes failed and expired attempts as reconnect needed and retries with saved credentials', async () => {
+  it('shows a failed first attempt as unfinished setup, keeps the dialog\'s failure state, and retries with saved credentials', async () => {
     const { id, state } = await setup()
     const normal = fetchMock.getMockImplementation()!
     fetchMock.mockResolvedValueOnce(new Response('private provider error', { status: 400 }))
     await expect(completeLinearSetup(state, 'bad-code')).rejects.toThrow('authorization failed')
-    expect(toPublicAgentIntegration((await getAgentIntegration(id))!)).toMatchObject({ reconnectRequired: true, hasCredentials: false,
+    expect(toPublicAgentIntegration((await getAgentIntegration(id))!)).toMatchObject({ reconnectRequired: false, hasCredentials: false,
       linear: { authorizationState: 'reconnect_needed', canReconnect: true } })
     expect(JSON.stringify(publicLinearIntegration((await getAgentIntegration(id))!))).not.toContain('private provider error')
     const retry = await authorizeLinearSetup(id, {})

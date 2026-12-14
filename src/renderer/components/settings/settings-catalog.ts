@@ -179,7 +179,7 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
   {
     id: 'web', label: 'Web Search', icon: 'search', group: 'Agent Capabilities',
     shownTo: admins,
-    keywords: ['Search provider', 'Web provider', 'Read pages with', 'Native WebFetch', 'Exa', 'You.com', 'Parallel', 'Tavily', 'Firecrawl', 'Keenable', 'API keys', 'Allowed sites', 'Blocked sites', 'Site rules'],
+    keywords: ['Search provider', 'Web provider', 'Read pages with', 'Native WebFetch', 'Exa', 'You.com', 'Parallel', 'Tavily', 'Firecrawl', 'Keenable', 'Context.dev', 'API keys', 'Allowed sites', 'Blocked sites', 'Site rules'],
   },
   {
     id: 'browser', label: 'Browser Use', icon: 'pointer', group: 'Agent Capabilities',

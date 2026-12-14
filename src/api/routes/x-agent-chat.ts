@@ -23,7 +23,7 @@ import { UndeliveredMessageError } from '@shared/lib/chat-integrations/chat-deli
 import type { AgentIntegration } from '@shared/lib/agent-integrations/agent-integration'
 import type { AgentIntegrationRecord, IntegrationTool } from '@shared/lib/agent-integrations/types'
 import { z } from 'zod'
-import { assertIntegrationAvailable, getIntegrationSetup, integrationSetupContext, prepareIntegrationSetup, setupError } from '@shared/lib/agent-integrations/setup'
+import { assertIntegrationAvailable, getIntegrationSetup, integrationSetupContext, pauseForAuthorization, prepareIntegrationSetup, setupError } from '@shared/lib/agent-integrations/setup'
 import { listAgentIntegrationProviders } from '@shared/lib/agent-integrations/agent-provider-listing'
 import { captureException } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
@@ -176,7 +176,7 @@ xAgentChat.post('/authorize', async (c) => {
     const context = await integrationSetupContext(found.integration.provider, c.req.raw, found.integration.agentSlug, await getAgentOwnerUserId(found.integration.agentSlug) ?? undefined)
     const result = await authorization.run(found.integration, authorization.inputSchema.parse(config ?? {}), context)
     // As in the owner's route: the account keeps running until there is a usable link.
-    await agentIntegrationManager.pauseIntegration(found.integration.id)
+    await pauseForAuthorization(found.integration)
     return c.json(result)
   } catch (error) {
     const failure = setupError(error)
@@ -202,6 +202,7 @@ xAgentChat.post('/complete-authorization', async (c) => {
     const result = await found.setup.callback({ state: query.state, code: query.code, error: query.error, parameters: query })
     // A further step in the provider (GitHub installs the app it just created).
     if (result.redirectUrl) return c.json({ status: 'continue', url: result.redirectUrl })
+    if (result.waiting) return c.json({ status: 'waiting' })
     if (result.cancelled || !result.integrationId) return c.json({ error: 'Authorization was cancelled' }, 400)
     if (result.integrationId !== found.integration.id) return c.json({ error: 'This authorization belongs to another integration' }, 400)
     await agentIntegrationManager.resumeIntegration(result.integrationId)

@@ -1,4 +1,4 @@
-import { useTurnAgentCalls, useWaitedOnAgentCalls } from '@renderer/hooks/use-turn-agent-calls'
+import { useAgentWaitActivity, useWaitedOnAgentCalls } from '@renderer/hooks/use-waited-on-agent-calls'
 import { useSession } from '@renderer/hooks/use-sessions'
 import { useSessionTray } from '@renderer/context/session-tray-context'
 import { useSessionSubagents } from '@renderer/hooks/use-session-subagents'
@@ -20,7 +20,7 @@ import { agentAvatarAccent } from '@shared/lib/types/agent-avatar-orbs'
 import { computerUsePreferences, type ComputerUseSettings } from '@shared/lib/computer-use/types'
 
 import { deriveTaskList, Todo } from '@shared/lib/utils/derive-task-list'
-import { ActivityCard, ActivityErrorCard, type ActivityAgentCall, type ActivitySubagentItem } from './activity-card'
+import { ActivityCard, ActivityErrorCard, type ActivitySubagentItem } from './activity-card'
 import { deriveActivityStatus } from './activity-orb'
 
 interface AgentActivityIndicatorProps {
@@ -81,16 +81,9 @@ export function AgentActivityIndicator({ sessionId, agentSlug }: AgentActivityIn
     (pendingUserRequests ?? []).some((r) => r.blocking && !r.autoApproved)
   const { data: messages } = useMessages(sessionId, agentSlug)
 
-  const turnCalls = useTurnAgentCalls(messages, agentSlug, sessionId, isActive)
   // The agents it waits on keep the card up, whichever turn invoked them: one row per session.
   const { data: session } = useSession(sessionId, agentSlug)
   const waitedOnCalls = useWaitedOnAgentCalls(messages, agentSlug, session?.waitingOn)
-  const sameCall = (a: ActivityAgentCall, b: ActivityAgentCall) => a.sessionId === b.sessionId && a.agent?.slug === b.agent?.slug
-  // Between turns, as on main, the last turn's calls are not shown: only the open waits.
-  const agentCalls = isActive ? [
-    ...waitedOnCalls.filter(waited => !turnCalls.some(call => sameCall(call, waited))),
-    ...turnCalls.map(call => waitedOnCalls.find(waited => sameCall(waited, call)) ?? call),
-  ] : waitedOnCalls
   const shown = isActive || waitedOnCalls.length > 0
 
   // Use activeStartTime from SSE (set when session_active fires) as primary source.
@@ -109,6 +102,8 @@ export function AgentActivityIndicator({ sessionId, agentSlug }: AgentActivityIn
   }, [activeStartTime, messages])
 
   const elapsed = useElapsedTimer(isActive ? timerStartTime : null)
+  const activeTurn = isActive ? JSON.stringify([agentSlug, sessionId, timerStartTime?.getTime()]) : null
+  const agentCalls = useAgentWaitActivity(waitedOnCalls, activeTurn)
 
   const { data: subagents } = useSessionSubagents(agentSlug, sessionId)
   const subagentRows: ActivitySubagentItem[] = (subagents?.entries ?? []).filter(entry => entry.activeSubagent || entry.waitingForChildren).map(entry => ({

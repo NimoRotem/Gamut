@@ -59,7 +59,8 @@ import { cloudflareAccountIdFrom } from '@shared/lib/decision/cloudflare-provide
 import {
   activeWebFetchProviderFrom,
   findWebProvider,
-  getWebProvider,
+  hasWebProviderKey,
+  webProviderKeyStatusesFrom,
   resolveEffectiveWebVendorFrom,
 } from '@shared/lib/web-provider'
 import { containerHost, hasRunningAgents as anyAgentRunning, runningAgentSlugs, stopAllAgents } from '@shared/lib/agent-actor'
@@ -371,11 +372,7 @@ async function buildSettingsResponse(
       nango: nangoApiKeyStatusFrom(appSettings),
       deepgram: getVoiceProvider('deepgram').apiKeyStatusFrom(appSettings),
       openai: getVoiceProvider('openai').apiKeyStatusFrom(appSettings),
-      exa: getWebProvider('exa').apiKeyStatusFrom(appSettings),
-      youcom: getWebProvider('youcom').apiKeyStatusFrom(appSettings),
-      tavily: getWebProvider('tavily').apiKeyStatusFrom(appSettings),
-      firecrawl: getWebProvider('firecrawl').apiKeyStatusFrom(appSettings),
-      keenable: getWebProvider('keenable').apiKeyStatusFrom(appSettings),
+      ...webProviderKeyStatusesFrom(appSettings),
       openaiDecision: getDecisionProvider('openai').apiKeyStatusFrom(appSettings),
       typesafe: getDecisionProvider('typesafe').apiKeyStatusFrom(appSettings),
       cloudflare: getDecisionProvider('cloudflare').apiKeyStatusFrom(appSettings),
@@ -455,6 +452,7 @@ settings.put(
 
         const after = applySettingsPatch(draft, body, {
           now,
+          hasWebProviderKey,
           getProviderDefaultModels: (provider) =>
             getLlmProvider(provider).getDefaultModels(before.modelCatalog),
         })
@@ -464,6 +462,7 @@ settings.put(
           after,
           patch: body,
           context: {
+            hasWebProviderKey,
             hasRunningAgents: running.length > 0,
             hostTotalMemoryBytes: os.totalmem(),
             supportsCustomAgentImage: (runner: ContainerRunner) =>

@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import type { ApiKeySettings } from '../config/settings'
 import { APP_VERSION } from '../config/version'
 import { NonRetryableError } from '../utils/retry'
 import { isUrlAllowed } from './allowed-sites'
@@ -138,8 +137,6 @@ function readableError(err: unknown, operation: 'search' | 'scrape', hasKey: boo
 export class FirecrawlWebProvider extends BaseWebProvider {
   readonly id: WebProviderId = 'firecrawl'
   readonly name = 'Firecrawl'
-  protected readonly settingsKeyField: keyof ApiKeySettings = 'firecrawlApiKey'
-  protected readonly envVarName = 'FIRECRAWL_API_KEY'
 
   async search(query: string, opts: WebSearchOptions, settings?: WebProviderSettings): Promise<WebSearchResponse> {
     const tbs = dateRange(opts)
