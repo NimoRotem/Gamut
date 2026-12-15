@@ -33,7 +33,13 @@ vi.mock('../middleware/auth', () => ({
 vi.mock('@shared/lib/auth/config', () => ({ getCurrentUserId: () => 'alice' }))
 vi.mock('@shared/lib/config/settings', () => ({ getSettings: async () => ({}) }))
 vi.mock('@shared/lib/agent-actor', () => ({
-  containerHost: { resourceLevels: async () => LEVELS },
+  containerHost: {
+    resourceLevels: () => LEVELS,
+    describeResourceLevels: async () => {
+      state.calls.push('describe')
+      return { levels: LEVELS, usesAppLimits: true }
+    },
+  },
   agents: {
     resourceLevel: async (slug: string) => state.saved.get(slug) ?? null,
     setResourceLevel: async (slug: string, levelId: string | null) => {
@@ -69,7 +75,7 @@ describe('PUT /api/agents/:id/resource-level', () => {
     const res = await pick('4c-8g')
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ levelId: '4c-8g', levels: LEVELS })
-    expect(state.calls).toEqual(['save 4c-8g', 'invalidate', 'audit'])
+    expect(state.calls).toEqual(['save 4c-8g', 'invalidate', 'audit', 'describe'])
   })
 
   it('finishes on a retry a change whose invalidate failed after the save', async () => {
@@ -80,7 +86,7 @@ describe('PUT /api/agents/:id/resource-level', () => {
 
     state.calls = []
     expect((await pick('4c-8g')).status).toBe(200)
-    expect(state.calls).toEqual(['invalidate', 'audit'])
+    expect(state.calls).toEqual(['invalidate', 'audit', 'describe'])
   })
 
   it('stores the default level as no pick', async () => {
@@ -89,7 +95,7 @@ describe('PUT /api/agents/:id/resource-level', () => {
     expect(state.saved.get('sales')).toBeNull()
   })
 
-  it('refuses a level the runtime does not list', async () => {
+  it('refuses an unknown level without probing capacity', async () => {
     expect((await pick('64c-512g')).status).toBe(400)
     expect(state.calls).toEqual([])
   })

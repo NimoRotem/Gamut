@@ -62,10 +62,11 @@ const SIZES = [
   { id: '8c-16g', cpu: 8, memory: '16g', warning: 'More than Docker has: 8 GB of memory, 4 CPUs.' },
 ]
 interface MockLevels {
+  usesAppLimits: boolean
   levels: { id: string; cpu: number; memory: string; warning?: string }[]
   capacity?: { cpu: number; memoryBytes: number; manage?: { label: string; url: string; hint: string } }
 }
-const mockResourceLevels = { data: { levels: [DEFAULT_LEVEL] } as MockLevels | undefined, isPending: false }
+const mockResourceLevels = { data: { usesAppLimits: true, levels: [DEFAULT_LEVEL] } as MockLevels | undefined, isPending: false }
 
 const mockStartRunner = {
   mutateAsync: vi.fn(),
@@ -129,7 +130,7 @@ describe('RuntimeTab', () => {
     mockUpdateSettings.isPending = false
     mockUpdateSettings.error = null
     // A runtime that lists no sizes: the CPU and memory limits are set one by one.
-    mockResourceLevels.data = { levels: [DEFAULT_LEVEL] }
+    mockResourceLevels.data = { usesAppLimits: true, levels: [DEFAULT_LEVEL] }
     mockResourceLevels.isPending = false
   })
 
@@ -414,9 +415,22 @@ describe('RuntimeTab', () => {
     })
   })
 
+  it.each([[], [DEFAULT_LEVEL], [DEFAULT_LEVEL, ...SIZES]].map((levels) => ({ levels })))(
+    'leaves deployment-managed limits read-only (case $#: $levels.length levels)', ({ levels }) => {
+      mockResourceLevels.data = { usesAppLimits: false, levels }
+      renderWithProviders(<RuntimeTab />)
+
+      expect(screen.getByText('Managed by your deployment.')).toBeInTheDocument()
+      expect(screen.queryByRole('combobox', { name: 'Default resources' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('combobox', { name: 'CPU limit per agent' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('combobox', { name: 'Memory limit per agent' })).not.toBeInTheDocument()
+      if (levels.length) expect(screen.getByText('1 CPU · 1 GB')).toBeInTheDocument()
+    }
+  )
+
   describe('default resources, where the runtime lists sizes', () => {
     beforeEach(() => {
-      mockResourceLevels.data = { levels: [DEFAULT_LEVEL, ...SIZES] }
+      mockResourceLevels.data = { usesAppLimits: true, levels: [DEFAULT_LEVEL, ...SIZES] }
     })
 
     it('shows the size the saved limit equals, in place of the CPU and memory limits', () => {
@@ -481,6 +495,7 @@ describe('RuntimeTab', () => {
   describe('max allocated memory, where it is set outside the app', () => {
     it('shows the memory the host app reads and the link to where it is changed', () => {
       mockResourceLevels.data = {
+        usesAppLimits: true,
         levels: [DEFAULT_LEVEL, ...SIZES],
         capacity: {
           cpu: 4,

@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "6ac671b0-9b21-466f-95e9-fab060a87ba2",
+  "id": "83bf32b9-7a10-4b96-9799-e83b76c3d5ed",
   "prevId": "e3985b05-9bb1-45dc-a572-49ea58ef4171",
   "tables": {
     "agent_acl": {
@@ -713,13 +713,6 @@
         },
         "workspace_handle": {
           "name": "workspace_handle",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "resource_level": {
-          "name": "resource_level",
           "type": "text",
           "primaryKey": false,
           "notNull": false,
@@ -2811,6 +2804,18 @@
           "name": "message_author_session_idx",
           "columns": [
             "session_id"
+          ],
+          "isUnique": false
+        },
+        "message_author_writer_latest_idx": {
+          "name": "message_author_writer_latest_idx",
+          "columns": [
+            "agent_slug",
+            "session_id",
+            "user_id",
+            "author_agent_slug",
+            "\"created_at\" desc",
+            "\"id\" desc"
           ],
           "isUnique": false
         },
@@ -6570,6 +6575,16 @@
       "browser_accounts_owner_site_username_unique": {
         "columns": {
           "coalesce(user_id, '')": {
+            "isExpression": true
+          }
+        }
+      },
+      "message_author_writer_latest_idx": {
+        "columns": {
+          "\"created_at\" desc": {
+            "isExpression": true
+          },
+          "\"id\" desc": {
             "isExpression": true
           }
         }

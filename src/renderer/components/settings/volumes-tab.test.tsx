@@ -133,13 +133,14 @@ describe('volume settings', () => {
     render(<VolumesTab />)
     expect(screen.queryByRole('combobox', { name: 'Drive visibility' })).not.toBeInTheDocument()
   })
-  it('shows the total when a private drive has more owners than fit in the stack', async () => {
+  it('shows how many more owners a private drive has than fit in the stack', async () => {
     state.selectedId = 'v1'
     const names = ['Alice', 'Bob', 'Cara', 'Dan', 'Eve', 'Finn']
     state.definitions[0].owners = names.map(name => ({ userId: name, name, role: 'owner' }))
     render(<QueryClientProvider client={new QueryClient()}><VolumesTab /></QueryClientProvider>)
     const people = screen.getByRole('button', { name: 'People with access to Notes' })
-    expect(within(people).getByText('6')).toBeInTheDocument()
+    // Six owners at five circles: four faces and "+2".
+    expect(within(people).getByText('+2')).toBeInTheDocument()
     await userEvent.click(people)
     const roster = screen.getByRole('dialog', { name: 'Drive access' })
     for (const name of names) expect(within(roster).getByText(name)).toBeInTheDocument()

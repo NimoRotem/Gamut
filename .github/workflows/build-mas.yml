@@ -117,7 +117,7 @@ jobs:
     runs-on: blacksmith-12vcpu-macos-26
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7.0.1
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
@@ -150,7 +150,7 @@ jobs:
           cache: false
 
       - name: Download the Lima VM image
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: lima-image-arm64
           path: build/lima-image
@@ -240,7 +240,7 @@ jobs:
     timeout-minutes: 75
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7.0.1
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false

@@ -750,10 +750,11 @@ describe('a session waiting on the session it invoked', () => {
   })
 })
 
-describe('the waiter\'s session view', () => {
-  it('refreshes the waiter\'s view when a wait opens and when it closes', async () => {
+describe('the waiter\'s and the waited-on session\'s views', () => {
+  it('refreshes both views when a wait opens and when it closes: the waited-on header shows the waiting agent as here', async () => {
     const announced = () => {
       expect(globalFeed.publish).toHaveBeenCalledWith({ type: 'session_updated', ...A })
+      expect(globalFeed.publish).toHaveBeenCalledWith({ type: 'session_updated', ...B })
       expect(fakeAgents.a.sessions.broadcastUpdate).toHaveBeenCalledWith('s1')
       vi.mocked(globalFeed.publish).mockClear()
       fakeAgents.a.sessions.broadcastUpdate.mockClear()

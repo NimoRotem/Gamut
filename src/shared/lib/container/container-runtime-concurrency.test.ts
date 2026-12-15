@@ -459,6 +459,25 @@ describe('ContainerRuntime — stopContainer during in-flight start', () => {
     await stopPromise
   })
 
+  it('does not launch after a stop completes during the resource level read', async () => {
+    const level = Promise.withResolvers<string | null>()
+    const resourceLevel = vi.fn(() => level.promise)
+    agents.drop('test-agent')
+    const previous = agents.use(() => ({ resourceLevel }))
+    const runtime = agents.runtime('test-agent')
+    agents.use(previous)
+    runtime.updateCachedStatus('stopped', null)
+    mockStart.mockResolvedValue({ status: 'running', port: 4001 })
+
+    const start = runtime.ensureRunning()
+    await vi.waitFor(() => expect(resourceLevel).toHaveBeenCalledOnce())
+    await runtime.stopContainer()
+    level.resolve('4c-8g')
+
+    await expect(start).rejects.toThrow('a stop or a later start overtook it')
+    expect(mockStart).not.toHaveBeenCalled()
+  })
+
   it('does not cache running when stop starts during start()', async () => {
     mockStart.mockImplementation(() => new Promise<{ status: string; port: number }>((resolve) => {
       startResolvers.push(() => resolve({ status: 'running', port: 4001 }))

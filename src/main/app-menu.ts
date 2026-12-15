@@ -23,6 +23,7 @@ export type PendingMenuCommand =
   | { channel: 'navigate-to-agent'; agentSlug: string; sessionId?: string | null }
   | { channel: 'open-settings' }
   | { channel: 'open-create-agent' }
+  | { channel: 'open-new-session' }
   | { channel: 'switch-target'; target: ApiTarget }
 
 const pendingMenuCommands: PendingMenuCommand[] = []
@@ -36,6 +37,7 @@ function ipcArgs(command: PendingMenuCommand): unknown[] {
       return [command.target]
     case 'open-settings':
     case 'open-create-agent':
+    case 'open-new-session':
       return []
   }
 }
@@ -199,9 +201,17 @@ function buildAppMenu(agents: AgentInfo[]): void {
     {
       label: 'File',
       submenu: [
+        // ⌘N is the everyday action: people start sessions all day and create
+        // agents rarely, and a chat app's ⌘N opens a new conversation. The
+        // renderer uses the agent on screen, and does nothing with none.
+        {
+          label: 'New Session',
+          accelerator: 'CmdOrCtrl+N',
+          click: () => sendMenuCommand({ channel: 'open-new-session' }),
+        },
         {
           label: 'New Agent',
-          accelerator: 'CmdOrCtrl+N',
+          accelerator: 'CmdOrCtrl+Shift+N',
           click: () => sendMenuCommand({ channel: 'open-create-agent' }),
         },
         { type: 'separator' as const },

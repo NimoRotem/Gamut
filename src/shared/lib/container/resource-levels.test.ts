@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { DockerContainerClient } from './docker-container-client'
+import * as client from './base-container-client'
 import type { AppSettings } from '@shared/lib/config/settings'
 import { GIB, buildResourceLevels, deploymentCatalog, overCapacityWarning, resolveResourceLevel } from './resource-levels'
 
@@ -54,7 +56,7 @@ describe('deploymentCatalog', () => {
 
   it('uses deployment order and falls back to the default when a choice disappears', () => {
     const levels = deploymentCatalog(JSON.stringify([base, custom]))!
-    expect(resolveResourceLevel(levels, 'compute')).toMatchObject({ cpu: 3, memory: '6g', managed: true })
+    expect(resolveResourceLevel(levels, 'compute')).toMatchObject({ cpu: 3, memory: '6g' })
     expect(resolveResourceLevel(levels, 'removed')).toMatchObject({ id: 'default', cpu: 0.5, memory: '512m' })
     expect(deploymentCatalog(undefined)).toBeUndefined()
   })
@@ -69,5 +71,20 @@ describe('deploymentCatalog', () => {
     expect(() => deploymentCatalog(JSON.stringify([base, base]))).toThrow()
     expect(() => deploymentCatalog(JSON.stringify([custom]))).toThrow()
     expect(() => deploymentCatalog(JSON.stringify([base]), true)).toThrow()
+  })
+})
+
+describe('Docker resource levels', () => {
+  it('uses one daemon response for both capacity and warnings', async () => {
+    const info = vi.spyOn(client, 'execWithPath').mockResolvedValue({ stdout: `4 ${8 * GIB} Docker Desktop`, stderr: '' })
+    try {
+      const result = await DockerContainerClient.describeResourceLevels(settings)
+      expect(info).toHaveBeenCalledTimes(1)
+      expect(result.usesAppLimits).toBe(true)
+      expect(result.capacity?.memoryBytes).toBe(8 * GIB)
+      expect(result.levels.find((level) => level.id === '8c-16g')?.warning).toContain('More than Docker has')
+    } finally {
+      info.mockRestore()
+    }
   })
 })

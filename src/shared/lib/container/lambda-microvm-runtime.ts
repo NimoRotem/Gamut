@@ -922,6 +922,7 @@ export class LambdaMicroVmRuntimeClient extends BaseContainerClient {
   static readonly requiresLocalImage = false
   // Image comes solely from MICROVM_AGENT_IMAGE_ARN/_VERSION; settings.container.agentImage is ignored.
   static readonly supportsCustomAgentImage = false
+  static readonly supportsResourceLimits = false
 
   private replaceInFlight: Promise<void> | null = null
   private lastMicrovmId: string | null = null

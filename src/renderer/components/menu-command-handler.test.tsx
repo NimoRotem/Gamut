@@ -2,15 +2,20 @@
 import { act, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { navigate, openSettings, openCreateAgent, switchTo, targetSwitch } = vi.hoisted(() => ({
+const { navigate, openSettings, openCreateAgent, switchTo, targetSwitch, route } = vi.hoisted(() => ({
   navigate: vi.fn(),
   openSettings: vi.fn(),
   openCreateAgent: vi.fn(),
   switchTo: vi.fn(async (_target: 'local' | 'cloud') => true),
   targetSwitch: { ready: true },
+  route: { selectedAgentSlug: null as string | null },
 }))
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => navigate }))
 vi.mock('../context/dialog-context', () => ({ useDialogs: () => ({ openSettings }) }))
+vi.mock('../context/user-context', () => ({ useUser: () => ({ canUseAgent: (slug: string) => slug !== 'view-only-agent' }) }))
+vi.mock('../router/use-route-location', () => ({
+  useRouteLocation: () => ({ selectedAgentSlug: route.selectedAgentSlug, view: { kind: 'home' } }),
+}))
 vi.mock('../hooks/use-open-create-agent', () => ({ useOpenCreateAgent: () => openCreateAgent }))
 vi.mock('../hooks/use-target-switch', () => ({
   useTargetSwitch: () => ({ switchTo, ready: targetSwitch.ready }),
@@ -20,6 +25,7 @@ import { MenuCommandHandler } from './menu-command-handler'
 
 type Command =
   | { channel: 'navigate-to-agent'; agentSlug: string; sessionId?: string | null }
+  | { channel: 'open-new-session' }
   | { channel: 'switch-target'; target: 'local' | 'cloud' }
 
 function installElectronApi(queued: Command[]) {
@@ -32,6 +38,7 @@ function installElectronApi(queued: Command[]) {
     onNavigateToAgent: () => () => {},
     onOpenSettings: () => () => {},
     onOpenCreateAgent: () => () => {},
+    onOpenNewSession: () => () => {},
     onSwitchTarget: (callback: (target: 'local' | 'cloud') => void) => {
       liveSwitch = callback
       return () => {
@@ -123,5 +130,56 @@ describe('MenuCommandHandler: switch-target', () => {
         search: { message: undefined },
       }),
     )
+  })
+})
+
+describe('MenuCommandHandler: open-new-session (⌘N)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    route.selectedAgentSlug = null
+  })
+
+  afterEach(() => {
+    delete (window as { electronAPI?: unknown }).electronAPI
+  })
+
+  function listenForNewSession() {
+    installElectronApi([])
+    let live: (() => void) | undefined
+    window.electronAPI!.onOpenNewSession = (callback) => {
+      live = callback
+      return () => {}
+    }
+    return { press: () => act(() => live!()) }
+  }
+
+  it('opens a new session with the agent on screen', async () => {
+    route.selectedAgentSlug = 'finance'
+    const menu = listenForNewSession()
+    render(<MenuCommandHandler />)
+    await waitFor(() => expect(window.electronAPI!.flushPendingMenuCommands).toHaveBeenCalled())
+
+    menu.press()
+    expect(navigate).toHaveBeenCalledWith({ to: '/agents/$slug/sessions/new', params: { slug: 'finance' } })
+  })
+
+  it('does nothing when no agent is on screen', async () => {
+    route.selectedAgentSlug = 'finance'
+    const menu = listenForNewSession()
+    const { rerender } = render(<MenuCommandHandler />)
+    route.selectedAgentSlug = null
+    rerender(<MenuCommandHandler />)
+
+    menu.press()
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it('does nothing on an agent the person can only view', async () => {
+    route.selectedAgentSlug = 'view-only-agent'
+    const menu = listenForNewSession()
+    render(<MenuCommandHandler />)
+
+    menu.press()
+    expect(navigate).not.toHaveBeenCalled()
   })
 })

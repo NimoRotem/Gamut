@@ -17,6 +17,7 @@
  * the host stay in this isolate, which shares the org's database and AppState. The agent's idle
  * check runs on this object's alarm, which outlives the isolate.
  */
+import { cloudflareInstanceType } from '@shared/lib/container/cloudflare-container-runtime'
 import { deploymentCatalog, resolveResourceLevel } from '@shared/lib/container/resource-levels'
 import { DurableObject, type Container, type DurableObjectState, type SqlStorage, type WorkerWebSocket } from 'cloudflare:workers'
 import { ASLEEP_HEADER, sleepingStoreOn, type AgentCalls, type ByteRange, type StoredEntry, type StoredRefusal } from '../cloudflare-container-control'
@@ -79,9 +80,6 @@ const ASLEEP_LIVE: AgentLiveSummary = {
   openRequests: [],
   pendingReviews: [],
 }
-// 2 vCPU: on standard-1 (1/2 vCPU) creating a session in the container took about 5.7 s, here about 2.5 s.
-// A deployment picks another size with AGENT_INSTANCE_TYPE.
-const INSTANCE = 'standard-3'
 // The hosts the container calls this deploy on: the API, and the saved workspace's bytes.
 const HOST = 'host.internal'
 const WORKSPACE = 'workspace.internal'
@@ -555,7 +553,7 @@ export class AgentDurableObject extends DurableObject<Env> {
     }
     const catalog = deploymentCatalog(this.env.AGENT_RESOURCE_CATALOG, true)
     const level = catalog ? resolveResourceLevel(catalog, resourceLevel) : undefined
-    const instance = level?.instance ?? (this.env.AGENT_INSTANCE_TYPE?.trim() || INSTANCE)
+    const instance = level?.instance ?? cloudflareInstanceType(this.env.AGENT_INSTANCE_TYPE)
     await this.startContainer(envVars, instance)
     if (!(await this.withStore(() => this.restoreWorkspace()))) {
       // The pack failed part way: a fresh container copies the files one by one.

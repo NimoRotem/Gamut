@@ -107,8 +107,9 @@ test('members share one live roster while invitation and revocation follow permi
     for (const member of users.slice(3, 7)) {
       expect((await page.request.post(`${endpoint}/access`, { data: { userId: member.id, role: 'user' } })).ok()).toBeTruthy()
     }
-    await expect(page.getByTestId(`agent-members-count-${agent.slug}`)).toHaveText('7')
-    await expect(viewer.getByTestId(`agent-members-count-${agent.slug}`)).toHaveText('7')
+    // Seven members at Agent Home's five circles: four faces, and "+3" for those not drawn.
+    await expect(page.getByTestId(`agent-members-count-${agent.slug}`)).toHaveText('+3')
+    await expect(viewer.getByTestId(`agent-members-count-${agent.slug}`)).toHaveText('+3')
     await viewer.getByTestId(`agent-members-${agent.slug}`).click()
     await expect(viewer.getByTestId(`agent-members-list-${agent.slug}`).getByRole('listitem')).toHaveCount(7)
     await expect(viewer.getByTestId(`agent-members-list-${agent.slug}`)).toContainText(users[6].email)
@@ -174,7 +175,7 @@ test('members share one live roster while invitation and revocation follow permi
     await expect(viewer).toHaveURL(`${baseURL}/`)
     await expect(viewer.getByTestId(`agent-members-${agent.slug}`)).toHaveCount(0)
     expect((await viewer.request.get(`${endpoint}/members`)).status()).toBe(403)
-    await expect(page.getByTestId(`agent-members-count-${agent.slug}`)).toHaveText('6')
+    await expect(page.getByTestId(`agent-members-count-${agent.slug}`)).toHaveText('+2')
     expect((await users[2].context.request.post(`${endpoint}/leave`)).ok()).toBeTruthy()
     await expect(page.getByTestId(`agent-members-count-${agent.slug}`)).toHaveCount(0)
 

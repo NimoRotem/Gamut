@@ -52,9 +52,14 @@ export function rehypePictureLayout() {
         for (const item of node.children) {
           if (item.type !== 'element' || item.tagName !== 'li') continue
           const first = firstContent(item.children)
-          const pictures = leadingImages(first?.type === 'element' && first.tagName === 'p' ? first.children : item.children)
+          const opening = first?.type === 'element' && first.tagName === 'p' ? first : undefined
+          const pictures = leadingImages(opening ? opening.children : item.children)
           if (!pictures.length) continue
           for (const picture of pictures) picture.properties.dataLayout = 'thumb'
+          // The rest of the item goes in a block beside the floated thumbnails, so text taller than them stays beside them.
+          const after = (children: ElementContent[]) => children.slice(children.indexOf(pictures[pictures.length - 1]) + 1)
+          const rest = opening ? [{ ...opening, children: after(opening.children) }, ...item.children.slice(item.children.indexOf(opening) + 1)] : after(item.children)
+          item.children = [...pictures, { type: 'element', tagName: 'div', properties: { className: ['flow-root'] }, children: rest }]
           // The item holds its floated thumbnail. In a bulleted list the thumbnail takes the bullet's place,
           // back over prose-sm's list indent so it lines up with the text above.
           item.properties.className = ['after:table', 'after:clear-both', ...(node.tagName === 'ul' ? ['list-none', '-ml-[1.5714286em]', 'pl-0'] : [])]

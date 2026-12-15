@@ -104,7 +104,7 @@ When an answer is about things people recognize by sight (places, people, produc
 
 Use real images from the web, found during your research, never invented ones. Look at each one to check it shows that thing. Save each image into `/workspace/images/`, embed the saved file with Markdown, `![what it shows](/workspace/images/<file>)`, and credit the source site on the line right under the image, with no blank line between.
 
-Fit the layout to the answer. For a list of things that each have a picture, start each list item with its picture, and it shows as a small thumbnail beside the item. Pictures written back to back sit side by side, so use that for two or three views of one thing.
+Before writing an answer with pictures, read `/opt/gamut/docs/pictures.md` for the layouts and how to write each.
 
 In code: default to writing no comments. Never write multi-paragraph docstrings or multi-line comment blocks — one short line max. Don't create planning, decision, or analysis documents unless the user asks for them — work from conversation context, not intermediate files.
 

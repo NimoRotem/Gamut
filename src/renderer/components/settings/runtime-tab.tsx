@@ -645,12 +645,11 @@ export function RuntimeTab() {
             )}
           </SettingRow>
 
-          {/* One default level where the runtime lists sizes; the two limits where it lists none. */}
-          {resourceLevels.isPending ? null : defaultLevel?.managed ? (
+          {!resourceLevels.data ? null : !resourceLevels.data.usesAppLimits ? (
             <SettingRow
               name="Default resources"
-              status={defaultLevel.extraCost ? `Managed by your deployment. ${defaultLevel.extraCost}` : 'Managed by your deployment.'}
-              right={<span className="text-xs text-muted-foreground">{formatResourceSize(defaultLevel)}</span>}
+              status={defaultLevel?.extraCost ? `Managed by your deployment. ${defaultLevel.extraCost}` : 'Managed by your deployment.'}
+              right={defaultLevel && <span className="text-xs text-muted-foreground">{formatResourceSize(defaultLevel)}</span>}
             />
           ) : resourceSizes.length > 0 ? (
             <DefaultResourcesRow

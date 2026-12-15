@@ -37,7 +37,7 @@ vi.mock('./base-container-client', () => ({
     config: any
     constructor(config: any) { this.config = config }
     static resourceLevels(settings: any) { return (this as any).runtimeResourceLevels(settings) }
-    static describeResourceLevels(settings: any) { return (this as any).describeRuntimeResourceLevels(settings) }
+    static async describeResourceLevels(settings: any) { return { levels: await (this as any).describeRuntimeResourceLevels(settings) } }
   },
   checkCommandAvailable: vi.fn(),
   execWithPath: vi.fn(),
@@ -1713,7 +1713,7 @@ describe('LimaContainerClient resource levels', () => {
 
   it('warns for the levels larger than the VM, and only those', async () => {
     const warned = async (vmMemory?: string) =>
-      (await LimaContainerClient.describeResourceLevels(settingsWithVm(vmMemory))).filter((level) => level.warning).map((level) => level.id)
+      (await LimaContainerClient.describeResourceLevels(settingsWithVm(vmMemory))).levels.filter((level) => level.warning).map((level) => level.id)
 
     // The VM is 4 GiB until the user sets its memory.
     expect(await warned()).toEqual(['4c-8g', '4c-16g'])
@@ -1722,7 +1722,7 @@ describe('LimaContainerClient resource levels', () => {
   })
 
   it('says how large the VM is in the warning', async () => {
-    const levels = await LimaContainerClient.describeResourceLevels(settingsWithVm('8GiB'))
+    const { levels } = await LimaContainerClient.describeResourceLevels(settingsWithVm('8GiB'))
     expect(levels.find((level) => level.id === '4c-16g')?.warning).toBe("More than the built-in runtime's VM has: 8 GB of memory, 4 CPUs.")
   })
 })

@@ -5,11 +5,20 @@ import { Separator } from '@renderer/components/ui/separator'
 import { cn } from '@shared/lib/utils/cn'
 import { useUser } from '@renderer/context/user-context'
 import { useAgentResourceLevel, useUpdateAgentResourceLevel } from '@renderer/hooks/use-agent-resource-level'
+import type { ResourceLevel } from '@shared/lib/container/resource-levels'
 import { formatResourceSize } from '@renderer/lib/format-resource-level'
 import { useHomeCardLook } from './home-collapsible'
 
 const LABEL = 'Resources'
 const TEST_ID = 'home-resource-level'
+
+function tierLabel(level: ResourceLevel, levels: ResourceLevel[]) {
+  if (level.id === 'default') return 'Default'
+  const sameSize = levels.filter((other) => other.cpu === level.cpu && other.memory === level.memory)
+  if (sameSize.length === 1) return undefined
+  if (level.instance && sameSize.every((other) => other === level || other.instance !== level.instance)) return level.instance
+  return sameSize.length === 2 && sameSize[0].id === 'default' ? 'Fixed' : level.id
+}
 
 /**
  * The agent's resource level: the CPU and memory its container starts with,
@@ -28,13 +37,9 @@ export function HomeResourceLevel({ agentSlug }: { agentSlug: string }) {
   if (!isOwner || !data || data.levels.length < 2) return null
 
   const defaultLevel = data.levels[0]
-  // A size equal to the default would read as a second copy of it; it stays listed only while the agent has it.
-  const options = data.levels.filter((level) =>
-    level === defaultLevel || level.id === data.levelId || level.cpu !== defaultLevel.cpu || level.memory !== defaultLevel.memory)
-  if (options.length < 2) return null
-
   const selected = data.levels.find((level) => level.id === data.levelId) ?? defaultLevel
-  const triggerLabel = selected.id === 'default' ? `Default (${formatResourceSize(selected)})` : formatResourceSize(selected)
+  const label = tierLabel(selected, data.levels)
+  const triggerLabel = label ? `${label} (${formatResourceSize(selected)})` : formatResourceSize(selected)
 
   return (
     <div className="flex items-center justify-between gap-2 py-2 px-4" data-testid={`${TEST_ID}-card`}>
@@ -59,7 +64,8 @@ export function HomeResourceLevel({ agentSlug }: { agentSlug: string }) {
           onOpenAutoFocus={(e) => e.preventDefault()}
         >
           <div className="flex flex-col" role="listbox" aria-label={LABEL}>
-            {options.map((level) => {
+            {data.levels.map((level) => {
+              const tier = tierLabel(level, data.levels)
               const isSelected = level.id === data.levelId
               return (
                 <button
@@ -67,6 +73,7 @@ export function HomeResourceLevel({ agentSlug }: { agentSlug: string }) {
                   type="button"
                   role="option"
                   aria-selected={isSelected}
+                  disabled={update.isPending}
                   onClick={() => { if (!isSelected) update.mutate(level.id) }}
                   data-testid={`${TEST_ID}-option-${level.id}`}
                   className={cn(
@@ -77,7 +84,7 @@ export function HomeResourceLevel({ agentSlug }: { agentSlug: string }) {
                   <span className="flex w-full items-center gap-2 whitespace-nowrap">
                     <span className="shrink-0">{formatResourceSize(level)}</span>
                     <span className="ml-auto flex min-w-0 items-center gap-2 text-muted-foreground">
-                      {level.id === 'default' && <span>Default</span>}
+                      {tier && <span className="truncate" title={tier}>{tier}</span>}
                       {level.extraCost && <span className="truncate tabular-nums" title={level.extraCost}>{level.extraCost}</span>}
                     </span>
                     <Check className={cn('h-3.5 w-3.5 shrink-0', !isSelected && 'invisible')} aria-hidden="true" />

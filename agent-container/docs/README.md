@@ -38,6 +38,7 @@ itself important.
 - `chat-integrations.md`
 - `browser-use.md`
 - `computer-use.md`
+- `pictures.md`
 - `x.md`
 - `gohighlevel.md`
 - `audio.md`

@@ -780,19 +780,24 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   }, [visibleMessages, isActive, hasTurnStartingPendingMessage, hasOlder])
 
   // Landing opens the message's turn and keeps it open once the URL drops the request.
+  // The target is a send's id, and a send made while the agent was mid-turn is
+  // delivered inside another send's entry (mergedSendUuids): the row to land
+  // on is the entry that carries it, which may have a different id. Looking
+  // for the send's own id would page back through the whole thread and stop.
   const targetIndex = useMemo(
-    () => (messageTarget ? visibleMessages.findIndex((m) => m.id === messageTarget.id) : -1),
+    () => (messageTarget ? visibleMessages.findIndex((m) => carriesSend(m, messageTarget.id)) : -1),
     [messageTarget, visibleMessages],
   )
-  const locatingTurnId = messageTarget ? completedTurnByItemId.get(messageTarget.id)?.id : undefined
+  const targetRowId = visibleMessages[targetIndex]?.id
+  const locatingTurnId = targetRowId ? completedTurnByItemId.get(targetRowId)?.id : undefined
   const [ringId, setRingId] = useState<string>()
   const onTargetSettled = useCallback((outcome: LocateOutcome) => {
-    if (outcome === 'landed' && messageTarget) {
+    if (outcome === 'landed' && targetRowId) {
       if (locatingTurnId) setExpandedTurnIds((current) => new Set(current).add(locatingTurnId))
-      setRingId(messageTarget.id)
+      setRingId(targetRowId)
     }
     messageTarget?.onSettled(outcome)
-  }, [messageTarget, locatingTurnId])
+  }, [messageTarget, targetRowId, locatingTurnId])
   useEffect(() => {
     if (!ringId) return
     const timer = setTimeout(() => setRingId(undefined), 2000)

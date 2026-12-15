@@ -6,12 +6,13 @@ import userEvent from '@testing-library/user-event'
 const mocks = vi.hoisted(() => ({
   useLevel: vi.fn(),
   mutate: vi.fn(),
+  pending: false,
   canAdminAgent: vi.fn(),
 }))
 
 vi.mock('@renderer/hooks/use-agent-resource-level', () => ({
   useAgentResourceLevel: (...args: unknown[]) => mocks.useLevel(...args),
-  useUpdateAgentResourceLevel: () => ({ mutate: mocks.mutate, isPending: false }),
+  useUpdateAgentResourceLevel: () => ({ mutate: mocks.mutate, isPending: mocks.pending }),
 }))
 
 vi.mock('@renderer/context/user-context', () => ({
@@ -36,6 +37,7 @@ const levels = [
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.pending = false
   mocks.canAdminAgent.mockReturnValue(true)
   mocks.useLevel.mockReturnValue({ data: { levelId: 'default', levels } })
 })
@@ -59,22 +61,40 @@ describe('HomeResourceLevel', () => {
     expect(screen.getByTestId('home-resource-level-option-4c-8g')).toHaveTextContent('4 CPUs · 8 GB')
   })
 
-  it('hides a size equal to the default, unless the agent has picked it', () => {
-    const same = { id: '2c-4g', cpu: 2, memory: '4g' }
-    mocks.useLevel.mockReturnValue({ data: { levelId: 'default', levels: [...levels, same] } })
+  it('lets the agent pin the current default size', async () => {
+    const same = { ...levels[0], id: '2c-4g' }
+    mocks.useLevel.mockReturnValue({ data: { levelId: 'default', levels: [levels[0], same] } })
     render(<HomeResourceLevel agentSlug="sales" />)
-    expect(screen.queryByTestId('home-resource-level-option-2c-4g')).not.toBeInTheDocument()
-    cleanup()
 
-    mocks.useLevel.mockReturnValue({ data: { levelId: '2c-4g', levels: [...levels, same] } })
-    render(<HomeResourceLevel agentSlug="sales" />)
-    expect(screen.getByTestId('home-resource-level-option-2c-4g')).toHaveAttribute('aria-selected', 'true')
+    await userEvent.click(screen.getByRole('option', { name: /Fixed/ }))
+    expect(mocks.mutate).toHaveBeenCalledWith('2c-4g')
   })
 
-  it('is left out when the only other size equals the default', () => {
-    mocks.useLevel.mockReturnValue({ data: { levelId: 'default', levels: [levels[0], { id: '2c-4g', cpu: 2, memory: '4g' }] } })
+  it('shows the price when the only alternative has the default size', () => {
+    const paid = { ...levels[0], id: 'priority', extraCost: '$0.10/h' }
+    mocks.useLevel.mockReturnValue({ data: { levelId: 'default', levels: [levels[0], paid] } })
     render(<HomeResourceLevel agentSlug="sales" />)
-    expect(screen.queryByTestId('home-resource-level-card')).not.toBeInTheDocument()
+
+    expect(screen.getByTestId('home-resource-level-option-priority')).toHaveTextContent('$0.10/h')
+  })
+
+  it('identifies a different instance of the same size on the option and trigger', () => {
+    const alternate = { ...levels[0], id: 'compute', instance: 'compute-2' }
+    mocks.useLevel.mockReturnValue({ data: { levelId: 'compute', levels: [levels[0], alternate] } })
+    render(<HomeResourceLevel agentSlug="sales" />)
+
+    expect(screen.getByTestId('home-resource-level-option-compute')).toHaveTextContent('compute-2')
+    expect(screen.getByTestId('home-resource-level-trigger')).toHaveTextContent('compute-2')
+  })
+
+  it('disables every open option until the save completes', async () => {
+    const { rerender } = render(<HomeResourceLevel agentSlug="sales" />)
+    await userEvent.click(screen.getByTestId('home-resource-level-option-1c-2g'))
+    mocks.pending = true
+    rerender(<HomeResourceLevel agentSlug="sales" />)
+    for (const option of screen.getAllByRole('option')) expect(option).toBeDisabled()
+    await userEvent.click(screen.getByTestId('home-resource-level-option-4c-8g'))
+    expect(mocks.mutate).toHaveBeenCalledTimes(1)
   })
 
   it('shows extra cost only on the option that specifies it', () => {

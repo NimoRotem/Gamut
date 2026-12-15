@@ -10,6 +10,7 @@ vi.mock('@shared/lib/config/settings', () => ({
   getSettings: () => ({ app: {}, enableToolSearch: true }),
 }))
 
+import type { AppSettings } from '@shared/lib/config/settings'
 import { CloudflareContainerRuntimeClient, installCloudflareContainers } from './cloudflare-container-runtime'
 
 /** The deployment's side of the contract, in memory: one container per agent. */
@@ -59,6 +60,17 @@ describe('CloudflareContainerRuntimeClient', () => {
     expect(CloudflareContainerRuntimeClient.isEligible()).toBe(false)
     fakeDeployment()
     expect(CloudflareContainerRuntimeClient.isEligible()).toBe(true)
+  })
+
+  it.each([
+    [undefined, 'standard-3', 2, '8g'],
+    [' standard-4 ', 'standard-4', 4, '12g'],
+  ] as const)('describes the launch size without a catalog (%s)', async (instanceType, instance, cpu, memory) => {
+    installCloudflareContainers({ hostUrl: 'http://host.internal', fetch: vi.fn(), instanceType })
+    const settings = { container: { resourceLimits: { cpu: 1, memory: '1g' } } } as AppSettings
+    expect(await CloudflareContainerRuntimeClient.describeResourceLevels(settings)).toEqual({
+      usesAppLimits: false, levels: [{ id: 'default', instance, cpu, memory }],
+    })
   })
 
   it('starts a stopped agent with its env, then waits for /health', async () => {
