@@ -935,7 +935,7 @@ describe('bridgeWebSocket', () => {
 
 describe("AgentDurableObject starting its agent's container", () => {
   const SNAPSHOT = { id: 'snap-1', name: 'agent-0.6.11', size: 2254857830 }
-  type Start = { image?: string; containerSnapshot?: unknown; entrypoint: string[]; env: Record<string, string> }
+  type Start = { image?: string; containerSnapshot?: unknown; entrypoint: string[]; env: Record<string, string>; instance: string }
 
   /** The real start code over a container that records each start; `ports` says whether the n-th start's port opens. */
   function starting(variable: string | undefined, ports: boolean[] = [true]) {
@@ -967,7 +967,8 @@ describe("AgentDurableObject starting its agent's container", () => {
         if (!ports[starts.length - 1]) throw new Error("Port 8090 of agent sales agent's container did not open")
       },
     })
-    const start = () => (object as unknown as { startContainer(env: Record<string, string>): Promise<void> }).startContainer({ AGENT_ID: 'sales agent' })
+    const start = (instance = 'standard-3') =>
+      (object as unknown as { startContainer(env: Record<string, string>, instance: string): Promise<void> }).startContainer({ AGENT_ID: 'sales agent' }, instance)
     return { start, starts, calls }
   }
 
@@ -1020,6 +1021,14 @@ describe("AgentDurableObject starting its agent's container", () => {
 
     expect(starts.map((options) => (options.containerSnapshot ? 'snapshot' : 'image'))).toEqual(['image'])
     expect(captureException).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts the snapshot and the image fallback on the instance type picked for the agent', async () => {
+    const { start, starts } = starting(JSON.stringify(SNAPSHOT), [false, true])
+
+    await start('standard-4')
+
+    expect(starts.map((options) => options.instance)).toEqual(['standard-4', 'standard-4'])
   })
 
   it('fails the start when the image does not come up either', async () => {

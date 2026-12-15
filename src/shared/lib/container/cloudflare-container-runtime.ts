@@ -13,6 +13,7 @@ import WebSocket from 'ws'
 import { captureException } from '@shared/lib/error-reporting'
 import { BaseContainerClient, CONTAINER_INTERNAL_PORT, withVolumesEnv } from './base-container-client'
 import type { ContainerInfo, ContainerStats, StartOptions, StopOptions, StopResult } from './types'
+import { DEFAULT_RESOURCE_LEVEL_ID, deploymentCatalog, type ResourceLevel } from './resource-levels'
 
 const START_TIMEOUT_MS = 120_000
 
@@ -25,6 +26,8 @@ export interface CloudflareContainers {
   fetch(url: string, init?: RequestInit): Promise<Response>
   /** Where an agent's container reaches the host. */
   readonly hostUrl: string
+  readonly resourceCatalog?: string
+  readonly instanceType?: string
 }
 
 let installed: CloudflareContainers | null = null
@@ -49,7 +52,33 @@ export function openContainerWebSocket(target: { url: string; protocols?: string
   return new WebSocket(target.url, target.protocols, options as WebSocket.ClientOptions)
 }
 
+export function cloudflareInstanceType(configured?: string): string {
+  return configured?.trim() || 'standard-3'
+}
+
+// https://developers.cloudflare.com/containers/platform/limits/
+const INSTANCE_SIZES = new Map<string, Pick<ResourceLevel, 'cpu' | 'memory'>>([
+  ['lite', { cpu: 1 / 16, memory: '256m' }],
+  ['basic', { cpu: 0.25, memory: '1g' }],
+  ['standard-1', { cpu: 0.5, memory: '4g' }],
+  ['standard-2', { cpu: 1, memory: '6g' }],
+  ['standard-3', { cpu: 2, memory: '8g' }],
+  ['standard-4', { cpu: 4, memory: '12g' }],
+])
+
 export class CloudflareContainerRuntimeClient extends BaseContainerClient {
+  static readonly supportsResourceLimits = false
+
+  protected static runtimeResourceLevels(): ResourceLevel[] {
+    const instance = cloudflareInstanceType(installed?.instanceType)
+    const size = INSTANCE_SIZES.get(instance === 'dev' ? 'lite' : instance === 'standard' ? 'standard-1' : instance)
+    return size ? [{ id: DEFAULT_RESOURCE_LEVEL_ID, instance, ...size }] : []
+  }
+
+  protected static deploymentResourceLevels() {
+    return deploymentCatalog(installed?.resourceCatalog, true)
+  }
+
   static readonly runnerName = 'cloudflare-container'
   static readonly requiresLocalImage = false
   static readonly supportsCustomAgentImage = false
@@ -103,7 +132,7 @@ export class CloudflareContainerRuntimeClient extends BaseContainerClient {
       return info
     }
     const env = await this.buildAgentEnv(withVolumesEnv(options?.envVars, options?.volumes), options?.agentName)
-    await this.control('POST', '/start', { env })
+    await this.control('POST', '/start', { env, resourceLevel: options?.resourceLevel ?? undefined })
     this.lastKnownInfo = { status: 'running', port: CONTAINER_INTERNAL_PORT }
     this.rememberRunningPort(CONTAINER_INTERNAL_PORT)
     try {

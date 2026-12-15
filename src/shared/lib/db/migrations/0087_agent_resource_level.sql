@@ -1,0 +1,1 @@
+ALTER TABLE `agents` ADD `resource_level` text;

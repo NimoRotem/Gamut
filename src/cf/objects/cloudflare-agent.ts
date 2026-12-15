@@ -17,6 +17,8 @@
  * the host stay in this isolate, which shares the org's database and AppState. The agent's idle
  * check runs on this object's alarm, which outlives the isolate.
  */
+import { cloudflareInstanceType } from '@shared/lib/container/cloudflare-container-runtime'
+import { deploymentCatalog, resolveResourceLevel } from '@shared/lib/container/resource-levels'
 import { DurableObject, type Container, type DurableObjectState, type SqlStorage, type WorkerWebSocket } from 'cloudflare:workers'
 import { ASLEEP_HEADER, sleepingStoreOn, type AgentCalls, type ByteRange, type StoredEntry, type StoredRefusal } from '../cloudflare-container-control'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
@@ -78,9 +80,6 @@ const ASLEEP_LIVE: AgentLiveSummary = {
   openRequests: [],
   pendingReviews: [],
 }
-// 2 vCPU: on standard-1 (1/2 vCPU) creating a session in the container took about 5.7 s, here about 2.5 s.
-// A deployment picks another size with AGENT_INSTANCE_TYPE.
-const INSTANCE = 'standard-3'
 // The hosts the container calls this deploy on: the API, and the saved workspace's bytes.
 const HOST = 'host.internal'
 const WORKSPACE = 'workspace.internal'
@@ -534,14 +533,14 @@ export class AgentDurableObject extends DurableObject<Env> {
   // A running container may be in a session, which a restart would cut off from its host.
   private readonly mayRestart = (): boolean => !this.ctx.container?.running
 
-  startAgent(envVars: Record<string, string>): Promise<void> {
-    this.starting ??= this.bootAgent(envVars).finally(() => {
+  startAgent(envVars: Record<string, string>, resourceLevel?: string): Promise<void> {
+    this.starting ??= this.bootAgent(envVars, resourceLevel).finally(() => {
       this.starting = undefined
     })
     return this.starting
   }
 
-  private async bootAgent(envVars: Record<string, string>): Promise<void> {
+  private async bootAgent(envVars: Record<string, string>, resourceLevel?: string): Promise<void> {
     // A start that arrives during a stop runs after it, on a fresh container.
     if (this.stopping) await this.stopping
     if (await this.containerUp()) {
@@ -552,12 +551,15 @@ export class AgentDurableObject extends DurableObject<Env> {
       // Running without a launched agent: it was not started here, so it has neither the env nor the workspace.
       await this.destroy()
     }
-    await this.startContainer(envVars)
+    const catalog = deploymentCatalog(this.env.AGENT_RESOURCE_CATALOG, true)
+    const level = catalog ? resolveResourceLevel(catalog, resourceLevel) : undefined
+    const instance = level?.instance ?? cloudflareInstanceType(this.env.AGENT_INSTANCE_TYPE)
+    await this.startContainer(envVars, instance)
     if (!(await this.withStore(() => this.restoreWorkspace()))) {
       // The pack failed part way: a fresh container copies the files one by one.
       await this.destroy()
       await this.containerExit()
-      await this.startContainer(envVars)
+      await this.startContainer(envVars, instance)
       await this.withStore(() => this.restoreWorkspace())
     }
     await this.containerFetch(new Request('http://container/launch', { method: 'POST' }), WORKSPACE_SERVER_PORT)
@@ -734,26 +736,26 @@ export class AgentDurableObject extends DurableObject<Env> {
 
   // From the deployment's container snapshot when it names one, and from the image when it names
   // none or the snapshot start fails: an agent must start either way.
-  private async startContainer(env: Record<string, string>): Promise<void> {
+  private async startContainer(env: Record<string, string>, instance: string): Promise<void> {
     const snapshot = this.containerSnapshot()
     if (snapshot) {
       try {
-        await this.startFrom({ containerSnapshot: snapshot, entrypoint: snapshotStartCommand(WORKSPACE_SERVER) }, env)
+        await this.startFrom({ containerSnapshot: snapshot, entrypoint: snapshotStartCommand(WORKSPACE_SERVER) }, env, instance)
         console.log(`[AgentDurableObject ${this.agentName()}] container started from snapshot ${snapshot.name}`)
         return
       } catch (error) {
         await this.fallBackToImage(`starting from container snapshot ${snapshot.name} failed`, error, { snapshot: snapshot.name })
       }
     }
-    await this.startFrom({ image: this.container.images.agent, entrypoint: WORKSPACE_SERVER }, env)
+    await this.startFrom({ image: this.container.images.agent, entrypoint: WORKSPACE_SERVER }, env, instance)
   }
 
-  private async startFrom(source: { image: string; entrypoint: string[] } | { containerSnapshot: ContainerSnapshot; entrypoint: string[] }, env: Record<string, string>): Promise<void> {
+  private async startFrom(source: { image: string; entrypoint: string[] } | { containerSnapshot: ContainerSnapshot; entrypoint: string[] }, env: Record<string, string>, instance: string): Promise<void> {
     // Calls to the deploy's hosts are routed before each start, as the container may call them at once:
     // the routes of a container that was destroyed do not carry over to the next one.
     await this.routeContainerCalls()
     this.jobsDone = false
-    this.container.start({ ...source, instance: this.env.AGENT_INSTANCE_TYPE?.trim() || INSTANCE, enableInternet: true, env: { UV_THREADPOOL_SIZE: WORKSPACE_SERVER_THREADPOOL, ...env } })
+    this.container.start({ ...source, instance, enableInternet: true, env: { UV_THREADPOOL_SIZE: WORKSPACE_SERVER_THREADPOOL, ...env } })
     this.watchContainer()
     await this.container.setInactivityTimeout(await this.inactivityTimeout())
     await this.waitForPort(WORKSPACE_SERVER_PORT)

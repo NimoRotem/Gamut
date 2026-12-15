@@ -65,6 +65,7 @@ describe('import-agents-from-directories', () => {
       createdAt: new Date('2026-01-24T01:30:50.090Z'),
       runtime: 'local',
       workspaceHandle: null,
+      resourceLevel: null,
     }])
   })
 

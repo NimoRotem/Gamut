@@ -2,7 +2,7 @@
 import { afterEach, expect, it } from 'vitest'
 import { eq, sql } from 'drizzle-orm'
 import { createTestDatabase, type TestDatabase } from '../testing/create-test-database'
-import { agents, agentVolumes, user, volumeAcl, volumeDefinitions } from '../schema'
+import { agentVolumes, user, volumeAcl, volumeDefinitions } from '../schema'
 import { migrateFromBundle } from '../open-database'
 import { migrationBundle } from './bundle'
 
@@ -16,7 +16,7 @@ it('migrates ownership without widening access, including existing global and ex
   const db = handle.db
   // Raw SQL: the table is as it was at this migration, without the columns the schema has since gained.
   await db.run(sql`INSERT INTO user (id, name, email) VALUES ('alice', 'Alice', 'alice@example.org')`)
-  await db.insert(agents).values({ slug: 'agent', name: 'Agent', createdAt: new Date() }).run()
+  await db.run(sql`INSERT INTO agents (slug, name, created_at) VALUES ('agent', 'Agent', 1)`)
   await db.run(sql`insert into volume_definitions (id, user_id, name, type, config, global_access, created_at, updated_at)
     values ('private', 'alice', 'My drive', 'future', '{}', null, 1, 2), ('public', null, 'Shared', 'future', '{}', 'read', 3, 4)`)
   await db.insert(agentVolumes).values({ id: 'm1', agentSlug: 'agent', volumeId: 'private', name: 'original-name', readOnly: true, createdAt: new Date(10) }).run()

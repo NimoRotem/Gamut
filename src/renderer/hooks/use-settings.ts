@@ -19,6 +19,7 @@ import type {
 } from '@shared/lib/config/settings'
 import type { SettingsPatch } from '@shared/lib/config/settings-patch'
 import type { RunnerAvailability } from '@shared/lib/container/client-factory'
+import type { ResourceLevelsResponse } from '@shared/lib/container/resource-levels'
 import type { RunnerSetupRemediation } from '@shared/lib/container/wsl2-setup-errors'
 import type { ModelSearchResult } from '@shared/lib/llm-provider'
 
@@ -78,6 +79,19 @@ export function useHasRunningAgents() {
     refetchInterval: (query) => (isForbidden(query.state.error) ? false : SETTINGS_POLL_MS),
     retry: (failureCount, error) => !isForbidden(error) && failureCount < 3,
     enabled: !isAuthMode || isAdmin,
+  })
+}
+
+/** The resource levels a container runner offers an agent: its default level, then its sizes. */
+export function useResourceLevels(runner: string) {
+  return useQuery<ResourceLevelsResponse>({
+    queryKey: ['settings', 'resource-levels', runner],
+    queryFn: async () => {
+      const res = await apiFetch(`/api/settings/resource-levels?runner=${encodeURIComponent(runner)}`)
+      if (!res.ok) throw new Error('Failed to fetch resource levels')
+      return res.json()
+    },
+    enabled: !!runner,
   })
 }
 

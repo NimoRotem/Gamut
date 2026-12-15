@@ -225,6 +225,13 @@ export function createAgentCatalog(): AgentCatalog {
       const row = await rowFor(slug)
       return row === undefined ? null : toReference(row)
     },
+    resourceLevel: async (slug) => {
+      const row = await db.select({ resourceLevel: agentRows.resourceLevel }).from(agentRows).where(eq(agentRows.slug, slug)).get()
+      return row?.resourceLevel ?? null
+    },
+    setResourceLevel: async (slug, levelId) => {
+      await db.update(agentRows).set({ resourceLevel: levelId }).where(eq(agentRows.slug, slug)).run()
+    },
     resolve: async (input) => (await resolveRow(input))?.slug ?? null,
     resolveMany: async (inputs) => {
       const named = new Map(inputs.map((input) => [input, slugsNamedBy(input)]))

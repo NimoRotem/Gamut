@@ -54,6 +54,20 @@ const mockUpdateSettings = {
 
 const mockRunningAgents = { data: false as boolean | undefined, isError: false }
 
+// What the host app lists for the runner: its default level, then its sizes, and its capacity when set elsewhere.
+const DEFAULT_LEVEL = { id: 'default', cpu: 1, memory: '1g' }
+const SIZES = [
+  { id: '1c-2g', cpu: 1, memory: '2g' },
+  { id: '2c-4g', cpu: 2, memory: '4g' },
+  { id: '8c-16g', cpu: 8, memory: '16g', warning: 'More than Docker has: 8 GB of memory, 4 CPUs.' },
+]
+interface MockLevels {
+  usesAppLimits: boolean
+  levels: { id: string; cpu: number; memory: string; warning?: string }[]
+  capacity?: { cpu: number; memoryBytes: number; manage?: { label: string; url: string; hint: string } }
+}
+const mockResourceLevels = { data: { usesAppLimits: true, levels: [DEFAULT_LEVEL] } as MockLevels | undefined, isPending: false }
+
 const mockStartRunner = {
   mutateAsync: vi.fn(),
   isPending: false,
@@ -89,6 +103,7 @@ vi.mock('@renderer/hooks/use-settings', async (importOriginal) => ({
   useStartRunner: () => mockStartRunner,
   useRestartRunner: () => mockRestartRunner,
   useRefreshAvailability: () => mockRefreshAvailability,
+  useResourceLevels: () => mockResourceLevels,
 }))
 
 describe('RuntimeTab', () => {
@@ -114,6 +129,9 @@ describe('RuntimeTab', () => {
     ]
     mockUpdateSettings.isPending = false
     mockUpdateSettings.error = null
+    // A runtime that lists no sizes: the CPU and memory limits are set one by one.
+    mockResourceLevels.data = { usesAppLimits: true, levels: [DEFAULT_LEVEL] }
+    mockResourceLevels.isPending = false
   })
 
   it.each([undefined, true, false])('locks runner and resource controls until the fleet is stopped (running=%s)', (running) => {
@@ -361,7 +379,7 @@ describe('RuntimeTab', () => {
       const user = userEvent.setup()
       renderWithProviders(<RuntimeTab />)
 
-      const trigger = screen.getByRole('combobox', { name: 'VM Memory' })
+      const trigger = screen.getByRole('combobox', { name: 'Max allocated memory' })
       trigger.focus()
       await user.keyboard('[Enter]')
 
@@ -394,6 +412,109 @@ describe('RuntimeTab', () => {
       renderWithProviders(<RuntimeTab />)
 
       expect(screen.getByText(/must be smaller than this machine's total memory/)).toBeInTheDocument()
+    })
+  })
+
+  it.each([[], [DEFAULT_LEVEL], [DEFAULT_LEVEL, ...SIZES]].map((levels) => ({ levels })))(
+    'leaves deployment-managed limits read-only (case $#: $levels.length levels)', ({ levels }) => {
+      mockResourceLevels.data = { usesAppLimits: false, levels }
+      renderWithProviders(<RuntimeTab />)
+
+      expect(screen.getByText('Managed by your deployment.')).toBeInTheDocument()
+      expect(screen.queryByRole('combobox', { name: 'Default resources' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('combobox', { name: 'CPU limit per agent' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('combobox', { name: 'Memory limit per agent' })).not.toBeInTheDocument()
+      if (levels.length) expect(screen.getByText('1 CPU · 1 GB')).toBeInTheDocument()
+    }
+  )
+
+  describe('default resources, where the runtime lists sizes', () => {
+    beforeEach(() => {
+      mockResourceLevels.data = { usesAppLimits: true, levels: [DEFAULT_LEVEL, ...SIZES] }
+    })
+
+    it('shows the size the saved limit equals, in place of the CPU and memory limits', () => {
+      mockSettings.data.container.resourceLimits = { cpu: 2, memory: '4g' }
+
+      renderWithProviders(<RuntimeTab />)
+
+      expect(screen.getByRole('combobox', { name: 'Default resources' })).toHaveTextContent('2 CPUs · 4 GB')
+      expect(screen.queryByRole('combobox', { name: 'CPU limit per agent' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('combobox', { name: 'Memory limit per agent' })).not.toBeInTheDocument()
+    })
+
+    it('keeps a saved limit that equals no size as Custom', () => {
+      mockSettings.data.container.resourceLimits = { cpu: 1, memory: '8g' }
+
+      renderWithProviders(<RuntimeTab />)
+
+      expect(screen.getByRole('combobox', { name: 'Default resources' })).toHaveTextContent('Custom (1 CPU · 8 GB)')
+    })
+
+    it('shows the warning the host app gives for the picked size', () => {
+      mockSettings.data.container.resourceLimits = { cpu: 8, memory: '16g' }
+
+      renderWithProviders(<RuntimeTab />)
+
+      expect(screen.getByText('More than Docker has: 8 GB of memory, 4 CPUs.')).toBeInTheDocument()
+    })
+
+    it('saves the CPU and memory of the size the user picks', async () => {
+      const user = userEvent.setup()
+      mockSettings.data.container.resourceLimits = { cpu: 1, memory: '8g' }
+
+      renderWithProviders(<RuntimeTab />)
+
+      const trigger = screen.getByRole('combobox', { name: 'Default resources' })
+      trigger.focus()
+      // Radix Select in jsdom is unreliable via click; keyboard nav is deterministic.
+      await user.keyboard('[Enter]')
+      await user.click(await screen.findByRole('option', { name: '2 CPUs · 4 GB' }))
+      await user.click(screen.getByRole('button', { name: 'Apply' }))
+
+      expect(mockUpdateSettings.mutateAsync).toHaveBeenCalledWith(
+        expect.objectContaining({
+          container: expect.objectContaining({
+            resourceLimits: { cpu: 2, memory: '4g' },
+          }),
+        })
+      )
+    })
+
+    it('shows neither form while the sizes are still being read', () => {
+      mockResourceLevels.data = undefined
+      mockResourceLevels.isPending = true
+
+      renderWithProviders(<RuntimeTab />)
+
+      expect(screen.queryByRole('combobox', { name: 'Default resources' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('combobox', { name: 'CPU limit per agent' })).not.toBeInTheDocument()
+    })
+  })
+
+  describe('max allocated memory, where it is set outside the app', () => {
+    it('shows the memory the host app reads and the link to where it is changed', () => {
+      mockResourceLevels.data = {
+        usesAppLimits: true,
+        levels: [DEFAULT_LEVEL, ...SIZES],
+        capacity: {
+          cpu: 4,
+          memoryBytes: 8 * 1024 ** 3,
+          manage: { label: 'Open Docker Desktop', url: 'docker-desktop://dashboard/open', hint: 'In Docker Desktop: Settings → Resources' },
+        },
+      }
+
+      renderWithProviders(<RuntimeTab />)
+
+      expect(screen.getByTestId('max-allocated-memory-value')).toHaveTextContent('8 GB')
+      expect(screen.getByText('In Docker Desktop: Settings → Resources')).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'Open Docker Desktop' })).toHaveAttribute('href', 'docker-desktop://dashboard/open')
+    })
+
+    it('is left out for a runtime that names no such place', () => {
+      renderWithProviders(<RuntimeTab />)
+
+      expect(screen.queryByText('Max allocated memory')).not.toBeInTheDocument()
     })
   })
 

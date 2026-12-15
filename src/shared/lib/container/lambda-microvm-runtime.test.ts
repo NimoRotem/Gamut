@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import type { AppSettings } from '@shared/lib/config/settings'
 import http from 'http'
 import net from 'net'
 import { PassThrough } from 'stream'
@@ -171,6 +172,11 @@ describe('microvm runtime config', () => {
 })
 
 describe('LambdaMicroVmRuntimeClient eligibility', () => {
+  it('does not advertise app limits for an image whose size is unknown', async () => {
+    const settings = { container: { resourceLimits: { cpu: 1, memory: '1g' } } } as AppSettings
+    expect(await LambdaMicroVmRuntimeClient.describeResourceLevels(settings)).toEqual({ usesAppLimits: false, levels: [] })
+  })
+
   it('isEligible only when runtime env is configured', () => {
     Object.assign(process.env, FULL_ENV)
     resetMicrovmRuntimeForTests()

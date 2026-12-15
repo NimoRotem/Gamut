@@ -9,6 +9,7 @@ import { requiresOneTimeXAgentReview, xAgentPickSchema, xAgentReviewNamesTarget,
 import { resolveSelection } from '@shared/lib/llm-provider/connection-schema'
 import agentMembers, { agentMembersBatch, agentShareStacks, agentShares } from './agent-members'
 import { agentPresenceBatch } from './presence'
+import agentResourceLevel from './agent-resource-level'
 import { notifySessionMentions, readSessionMentions } from './session-mentions'
 import { deleteMessageAuthorBestEffort, insertMessageAuthorBestEffort } from '@shared/lib/services/message-author'
 import { parseMentions } from '@shared/lib/utils/mentions'
@@ -1752,6 +1753,7 @@ agents.put('/:id/preferences', AgentAdmin(), async (c) => {
 
 agents.route('/:id/members', agentMembers)
 agents.route('/:id/member-agents', agentShares)
+agents.route('/:id/resource-level', agentResourceLevel)
 
 // GET /api/agents/:id/access - List users with roles on this agent
 agents.get('/:id/access', AgentAdmin(), async (c) => {

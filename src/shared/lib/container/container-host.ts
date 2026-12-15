@@ -34,7 +34,8 @@ import { ensureLimaReady } from './lima-container-client'
 import { CONTAINER_RUNNER_IDS, type ImagePullProgress, type RuntimeReadiness } from './types'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { WEBHOOK_RELAY_CHANGED_EVENT, getWebhookRelay, watchWebhookRelay, type WebhookRelayService } from '@shared/lib/webhook-relay'
-import { getSettings, mutateSettings } from '@shared/lib/config/settings'
+import { getSettings, mutateSettings, type AppSettings } from '@shared/lib/config/settings'
+import type { ResourceLevel, ResourceLevelsResponse } from './resource-levels'
 import path from 'path'
 import { getAgentWorkspaceDir, getAgentsDataDir } from '@shared/lib/config/data-dir'
 import { captureException, captureMessage, addErrorBreadcrumb } from '@shared/lib/error-reporting'
@@ -70,6 +71,14 @@ export class ContainerHost {
     const runtime = new ContainerRuntime(slug, this.hooks, agent, getWebhookRelay().kind !== 'unavailable')
     this.runtimes.add(runtime)
     return runtime
+  }
+
+  resourceLevels(settings: AppSettings): ResourceLevel[] {
+    return getContainerClientClass(settings.container.containerRunner as ContainerRunner).resourceLevels(settings)
+  }
+
+  describeResourceLevels(settings: AppSettings, runner = settings.container.containerRunner as ContainerRunner): Promise<ResourceLevelsResponse> {
+    return getContainerClientClass(runner).describeResourceLevels(settings)
   }
 
   /**

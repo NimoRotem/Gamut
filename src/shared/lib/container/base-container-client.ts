@@ -53,6 +53,7 @@ import { getServerFacts } from '../facts/server-facts'
 import { contextBreakdownResponseSchema, type RuntimeContext } from './context-breakdown-schema'
 import { dockerStoppedInspectSchema } from './container-stop-schema'
 import { containerSessionOwner, type ContainerSessionOwner } from './agent-sessions-access'
+import { buildResourceLevels, deploymentCatalog, resolveResourceLevel, type ResourceLevel, type ResourceLevelsResponse, type RuntimeCapacity } from './resource-levels'
 
 /**
  * The integration families whose providers this host can run, by the same
@@ -368,6 +369,43 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
 
   /** Whether settings.container.agentImage is honored by this runtime. */
   static readonly supportsCustomAgentImage: boolean = true
+  static readonly supportsResourceLimits: boolean = true
+
+  /**
+   * The resource levels an agent on this runtime can pick, the default first:
+   * the deployment's catalog when it sets one, else the runtime's own list.
+   */
+  static resourceLevels(settings: AppSettings): ResourceLevel[] {
+    return this.deploymentResourceLevels() ?? this.runtimeResourceLevels(settings)
+  }
+
+  /** The same levels as shown to a person: each with a warning when it does not fit this runtime as it is now. */
+  static async describeResourceLevels(settings: AppSettings): Promise<ResourceLevelsResponse> {
+    const catalog = this.deploymentResourceLevels()
+    const capacity = await this.describeResourceCapacity()
+    return {
+      usesAppLimits: this.supportsResourceLimits && !catalog,
+      levels: catalog ?? await this.describeRuntimeResourceLevels(settings, capacity),
+      ...(capacity?.manage ? { capacity } : {}),
+    }
+  }
+
+  /** The catalog the deployment sets in AGENT_RESOURCE_CATALOG, if any. */
+  protected static deploymentResourceLevels(): ResourceLevel[] | undefined {
+    return deploymentCatalog(process.env.AGENT_RESOURCE_CATALOG)
+  }
+
+  protected static runtimeResourceLevels(settings: AppSettings): ResourceLevel[] {
+    return this.supportsResourceLimits ? buildResourceLevels(settings, []) : []
+  }
+
+  protected static async describeResourceCapacity(): Promise<RuntimeCapacity | undefined> {
+    return undefined
+  }
+
+  protected static async describeRuntimeResourceLevels(settings: AppSettings, _capacity?: RuntimeCapacity): Promise<ResourceLevel[]> {
+    return this.runtimeResourceLevels(settings)
+  }
 
   /** The CLI the Debug tab lists containers and reads logs with, or null when this runner's containers are not on this machine. */
   static debugCliCommand(): string | null {
@@ -831,7 +869,8 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
       settings = startSettings
       const runner = this.getRunnerShellCommand()
       const image = startSettings.container.agentImage
-      const { cpu, memory } = startSettings.container.resourceLimits
+      const levels = (this.constructor as typeof BaseContainerClient).resourceLevels(startSettings)
+      const { cpu, memory } = resolveResourceLevel(levels, options?.resourceLevel)
 
       // Ensure image exists (build if not), self-healing the runtime if the
       // build fails because the VM is dirty/unreachable (SUP-291).

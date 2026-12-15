@@ -897,6 +897,9 @@ export const agents = sqliteTable('agents', {
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
   runtime: text('runtime').notNull().default('local'),
   workspaceHandle: text('workspace_handle'),
+  // The id of a level in the container runtime's own list (`resource-levels.ts`).
+  // Null, or an id the current runtime does not list, means its default level.
+  resourceLevel: text('resource_level'),
 })
 
 // Agent sessions - the session index of an agent whose actor runs in this

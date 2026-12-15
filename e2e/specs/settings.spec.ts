@@ -197,8 +197,7 @@ test.describe('Settings Page', () => {
 
     await expect(page.locator('#container-runner')).toBeVisible()
     await expect(page.locator('#agent-image')).toBeVisible()
-    await expect(page.locator('#cpu-limit')).toBeVisible()
-    await expect(page.locator('#memory-limit')).toBeVisible()
+    await expect(page.locator('#default-resources')).toBeVisible()
     await expect(page.locator('#auto-sleep-timeout')).toBeVisible()
     await expect(page.locator('#data-location')).toBeVisible()
   })
@@ -599,20 +598,19 @@ test.describe('Settings validation errors', () => {
     await appPage.waitForAgentsLoaded()
   })
 
-  test('Runtime tab: memory dropdown does not offer values below 512m', async ({ page }) => {
+  test('Runtime tab: default resources offers the sizes of the runtime', async ({ page }) => {
     await openSettings(page)
     await goToTab(page, 'runtime')
 
-    const memoryTrigger = page.locator('#memory-limit')
+    const resourcesTrigger = page.locator('#default-resources')
     await skipIfAgentsRunning(page)
 
-    await memoryTrigger.click()
+    await resourcesTrigger.click()
 
-    // The smallest option must be 512 MB — no sub-minimum values like 128 MB / 256 MB.
-    const options = page.getByRole('option')
-    await expect(options.first()).toHaveText('512 MB')
-    await expect(page.getByRole('option', { name: '128 MB' })).toHaveCount(0)
-    await expect(page.getByRole('option', { name: '256 MB' })).toHaveCount(0)
+    // Docker's sizes, from the host app: the smallest is 2 GB, and no memory value is offered on its own.
+    await expect(page.getByRole('option', { name: '1 CPU · 2 GB' })).toBeVisible()
+    await expect(page.getByRole('option', { name: '8 CPUs · 16 GB' })).toBeVisible()
+    await expect(page.getByRole('option', { name: '512 MB', exact: true })).toHaveCount(0)
   })
 
   test('Runtime tab: shows error for empty agent image', async ({ page }) => {
@@ -636,18 +634,18 @@ test.describe('Settings validation errors', () => {
     await openSettings(page)
     await goToTab(page, 'runtime')
 
-    const cpuTrigger = page.locator('#cpu-limit')
+    const resourcesTrigger = page.locator('#default-resources')
     await skipIfAgentsRunning(page)
 
     // Initially no save button (no changes)
     await expect(page.getByRole('button', { name: 'Apply' })).not.toBeVisible()
 
-    // Capture the current selection text ("1 core", "2 cores", etc.) and pick
-    // a different option from the dropdown.
-    const originalText = (await cpuTrigger.textContent())?.trim() ?? ''
-    const targetOption = originalText.startsWith('4') ? '2 cores' : '4 cores'
+    // Capture the current selection text ("2 CPUs · 4 GB", etc.) and pick
+    // a different size from the dropdown.
+    const originalText = (await resourcesTrigger.textContent())?.trim() ?? ''
+    const targetOption = originalText === '4 CPUs · 8 GB' ? '2 CPUs · 4 GB' : '4 CPUs · 8 GB'
 
-    await cpuTrigger.click()
+    await resourcesTrigger.click()
     await page.getByRole('option', { name: targetOption }).click()
 
     // Save and Reset buttons should now appear
@@ -656,7 +654,7 @@ test.describe('Settings validation errors', () => {
 
     // Click Reset — buttons should disappear, value restored
     await page.getByRole('button', { name: 'Reset' }).click()
-    await expect(cpuTrigger).toHaveText(originalText)
+    await expect(resourcesTrigger).toHaveText(originalText)
     await expect(page.getByRole('button', { name: 'Apply' })).not.toBeVisible()
   })
 
@@ -664,13 +662,13 @@ test.describe('Settings validation errors', () => {
     await openSettings(page)
     await goToTab(page, 'runtime')
 
-    const cpuTrigger = page.locator('#cpu-limit')
+    const resourcesTrigger = page.locator('#default-resources')
     await skipIfAgentsRunning(page)
 
-    // Make a change so Save button appears — pick an option different from the current one
-    const originalText = (await cpuTrigger.textContent())?.trim() ?? ''
-    const targetOption = originalText.startsWith('4') ? '2 cores' : '4 cores'
-    await cpuTrigger.click()
+    // Make a change so Save button appears — pick a size different from the current one
+    const originalText = (await resourcesTrigger.textContent())?.trim() ?? ''
+    const targetOption = originalText === '4 CPUs · 8 GB' ? '2 CPUs · 4 GB' : '4 CPUs · 8 GB'
+    await resourcesTrigger.click()
     await page.getByRole('option', { name: targetOption }).click()
     await expect(page.getByRole('button', { name: 'Apply' })).toBeVisible()
 

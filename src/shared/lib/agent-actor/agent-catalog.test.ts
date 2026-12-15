@@ -408,3 +408,20 @@ describe('reading rows', () => {
     expect((await after)?.name).toBe('Market research')
   })
 })
+
+describe('resource level', () => {
+  it('is null until one is picked, keeps the picked id, and goes back to null', async () => {
+    await catalog.insert({ slug: 'f6g7h8i9j0', name: 'Research', createdAt: new Date() })
+    expect(await catalog.resourceLevel('f6g7h8i9j0')).toBeNull()
+
+    await catalog.setResourceLevel('f6g7h8i9j0', 'large')
+    expect(await catalog.resourceLevel('f6g7h8i9j0')).toBe('large')
+
+    await catalog.setResourceLevel('f6g7h8i9j0', null)
+    expect(await catalog.resourceLevel('f6g7h8i9j0')).toBeNull()
+  })
+
+  it('is null for an agent that does not exist', async () => {
+    expect(await catalog.resourceLevel('nosuchagent')).toBeNull()
+  })
+})

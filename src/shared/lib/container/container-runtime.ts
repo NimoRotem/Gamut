@@ -98,6 +98,8 @@ export interface RuntimeAgent {
   readonly containerWatch: ContainerWatch
   /** The agent's instructions document (`AGENTS.md`), for the display name a start gives the container; null when it has none. */
   instructions(): Promise<string | null>
+  /** The id of the resource level picked for the agent, read at each start; null when none was picked. */
+  resourceLevel?(): Promise<string | null>
   /** The container stopped: the agent's computer-use sessions end with it, so no app stays held. */
   clearComputerUseApp(): void
   /** Forget this runtime: the agent's actor makes a new one on its next use. */
@@ -918,6 +920,7 @@ export class ContainerRuntime {
     const canMount = listed.volumes.length > 0 && client.volumeRunFlags() !== null
     const notMounted = [...listed.notMounted, ...(canMount ? [] : notMountedAll(listed.volumes, 'not supported here'))]
     const volumes = canMount ? listed.volumes : []
+    const resourceLevel = (await this.agent.resourceLevel?.()) ?? null
     // Set at the drive read, so a health read during the container start updates it.
     this.assertCurrent(lifecycle)
     this.missingDrives = notMounted
@@ -929,6 +932,7 @@ export class ContainerRuntime {
       envVars,
       agentName,
       settings,
+      resourceLevel,
       volumes,
       onVolumesDropped: () => { volumesDropped = true },
       onAlreadyRunning: () => { alreadyRunning = true },

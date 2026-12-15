@@ -28,6 +28,7 @@ import type {
   StopOptions,
   StopResult,
 } from './types'
+import { resolveResourceLevel } from './resource-levels'
 import { getSettings, isAutoResumeOnUnexpectedDeathEnabled } from '@shared/lib/config/settings'
 import { captureException, addErrorBreadcrumb } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
@@ -768,7 +769,7 @@ async function serviceFetch<T>(
 
 async function runMicrovm(
   config: MicrovmRuntimeConfig,
-  opts: { runHookPayload: string; clientToken: string; logStream: string },
+  opts: { runHookPayload: string; clientToken: string; logStream: string; resourceLevel?: string },
 ): Promise<{ microvmId: string; endpoint: string }> {
   // No suspend: match other runners (stop = terminate). Cap AWS idle at the
   // lifetime so the control plane never auto-suspends; host auto-sleep terminates.
@@ -789,6 +790,7 @@ async function runMicrovm(
     // resolves to this org's connector name before using it, so passing our own
     // connector ARN is a hint (rejected if it isn't ours), not trusted input.
     return serviceFetch(svc, 'POST', '/microvm/run', {
+      resourceLevel: opts.resourceLevel,
       egressConnectorArn: config.egressConnectorArn,
       imageVersion: config.imageVersion,
       ingressNetworkConnectors: [config.ingressConnectorArn],
@@ -910,11 +912,17 @@ async function honorMicrovmAutoResume(plan: UnexpectedDeathPlan): Promise<Unexpe
 }
 
 export class LambdaMicroVmRuntimeClient extends BaseContainerClient {
+  // Only the managed path can start another size: it asks the controller for that size's image.
+  protected static deploymentResourceLevels() {
+    return process.env.MICROVM_PROXY_URL ? super.deploymentResourceLevels() : undefined
+  }
+
   static readonly runnerName = 'lambda-microvm'
   // Image is built once via create-microvm-image and run by AWS; nothing local.
   static readonly requiresLocalImage = false
   // Image comes solely from MICROVM_AGENT_IMAGE_ARN/_VERSION; settings.container.agentImage is ignored.
   static readonly supportsCustomAgentImage = false
+  static readonly supportsResourceLimits = false
 
   private replaceInFlight: Promise<void> | null = null
   private lastMicrovmId: string | null = null
@@ -1059,7 +1067,10 @@ export class LambdaMicroVmRuntimeClient extends BaseContainerClient {
       )
     }
 
+    // Only a catalog level names a size the controller has an image for.
+    const catalog = LambdaMicroVmRuntimeClient.deploymentResourceLevels()
     const run = await runMicrovm(config, {
+      resourceLevel: catalog ? resolveResourceLevel(catalog, options?.resourceLevel).id : undefined,
       runHookPayload,
       // Unique per start() — dedupes retries, but never collides with a prior
       // start (a fixed token reused with changed params makes RunMicrovm return
