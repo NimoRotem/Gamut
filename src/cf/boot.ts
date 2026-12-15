@@ -165,7 +165,7 @@ export async function migrateDatabase(env: Env): Promise<void> {
 async function start(env: Env): Promise<void> {
   startErrorReporting()
   // Before anything can start a container: how SuperAgent's cloudflare-container runner reaches agents here.
-  installCloudflareContainers(agentContainers(env.AGENT, env.VERSION?.timestamp))
+  installCloudflareContainers({ ...agentContainers(env.AGENT, env.VERSION?.timestamp), resourceCatalog: env.AGENT_RESOURCE_CATALOG })
   installFetch()
   wireAgents(env)
   // A Worker's disk does not outlive a request: blobs and the bytes of uploads in progress live in R2.

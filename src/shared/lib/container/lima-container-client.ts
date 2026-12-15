@@ -496,10 +496,10 @@ const LIMA_VM_CPUS = 4
 
 // No level asks for more CPUs than the VM has.
 const LIMA_LEVEL_SIZES: readonly ResourceLevelSize[] = [
-  { id: 'small', label: 'Small', cpu: 1, memoryGiB: 2 },
-  { id: 'medium', label: 'Medium', cpu: 2, memoryGiB: 4 },
-  { id: 'large', label: 'Large', cpu: LIMA_VM_CPUS, memoryGiB: 8 },
-  { id: 'xlarge', label: 'Extra large', cpu: LIMA_VM_CPUS, memoryGiB: 16 },
+  { id: '1c-2g', cpu: 1, memoryGiB: 2 },
+  { id: '2c-4g', cpu: 2, memoryGiB: 4 },
+  { id: '4c-8g', cpu: LIMA_VM_CPUS, memoryGiB: 8 },
+  { id: '4c-16g', cpu: LIMA_VM_CPUS, memoryGiB: 16 },
 ]
 
 /**

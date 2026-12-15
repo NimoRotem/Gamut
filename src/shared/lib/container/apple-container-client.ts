@@ -17,10 +17,10 @@ import { buildResourceLevels, overCapacityWarning, type ResourceLevel, type Reso
 import { assessVmMemory } from './vm-memory'
 
 const APPLE_LEVEL_SIZES: readonly ResourceLevelSize[] = [
-  { id: 'small', label: 'Small', cpu: 1, memoryGiB: 2 },
-  { id: 'medium', label: 'Medium', cpu: 2, memoryGiB: 4 },
-  { id: 'large', label: 'Large', cpu: 4, memoryGiB: 8 },
-  { id: 'xlarge', label: 'Extra large', cpu: 8, memoryGiB: 16 },
+  { id: '1c-2g', cpu: 1, memoryGiB: 2 },
+  { id: '2c-4g', cpu: 2, memoryGiB: 4 },
+  { id: '4c-8g', cpu: 4, memoryGiB: 8 },
+  { id: '8c-16g', cpu: 8, memoryGiB: 16 },
 ]
 
 /** Each agent's container is its own VM, so a level is sized against the machine, by the rule for any VM on it. */

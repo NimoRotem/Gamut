@@ -5,10 +5,10 @@ import type { AppSettings } from '@shared/lib/config/settings'
 import { GIB, buildResourceLevels, overCapacityWarning, type ResourceCapacity, type ResourceLevel, type ResourceLevelSize } from './resource-levels'
 
 const DOCKER_LEVEL_SIZES: readonly ResourceLevelSize[] = [
-  { id: 'small', label: 'Small', cpu: 1, memoryGiB: 2 },
-  { id: 'medium', label: 'Medium', cpu: 2, memoryGiB: 4 },
-  { id: 'large', label: 'Large', cpu: 4, memoryGiB: 8 },
-  { id: 'xlarge', label: 'Extra large', cpu: 8, memoryGiB: 16 },
+  { id: '1c-2g', cpu: 1, memoryGiB: 2 },
+  { id: '2c-4g', cpu: 2, memoryGiB: 4 },
+  { id: '4c-8g', cpu: 4, memoryGiB: 8 },
+  { id: '8c-16g', cpu: 8, memoryGiB: 16 },
 ]
 
 const DOCKER_INFO_TIMEOUT_MS = 10_000

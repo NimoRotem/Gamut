@@ -95,8 +95,8 @@ export function agentContainers(agents: AgentObjects, version: string | undefine
     if (request.method === 'GET' && action === '') return Response.json({ running: await call(agentId, (agent) => agent.agentRunning()) })
     if (request.method === 'GET' && action === 'stopped') return Response.json({ stopped: await call(agentId, (agent) => agent.containerStopped()) })
     if (request.method === 'POST' && action === 'start') {
-      const { env } = (await request.json()) as { env: Record<string, string> }
-      await call(agentId, (agent) => agent.startAgent(env))
+      const { env, resourceLevel } = (await request.json()) as { env: Record<string, string>; resourceLevel?: string }
+      await call(agentId, (agent) => agent.startAgent(env, resourceLevel))
       return new Response(null, { status: 204 })
     }
     if (request.method === 'POST' && action === 'stop') {

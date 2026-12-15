@@ -1705,7 +1705,7 @@ describe('LimaContainerClient resource levels', () => {
 
   it('lists the default level first, and no level with more CPUs than the VM has', () => {
     const levels = LimaContainerClient.resourceLevels(settingsWithVm())
-    expect(levels.map((level) => level.id)).toEqual(['default', 'small', 'medium', 'large', 'xlarge'])
+    expect(levels.map((level) => level.id)).toEqual(['default', '1c-2g', '2c-4g', '4c-8g', '4c-16g'])
     expect(Math.max(...levels.map((level) => level.cpu))).toBe(4)
   })
 
@@ -1714,13 +1714,13 @@ describe('LimaContainerClient resource levels', () => {
       (await LimaContainerClient.describeResourceLevels(settingsWithVm(vmMemory))).filter((level) => level.warning).map((level) => level.id)
 
     // The VM is 4 GiB until the user sets its memory.
-    expect(await warned()).toEqual(['large', 'xlarge'])
-    expect(await warned('8GiB')).toEqual(['xlarge'])
+    expect(await warned()).toEqual(['4c-8g', '4c-16g'])
+    expect(await warned('8GiB')).toEqual(['4c-16g'])
     expect(await warned('16GiB')).toEqual([])
   })
 
   it('says how large the VM is in the warning', async () => {
     const levels = await LimaContainerClient.describeResourceLevels(settingsWithVm('8GiB'))
-    expect(levels.find((level) => level.id === 'xlarge')?.warning).toBe("More than the built-in runtime's VM has: 8 GB of memory, 4 CPUs.")
+    expect(levels.find((level) => level.id === '4c-16g')?.warning).toBe("More than the built-in runtime's VM has: 8 GB of memory, 4 CPUs.")
   })
 })
