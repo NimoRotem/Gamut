@@ -17,7 +17,7 @@
  * the host stay in this isolate, which shares the org's database and AppState. The agent's idle
  * check runs on this object's alarm, which outlives the isolate.
  */
-import { deploymentCatalog } from '@shared/lib/container/resource-levels'
+import { deploymentCatalog, resolveResourceLevel } from '@shared/lib/container/resource-levels'
 import { DurableObject, type Container, type DurableObjectState, type SqlStorage, type WorkerWebSocket } from 'cloudflare:workers'
 import { ASLEEP_HEADER, sleepingStoreOn, type AgentCalls, type ByteRange, type StoredEntry, type StoredRefusal } from '../cloudflare-container-control'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
@@ -554,8 +554,8 @@ export class AgentDurableObject extends DurableObject<Env> {
       await this.destroy()
     }
     const catalog = deploymentCatalog(this.env.AGENT_RESOURCE_CATALOG, true)
-    const choice = catalog?.find(({ id }) => id === resourceLevel) ?? catalog?.[0]
-    const instance = choice?.instance ?? (this.env.AGENT_INSTANCE_TYPE?.trim() || INSTANCE)
+    const level = catalog ? resolveResourceLevel(catalog, resourceLevel) : undefined
+    const instance = level?.instance ?? (this.env.AGENT_INSTANCE_TYPE?.trim() || INSTANCE)
     await this.startContainer(envVars, instance)
     if (!(await this.withStore(() => this.restoreWorkspace()))) {
       // The pack failed part way: a fresh container copies the files one by one.

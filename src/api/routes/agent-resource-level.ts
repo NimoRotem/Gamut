@@ -29,12 +29,12 @@ const agentResourceLevel = new Hono()
       return c.json({ error: 'Unknown resource level' }, 400)
     }
     const picked = levelId === DEFAULT_RESOURCE_LEVEL_ID ? null : levelId
-    if (picked !== await agents.resourceLevel(slug)) {
-      await agents.setResourceLevel(slug, picked)
-      // A running container keeps the limits it started with until it restarts.
-      await getResolvedAgent(c).container.invalidate()
-      await logAuditEvent({ userId: getCurrentUserId(c), object: 'agent', objectId: slug, action: 'updated', details: { fields: ['resourceLevel'] } })
-    }
+    if (picked !== await agents.resourceLevel(slug)) await agents.setResourceLevel(slug, picked)
+    // A running container keeps the limits it started with until it restarts. It is marked stale
+    // after the save, so a start in between comes up stale too, and on every PUT, so a retry
+    // finishes a change whose invalidate failed after the save.
+    await getResolvedAgent(c).container.invalidate()
+    await logAuditEvent({ userId: getCurrentUserId(c), object: 'agent', objectId: slug, action: 'updated', details: { fields: ['resourceLevel'] } })
     return c.json(await resourceLevelResponse(slug, levels))
   })
 

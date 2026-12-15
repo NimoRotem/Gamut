@@ -1,7 +1,7 @@
 /**
  * Resource levels: the CPU and memory an agent's container gets, picked per
  * agent from a list its container runtime defines, or from the deployment's
- * catalog (`AGENT_RESOURCE_CATALOG`) on a cloud runtime.
+ * catalog (`AGENT_RESOURCE_CATALOG`) when it sets one.
  *
  * Each runtime class lists its own levels (`resourceLevels`) and adds a
  * warning to the ones that do not fit it as it is now
@@ -54,7 +54,13 @@ const catalogSchema = z.array(z.object({
 
 export function deploymentCatalog(raw: string | undefined, requireInstance = false) {
   if (!raw) return undefined
-  const entries = catalogSchema.parse(JSON.parse(raw))
+  let json: unknown
+  try {
+    json = JSON.parse(raw)
+  } catch (error) {
+    throw new Error('AGENT_RESOURCE_CATALOG is not valid JSON', { cause: error })
+  }
+  const entries = catalogSchema.parse(json)
   if (entries[0].id !== DEFAULT_RESOURCE_LEVEL_ID || new Set(entries.map(({ id }) => id)).size !== entries.length) {
     throw new Error('AGENT_RESOURCE_CATALOG must begin with default and use unique IDs')
   }
@@ -86,7 +92,7 @@ export function buildResourceLevels(
 }
 
 /** The level with this id, or the runtime's default level when it lists none with it. */
-export function resolveResourceLevel(levels: readonly ResourceLevel[], levelId: string | null | undefined): ResourceLevel {
+export function resolveResourceLevel<T extends ResourceLevel>(levels: readonly T[], levelId: string | null | undefined): T {
   const fallback = levels[0]
   if (!fallback) throw new Error('A container runtime must list its default resource level')
   return levels.find((level) => level.id === levelId) ?? fallback

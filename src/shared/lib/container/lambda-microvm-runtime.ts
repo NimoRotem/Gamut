@@ -28,7 +28,7 @@ import type {
   StopOptions,
   StopResult,
 } from './types'
-import { deploymentCatalog, resolveResourceLevel } from './resource-levels'
+import { resolveResourceLevel } from './resource-levels'
 import { getSettings, isAutoResumeOnUnexpectedDeathEnabled } from '@shared/lib/config/settings'
 import { captureException, addErrorBreadcrumb } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
@@ -769,7 +769,7 @@ async function serviceFetch<T>(
 
 async function runMicrovm(
   config: MicrovmRuntimeConfig,
-  opts: { runHookPayload: string; clientToken: string; logStream: string; resourceLevel?: string | null },
+  opts: { runHookPayload: string; clientToken: string; logStream: string; resourceLevel?: string },
 ): Promise<{ microvmId: string; endpoint: string }> {
   // No suspend: match other runners (stop = terminate). Cap AWS idle at the
   // lifetime so the control plane never auto-suspends; host auto-sleep terminates.
@@ -789,9 +789,8 @@ async function runMicrovm(
     // The service injects image / exec role and VERIFIES egressConnectorArn
     // resolves to this org's connector name before using it, so passing our own
     // connector ARN is a hint (rejected if it isn't ours), not trusted input.
-    const catalog = deploymentCatalog(process.env.AGENT_RESOURCE_CATALOG)
     return serviceFetch(svc, 'POST', '/microvm/run', {
-      resourceLevel: catalog ? resolveResourceLevel(catalog, opts.resourceLevel).id : undefined,
+      resourceLevel: opts.resourceLevel,
       egressConnectorArn: config.egressConnectorArn,
       imageVersion: config.imageVersion,
       ingressNetworkConnectors: [config.ingressConnectorArn],
@@ -1067,8 +1066,10 @@ export class LambdaMicroVmRuntimeClient extends BaseContainerClient {
       )
     }
 
+    // Only a catalog level names a size the controller has an image for.
+    const catalog = LambdaMicroVmRuntimeClient.deploymentResourceLevels()
     const run = await runMicrovm(config, {
-      resourceLevel: options?.resourceLevel,
+      resourceLevel: catalog ? resolveResourceLevel(catalog, options?.resourceLevel).id : undefined,
       runHookPayload,
       // Unique per start() — dedupes retries, but never collides with a prior
       // start (a fixed token reused with changed params makes RunMicrovm return
