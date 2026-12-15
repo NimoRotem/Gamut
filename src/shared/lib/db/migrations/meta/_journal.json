@@ -593,8 +593,22 @@
     {
       "idx": 84,
       "version": "6",
-      "when": 1797300502666,
-      "tag": "0084_agent_resource_level",
+      "when": 1797214955834,
+      "tag": "0084_mcp_token_auth_method",
+      "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "6",
+      "when": 1797271509600,
+      "tag": "0085_mcp_step_up_scope",
+      "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "6",
+      "when": 1797362020639,
+      "tag": "0086_agent_resource_level",
       "breakpoints": true
     }
   ]

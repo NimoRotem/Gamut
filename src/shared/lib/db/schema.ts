@@ -793,6 +793,20 @@ export const remoteMcpServers = sqliteTable('remote_mcp_servers', {
   oauthClientId: text('oauth_client_id'),
   oauthClientSecret: text('oauth_client_secret'),
   oauthResource: text('oauth_resource'),
+  /** How the client authenticates at the token endpoint; null means the secret, if any, goes in the body. */
+  oauthTokenAuthMethod: text('oauth_token_auth_method', { enum: ['client_secret_basic', 'client_secret_post', 'none'] }),
+  oauthRevocationEndpoint: text('oauth_revocation_endpoint'),
+  oauthRevocationAuthMethod: text('oauth_revocation_auth_method', { enum: ['client_secret_basic', 'client_secret_post', 'none'] }),
+  /** The authorization server the client registration and grant belong to. */
+  oauthIssuer: text('oauth_issuer'),
+  /** The latest sign-in started for this server; only its callback may replace the grant. */
+  oauthPendingFlowId: text('oauth_pending_flow_id'),
+  /** Scopes the server demanded with 403 insufficient_scope (step-up), granted or not; every reconnect asks for them too. */
+  oauthStepUpScope: text('oauth_step_up_scope'),
+  /** Scopes the last completed authorization asked for, without offline_access. */
+  oauthRequestedScope: text('oauth_requested_scope'),
+  /** Scopes the token was granted: the token response's `scope`, else what was requested (RFC 6749 §5.1). */
+  oauthGrantedScope: text('oauth_granted_scope'),
 
   // Server metadata (cached from discovery)
   toolsJson: text('tools_json'),
