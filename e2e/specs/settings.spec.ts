@@ -608,8 +608,8 @@ test.describe('Settings validation errors', () => {
     await resourcesTrigger.click()
 
     // Docker's sizes, from the host app: the smallest is 2 GB, and no memory value is offered on its own.
-    await expect(page.getByRole('option', { name: 'Small (1 CPU · 2 GB)' })).toBeVisible()
-    await expect(page.getByRole('option', { name: 'Extra large (8 CPUs · 16 GB)' })).toBeVisible()
+    await expect(page.getByRole('option', { name: '1 CPU · 2 GB' })).toBeVisible()
+    await expect(page.getByRole('option', { name: '8 CPUs · 16 GB' })).toBeVisible()
     await expect(page.getByRole('option', { name: '512 MB', exact: true })).toHaveCount(0)
   })
 
@@ -640,10 +640,10 @@ test.describe('Settings validation errors', () => {
     // Initially no save button (no changes)
     await expect(page.getByRole('button', { name: 'Apply' })).not.toBeVisible()
 
-    // Capture the current selection text ("Medium (2 CPUs · 4 GB)", etc.) and pick
+    // Capture the current selection text ("2 CPUs · 4 GB", etc.) and pick
     // a different size from the dropdown.
     const originalText = (await resourcesTrigger.textContent())?.trim() ?? ''
-    const targetOption = originalText.startsWith('Large') ? 'Medium (2 CPUs · 4 GB)' : 'Large (4 CPUs · 8 GB)'
+    const targetOption = originalText === '4 CPUs · 8 GB' ? '2 CPUs · 4 GB' : '4 CPUs · 8 GB'
 
     await resourcesTrigger.click()
     await page.getByRole('option', { name: targetOption }).click()
@@ -667,7 +667,7 @@ test.describe('Settings validation errors', () => {
 
     // Make a change so Save button appears — pick a size different from the current one
     const originalText = (await resourcesTrigger.textContent())?.trim() ?? ''
-    const targetOption = originalText.startsWith('Large') ? 'Medium (2 CPUs · 4 GB)' : 'Large (4 CPUs · 8 GB)'
+    const targetOption = originalText === '4 CPUs · 8 GB' ? '2 CPUs · 4 GB' : '4 CPUs · 8 GB'
     await resourcesTrigger.click()
     await page.getByRole('option', { name: targetOption }).click()
     await expect(page.getByRole('button', { name: 'Apply' })).toBeVisible()

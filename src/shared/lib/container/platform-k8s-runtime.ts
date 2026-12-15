@@ -4,6 +4,7 @@ import https from 'https'
 import { z } from 'zod'
 import { BaseContainerClient, CONTAINER_INTERNAL_PORT } from './base-container-client'
 import type { ContainerConfig, ContainerInfo, ContainerStats, StartOptions, StopOptions, StopResult } from './types'
+import { deploymentCatalog, resolveResourceLevel } from './resource-levels'
 import { getSettings, type AppSettings } from '@shared/lib/config/settings'
 import { captureException } from '@shared/lib/error-reporting'
 import { isRunningInKubernetes } from './runtime-env'
@@ -79,6 +80,10 @@ interface KubePodMetrics {
 }
 
 export class PlatformK8sRuntimeClient extends BaseContainerClient {
+  static resourceLevels(settings: AppSettings) {
+    return deploymentCatalog(process.env.AGENT_RESOURCE_CATALOG) ?? super.resourceLevels(settings)
+  }
+
   static readonly runnerName = 'kubernetes'
   // Image lives in a registry and is pulled by the cluster on pod creation.
   static readonly requiresLocalImage = false
@@ -118,7 +123,7 @@ export class PlatformK8sRuntimeClient extends BaseContainerClient {
     await deleteResource(`/api/v1/namespaces/${kube.namespace}/pods/${this.podName()}`)
     await deleteResource(`/api/v1/namespaces/${kube.namespace}/services/${this.serviceName()}`)
     await createResource(`/api/v1/namespaces/${kube.namespace}/services`, buildAgentServiceManifest(kube, this.serviceName(), this.podName(), ownerRef))
-    await createResource(`/api/v1/namespaces/${kube.namespace}/pods`, await buildAgentPodManifest(kube, this.podName(), this.config, await this.buildAgentEnv(options?.envVars, options?.agentName, options?.settings), ownerRef, options?.settings))
+    await createResource(`/api/v1/namespaces/${kube.namespace}/pods`, await buildAgentPodManifest(kube, this.podName(), this.config, await this.buildAgentEnv(options?.envVars, options?.agentName, options?.settings), ownerRef, options?.settings, options?.resourceLevel))
 
     await waitForPodReady(kube.namespace, this.podName(), 300_000)
 
@@ -298,13 +303,16 @@ export async function buildAgentPodManifest(
   ownerRef?: OwnerReference | null,
   /** The settings the start read; read here when absent. */
   startSettings?: Pick<AppSettings, 'container'>,
+  resourceLevel?: string | null,
 ): Promise<KubeResource> {
   const settings = startSettings ?? await getSettings()
   const image = process.env.K8S_AGENT_IMAGE || settings.container.agentImage
   // envVars is already the final agent env (built by the client via buildAgentEnv);
   // this builder only serializes it into pod env entries.
   const env = Object.entries(envVars).map(([name, value]) => ({ name, value }))
-  const resources = buildAgentContainerResources(settings.container.resourceLimits)
+  const catalog = deploymentCatalog(process.env.AGENT_RESOURCE_CATALOG)
+  const limits = catalog ? resolveResourceLevel(catalog, resourceLevel) : settings.container.resourceLimits
+  const resources = buildAgentContainerResources(limits)
 
   const spec: Record<string, unknown> = {
     automountServiceAccountToken: false,

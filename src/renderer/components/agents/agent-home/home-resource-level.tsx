@@ -27,7 +27,8 @@ export function HomeResourceLevel({ agentSlug }: { agentSlug: string }) {
   const update = useUpdateAgentResourceLevel(agentSlug)
   if (!isOwner || !data || data.levels.length < 2) return null
 
-  const triggerLabel = data.levels.find((level) => level.id === data.levelId)?.label ?? data.levelId
+  const selected = data.levels.find((level) => level.id === data.levelId) ?? data.levels[0]
+  const triggerLabel = selected.id === 'default' ? `Default (${formatResourceSize(selected)})` : formatResourceSize(selected)
 
   return (
     <div className="flex items-center justify-between gap-2 py-2 px-4" data-testid={`${TEST_ID}-card`}>
@@ -38,7 +39,7 @@ export function HomeResourceLevel({ agentSlug }: { agentSlug: string }) {
             type="button"
             variant={look.grouped ? 'row' : 'outline'}
             disabled={update.isPending}
-            className={look.grouped ? look.value : 'w-28 justify-between'}
+            className={look.grouped ? look.value : 'min-w-0 justify-between'}
             aria-label={`${LABEL}: ${triggerLabel}. Click to change.`}
             data-testid={`${TEST_ID}-trigger`}
           >
@@ -67,12 +68,13 @@ export function HomeResourceLevel({ agentSlug }: { agentSlug: string }) {
                     isSelected ? 'text-foreground' : 'text-muted-foreground'
                   )}
                 >
-                  <span className="flex items-center justify-between gap-2">
-                    <span>{level.label}</span>
-                    <span className="flex items-center gap-1.5">
-                      <span className="text-muted-foreground">{formatResourceSize(level)}</span>
-                      {isSelected && <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
+                  <span className="flex w-full items-center gap-2 whitespace-nowrap">
+                    <span className="shrink-0">{formatResourceSize(level)}</span>
+                    <span className="ml-auto flex min-w-0 items-center gap-2 text-muted-foreground">
+                      {level.id === 'default' && <span>Default</span>}
+                      {level.extraCost && <span className="truncate tabular-nums" title={level.extraCost}>{level.extraCost}</span>}
                     </span>
+                    <Check className={cn('h-3.5 w-3.5 shrink-0', !isSelected && 'invisible')} aria-hidden="true" />
                   </span>
                   {level.warning && (
                     <span className="text-[11px] text-yellow-600 dark:text-yellow-400" data-testid={`${TEST_ID}-warning-${level.id}`}>

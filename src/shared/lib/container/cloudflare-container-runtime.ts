@@ -13,6 +13,8 @@ import WebSocket from 'ws'
 import { captureException } from '@shared/lib/error-reporting'
 import { BaseContainerClient, CONTAINER_INTERNAL_PORT, withVolumesEnv } from './base-container-client'
 import type { ContainerInfo, ContainerStats, StartOptions, StopOptions, StopResult } from './types'
+import { deploymentCatalog } from './resource-levels'
+import type { AppSettings } from '@shared/lib/config/settings'
 
 const START_TIMEOUT_MS = 120_000
 
@@ -25,6 +27,7 @@ export interface CloudflareContainers {
   fetch(url: string, init?: RequestInit): Promise<Response>
   /** Where an agent's container reaches the host. */
   readonly hostUrl: string
+  readonly resourceCatalog?: string
 }
 
 let installed: CloudflareContainers | null = null
@@ -50,6 +53,10 @@ export function openContainerWebSocket(target: { url: string; protocols?: string
 }
 
 export class CloudflareContainerRuntimeClient extends BaseContainerClient {
+  static resourceLevels(settings: AppSettings) {
+    return deploymentCatalog(installed?.resourceCatalog, true) ?? super.resourceLevels(settings)
+  }
+
   static readonly runnerName = 'cloudflare-container'
   static readonly requiresLocalImage = false
   static readonly supportsCustomAgentImage = false
@@ -103,7 +110,7 @@ export class CloudflareContainerRuntimeClient extends BaseContainerClient {
       return info
     }
     const env = await this.buildAgentEnv(withVolumesEnv(options?.envVars, options?.volumes), options?.agentName)
-    await this.control('POST', '/start', { env })
+    await this.control('POST', '/start', { env, resourceLevel: options?.resourceLevel ?? undefined })
     this.lastKnownInfo = { status: 'running', port: CONTAINER_INTERNAL_PORT }
     this.rememberRunningPort(CONTAINER_INTERNAL_PORT)
     try {

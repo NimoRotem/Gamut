@@ -1,31 +1,22 @@
-/**
- * Resource levels: the CPU and memory an agent's container gets, picked per
- * agent from a list its container runtime defines.
- *
- * Each runtime class lists its own levels (`resourceLevels`) and adds a
- * warning to the ones that do not fit it as it is now
- * (`describeResourceLevels`). The first level is always the default: the
- * app-wide limit in the settings, named after the size it equals when it
- * equals one (`Default (Small)`). An agent stores only a level id.
- */
+import { z } from 'zod'
 import type { AppSettings } from '@shared/lib/config/settings'
 
 export const DEFAULT_RESOURCE_LEVEL_ID = 'default'
 
 export interface ResourceLevel {
   id: string
-  label: string
   cpu: number
   /** In the form the runtime's `--memory` flag takes, e.g. `4g`. */
   memory: string
   /** Why the level does not fit the runtime as it is now. It never blocks the choice. */
   warning?: string
+  managed?: boolean
+  extraCost?: string
 }
 
 /** A level a runtime lists besides the default. */
 export interface ResourceLevelSize {
   id: string
-  label: string
   cpu: number
   memoryGiB: number
 }
@@ -65,6 +56,30 @@ export interface ResourceLevelsResponse {
   capacity?: RuntimeCapacity
 }
 
+const catalogSchema = z.array(z.object({
+  id: z.string().trim().min(1).max(64),
+  cpu: z.number().positive().finite(),
+  memoryMiB: z.number().int().positive(),
+  instance: z.string().trim().min(1).optional(),
+  extraCost: z.string().trim().max(160).transform((text) => text.replace(/^\+\s*/, '')).optional(),
+})).min(1).max(128)
+
+export function deploymentCatalog(raw: string | undefined, requireInstance = false) {
+  if (!raw) return undefined
+  const entries = catalogSchema.parse(JSON.parse(raw))
+  if (entries[0].id !== DEFAULT_RESOURCE_LEVEL_ID || new Set(entries.map(({ id }) => id)).size !== entries.length) {
+    throw new Error('AGENT_RESOURCE_CATALOG must begin with default and use unique IDs')
+  }
+  if (requireInstance && entries.some((entry) => !entry.instance)) {
+    throw new Error('Each Cloudflare resource needs an instance type')
+  }
+  return entries.map(({ id, cpu, memoryMiB, instance, extraCost }) => ({
+    id, cpu, instance, managed: true,
+    ...(extraCost ? { extraCost } : {}),
+    memory: memoryMiB % 1024 === 0 ? `${memoryMiB / 1024}g` : `${memoryMiB}m`,
+  }))
+}
+
 export const GIB = 1024 ** 3
 
 /** The default level, then one level per size. */
@@ -74,11 +89,10 @@ export function buildResourceLevels(
   warningFor?: (size: ResourceLevelSize) => string | undefined,
 ): ResourceLevel[] {
   const { cpu, memory } = settings.container.resourceLimits
-  const same = sizes.find((size) => size.cpu === cpu && `${size.memoryGiB}g` === memory)
-  const levels: ResourceLevel[] = [{ id: DEFAULT_RESOURCE_LEVEL_ID, label: same ? `Default (${same.label})` : 'Default', cpu, memory }]
+  const levels: ResourceLevel[] = [{ id: DEFAULT_RESOURCE_LEVEL_ID, cpu, memory }]
   for (const size of sizes) {
     const warning = warningFor?.(size)
-    levels.push({ id: size.id, label: size.label, cpu: size.cpu, memory: `${size.memoryGiB}g`, ...(warning ? { warning } : {}) })
+    levels.push({ id: size.id, cpu: size.cpu, memory: `${size.memoryGiB}g`, ...(warning ? { warning } : {}) })
   }
   return levels
 }

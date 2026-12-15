@@ -29,9 +29,9 @@ vi.mock('@renderer/components/ui/popover', () => ({
 import { HomeResourceLevel } from './home-resource-level'
 
 const levels = [
-  { id: 'default', label: 'Default', cpu: 2, memory: '4g' },
-  { id: 'small', label: 'Small', cpu: 1, memory: '2g' },
-  { id: 'large', label: 'Large', cpu: 4, memory: '8g', warning: "More than the built-in runtime's VM has: 4 GB of memory, 4 CPUs." },
+  { id: 'default', cpu: 2, memory: '4g' },
+  { id: '1c-2g', cpu: 1, memory: '2g' },
+  { id: '4c-8g', cpu: 4, memory: '8g', warning: "More than the built-in runtime's VM has: 4 GB of memory, 4 CPUs." },
 ]
 
 beforeEach(() => {
@@ -46,28 +46,38 @@ describe('HomeResourceLevel', () => {
   it('shows the level in effect on the trigger and marks it in the list', () => {
     render(<HomeResourceLevel agentSlug="sales" />)
 
-    expect(screen.getByTestId('home-resource-level-trigger')).toHaveTextContent('Default')
+    expect(screen.getByTestId('home-resource-level-trigger')).toHaveTextContent('Default (2 CPUs · 4 GB)')
     expect(screen.getByTestId('home-resource-level-option-default')).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByTestId('home-resource-level-option-small')).toHaveAttribute('aria-selected', 'false')
+    expect(screen.getByTestId('home-resource-level-option-1c-2g')).toHaveAttribute('aria-selected', 'false')
   })
 
   it('lists every level the host app sends, with its CPU and memory', () => {
     render(<HomeResourceLevel agentSlug="sales" />)
 
     expect(screen.getByTestId('home-resource-level-option-default')).toHaveTextContent('2 CPUs · 4 GB')
-    expect(screen.getByTestId('home-resource-level-option-small')).toHaveTextContent('1 CPU · 2 GB')
-    expect(screen.getByTestId('home-resource-level-option-large')).toHaveTextContent('4 CPUs · 8 GB')
+    expect(screen.getByTestId('home-resource-level-option-1c-2g')).toHaveTextContent('1 CPU · 2 GB')
+    expect(screen.getByTestId('home-resource-level-option-4c-8g')).toHaveTextContent('4 CPUs · 8 GB')
+  })
+
+  it('shows extra cost only on the option that specifies it', () => {
+    const extraCost = '$0.10/h'
+    const choices = [levels[0], { ...levels[1], extraCost }]
+    mocks.useLevel.mockReturnValue({ data: { levelId: 'default', levels: choices } })
+    render(<HomeResourceLevel agentSlug="sales" />)
+
+    expect(screen.getByTestId('home-resource-level-option-1c-2g')).toHaveTextContent(extraCost)
+    expect(screen.getByTestId('home-resource-level-option-default')).not.toHaveTextContent(extraCost)
   })
 
   it('shows the warning the host app gives for a level, and still lets it be picked', async () => {
     render(<HomeResourceLevel agentSlug="sales" />)
 
-    expect(screen.getByTestId('home-resource-level-warning-large')).toHaveTextContent("More than the built-in runtime's VM has")
-    expect(screen.queryByTestId('home-resource-level-warning-small')).not.toBeInTheDocument()
+    expect(screen.getByTestId('home-resource-level-warning-4c-8g')).toHaveTextContent("More than the built-in runtime's VM has")
+    expect(screen.queryByTestId('home-resource-level-warning-1c-2g')).not.toBeInTheDocument()
 
-    await userEvent.click(screen.getByTestId('home-resource-level-option-large'))
+    await userEvent.click(screen.getByTestId('home-resource-level-option-4c-8g'))
 
-    expect(mocks.mutate).toHaveBeenCalledWith('large')
+    expect(mocks.mutate).toHaveBeenCalledWith('4c-8g')
   })
 
   it('is left out when the runtime lists only its default level', () => {

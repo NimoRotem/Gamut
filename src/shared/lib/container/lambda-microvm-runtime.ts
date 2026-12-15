@@ -28,7 +28,8 @@ import type {
   StopOptions,
   StopResult,
 } from './types'
-import { getSettings, isAutoResumeOnUnexpectedDeathEnabled } from '@shared/lib/config/settings'
+import { deploymentCatalog, resolveResourceLevel } from './resource-levels'
+import { getSettings, isAutoResumeOnUnexpectedDeathEnabled, type AppSettings } from '@shared/lib/config/settings'
 import { captureException, addErrorBreadcrumb } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
 import { setBootstrapEnv, clearBootstrapEnv } from './agent-bootstrap-env-store'
@@ -768,7 +769,7 @@ async function serviceFetch<T>(
 
 async function runMicrovm(
   config: MicrovmRuntimeConfig,
-  opts: { runHookPayload: string; clientToken: string; logStream: string },
+  opts: { runHookPayload: string; clientToken: string; logStream: string; resourceLevel?: string | null },
 ): Promise<{ microvmId: string; endpoint: string }> {
   // No suspend: match other runners (stop = terminate). Cap AWS idle at the
   // lifetime so the control plane never auto-suspends; host auto-sleep terminates.
@@ -788,7 +789,9 @@ async function runMicrovm(
     // The service injects image / exec role and VERIFIES egressConnectorArn
     // resolves to this org's connector name before using it, so passing our own
     // connector ARN is a hint (rejected if it isn't ours), not trusted input.
+    const catalog = deploymentCatalog(process.env.AGENT_RESOURCE_CATALOG)
     return serviceFetch(svc, 'POST', '/microvm/run', {
+      resourceLevel: catalog ? resolveResourceLevel(catalog, opts.resourceLevel).id : undefined,
       egressConnectorArn: config.egressConnectorArn,
       imageVersion: config.imageVersion,
       ingressNetworkConnectors: [config.ingressConnectorArn],
@@ -910,6 +913,11 @@ async function honorMicrovmAutoResume(plan: UnexpectedDeathPlan): Promise<Unexpe
 }
 
 export class LambdaMicroVmRuntimeClient extends BaseContainerClient {
+  static resourceLevels(settings: AppSettings) {
+    const catalog = process.env.MICROVM_PROXY_URL && deploymentCatalog(process.env.AGENT_RESOURCE_CATALOG)
+    return catalog || super.resourceLevels(settings)
+  }
+
   static readonly runnerName = 'lambda-microvm'
   // Image is built once via create-microvm-image and run by AWS; nothing local.
   static readonly requiresLocalImage = false
@@ -1060,6 +1068,7 @@ export class LambdaMicroVmRuntimeClient extends BaseContainerClient {
     }
 
     const run = await runMicrovm(config, {
+      resourceLevel: options?.resourceLevel,
       runHookPayload,
       // Unique per start() — dedupes retries, but never collides with a prior
       // start (a fixed token reused with changed params makes RunMicrovm return

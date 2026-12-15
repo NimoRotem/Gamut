@@ -55,11 +55,11 @@ const mockUpdateSettings = {
 const mockRunningAgents = { data: false as boolean | undefined, isError: false }
 
 // What the host app lists for the runner: its default level, then its sizes, and its capacity when set elsewhere.
-const DEFAULT_LEVEL = { id: 'default', label: 'Default', cpu: 1, memory: '1g' }
+const DEFAULT_LEVEL = { id: 'default', cpu: 1, memory: '1g' }
 const SIZES = [
-  { id: 'small', label: 'Small', cpu: 1, memory: '2g' },
-  { id: 'medium', label: 'Medium', cpu: 2, memory: '4g' },
-  { id: 'xlarge', label: 'Extra large', cpu: 8, memory: '16g', warning: 'More than Docker has: 8 GB of memory, 4 CPUs.' },
+  { id: '1c-2g', cpu: 1, memory: '2g' },
+  { id: '2c-4g', cpu: 2, memory: '4g' },
+  { id: '8c-16g', cpu: 8, memory: '16g', warning: 'More than Docker has: 8 GB of memory, 4 CPUs.' },
 ]
 interface MockLevels {
   levels: { id: string; label: string; cpu: number; memory: string; warning?: string }[]
@@ -424,7 +424,7 @@ describe('RuntimeTab', () => {
 
       renderWithProviders(<RuntimeTab />)
 
-      expect(screen.getByRole('combobox', { name: 'Default resources' })).toHaveTextContent('Medium (2 CPUs · 4 GB)')
+      expect(screen.getByRole('combobox', { name: 'Default resources' })).toHaveTextContent('2 CPUs · 4 GB')
       expect(screen.queryByRole('combobox', { name: 'CPU limit per agent' })).not.toBeInTheDocument()
       expect(screen.queryByRole('combobox', { name: 'Memory limit per agent' })).not.toBeInTheDocument()
     })
@@ -455,7 +455,7 @@ describe('RuntimeTab', () => {
       trigger.focus()
       // Radix Select in jsdom is unreliable via click; keyboard nav is deterministic.
       await user.keyboard('[Enter]')
-      await user.click(await screen.findByRole('option', { name: 'Medium (2 CPUs · 4 GB)' }))
+      await user.click(await screen.findByRole('option', { name: '2 CPUs · 4 GB' }))
       await user.click(screen.getByRole('button', { name: 'Apply' }))
 
       expect(mockUpdateSettings.mutateAsync).toHaveBeenCalledWith(

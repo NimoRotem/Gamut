@@ -42,6 +42,7 @@ import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 import { SettingsHeaderActions } from './settings-page'
 import { PresetNumberSelect } from './preset-number-select'
 import { AgentImageSelect } from './agent-image-select'
+import { formatResourceSize } from '@renderer/lib/format-resource-level'
 import { DefaultResourcesRow } from './default-resources-row'
 import { MaxAllocatedMemoryRow } from './max-allocated-memory-row'
 import { useStopRunningAgents } from '@renderer/hooks/use-stop-running-agents'
@@ -136,6 +137,7 @@ export function RuntimeTab() {
   const [hasChanges, setHasChanges] = useState(false)
   // What the host app lists for the runner picked in the form: its sizes, and its capacity when set elsewhere.
   const resourceLevels = useResourceLevels(containerRunner)
+  const defaultLevel = resourceLevels.data?.levels[0]
   const resourceSizes = resourceLevels.data?.levels.slice(1) ?? []
   const runtimeCapacity = resourceLevels.data?.capacity
 
@@ -644,7 +646,13 @@ export function RuntimeTab() {
           </SettingRow>
 
           {/* One default level where the runtime lists sizes; the two limits where it lists none. */}
-          {resourceLevels.isPending ? null : resourceSizes.length > 0 ? (
+          {resourceLevels.isPending ? null : defaultLevel?.managed ? (
+            <SettingRow
+              name="Default resources"
+              status={defaultLevel.extraCost ? `Managed by your deployment. ${defaultLevel.extraCost}` : 'Managed by your deployment.'}
+              right={<span>{formatResourceSize(defaultLevel)}</span>}
+            />
+          ) : resourceSizes.length > 0 ? (
             <DefaultResourcesRow
               sizes={resourceSizes}
               cpu={cpuLimit}

@@ -42,7 +42,7 @@ export function DefaultResourcesRow({ sizes, cpu, memory, onChange, disabled }: 
             )}
             {sizes.map((size) => (
               <SelectItem key={size.id} value={size.id}>
-                {size.label} ({formatResourceSize(size)})
+                {formatResourceSize(size)}
               </SelectItem>
             ))}
           </SelectContent>
