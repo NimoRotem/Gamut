@@ -4056,6 +4056,18 @@ export const SCOPE_MAP_PROBES: Record<string, ScopeMapProbe[]> = {
     { method: "GET", path: "/v1/posts/get.json", expectScopes: [], note: "no format suffix: JSON is chosen by Accept or _format" },
     { method: "GET", path: "/v1/notes/get", expectScopes: [], note: "no such method" },
   ],
+  "microsoft_teams": [
+    { method: "POST", path: "/v1.0/teams/02bd9fd6-8f93-4758-87c3-1fb73740a315/members", expectScopes: ["TeamMember.ReadWrite.All"] },
+    { method: "GET", path: "/v1.0/groups/02bd9fd6-8f93-4758-87c3-1fb73740a315/members", expectScopes: ["Group.ReadWrite.All"], note: "the group behind a team" },
+    { method: "POST", path: "/v1.0/groups/02bd9fd6-8f93-4758-87c3-1fb73740a315/members/$ref", expectScopes: ["Group.ReadWrite.All"], note: "adds a team member without the team route" },
+    { method: "DELETE", path: "/v1.0/groups/02bd9fd6-8f93-4758-87c3-1fb73740a315/members/6e5c1f4a-2b7d-4c3e-9a8f-0d1e2f3a4b5c/$ref", expectScopes: ["Group.ReadWrite.All"] },
+    { method: "GET", path: "/v1.0/groups/02bd9fd6-8f93-4758-87c3-1fb73740a315/owners", expectScopes: ["Group.ReadWrite.All"] },
+    { method: "POST", path: "/v1.0/groups/02bd9fd6-8f93-4758-87c3-1fb73740a315/owners/$ref", expectScopes: ["Group.ReadWrite.All"] },
+    { method: "DELETE", path: "/v1.0/groups/02bd9fd6-8f93-4758-87c3-1fb73740a315/owners/6e5c1f4a-2b7d-4c3e-9a8f-0d1e2f3a4b5c/$ref", expectScopes: ["Group.ReadWrite.All"] },
+    { method: "PATCH", path: "/v1.0/groups/02bd9fd6-8f93-4758-87c3-1fb73740a315", expectScopes: ["Group.ReadWrite.All"], note: "members@odata.bind can add members" },
+    { method: "DELETE", path: "/v1.0/groups/02bd9fd6-8f93-4758-87c3-1fb73740a315", expectScopes: ["Group.ReadWrite.All"] },
+    { method: "GET", path: "/v1.0/groups/02bd9fd6-8f93-4758-87c3-1fb73740a315/calendar", expectScopes: [], note: "not a Teams call" },
+  ],
   "miro": [
     { method: "GET", path: "/v1/oauth-token", expectScopes: ["account.read"] },
     { method: "GET", path: "/v2/boards", expectScopes: ["boards:read"] },
