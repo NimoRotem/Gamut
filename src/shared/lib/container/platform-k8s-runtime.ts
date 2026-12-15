@@ -80,10 +80,6 @@ interface KubePodMetrics {
 }
 
 export class PlatformK8sRuntimeClient extends BaseContainerClient {
-  protected static deploymentResourceLevels() {
-    return deploymentCatalog(process.env.AGENT_RESOURCE_CATALOG)
-  }
-
   static readonly runnerName = 'kubernetes'
   // Image lives in a registry and is pulled by the cluster on pod creation.
   static readonly requiresLocalImage = false

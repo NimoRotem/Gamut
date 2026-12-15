@@ -915,7 +915,7 @@ async function honorMicrovmAutoResume(plan: UnexpectedDeathPlan): Promise<Unexpe
 export class LambdaMicroVmRuntimeClient extends BaseContainerClient {
   // Only the managed path can start another size: it asks the controller for that size's image.
   protected static deploymentResourceLevels() {
-    return process.env.MICROVM_PROXY_URL ? deploymentCatalog(process.env.AGENT_RESOURCE_CATALOG) : undefined
+    return process.env.MICROVM_PROXY_URL ? super.deploymentResourceLevels() : undefined
   }
 
   static readonly runnerName = 'lambda-microvm'
