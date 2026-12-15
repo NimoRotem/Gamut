@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { once } from 'node:events'
 import type { Options, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 
-type MockQueryCall = { options: Record<string, unknown>; prompt: AsyncIterable<SDKUserMessage> }
+type Frame = Record<string, unknown>
+type MockQueryInput = { options: Record<string, unknown>; prompt: AsyncIterable<SDKUserMessage> }
+type MockQueryCall = MockQueryInput & { emitMessage: (frame: Frame) => void }
 type MockMcpStatus = { name: string; status: string }
 type MockSetServersResult = { added: string[]; removed: string[]; errors: Record<string, string> }
 const calls: MockQueryCall[] = []
@@ -29,10 +32,11 @@ function allConnected(): MockMcpStatus[] {
 }
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => {
-  function makeQuery(args: { options: Record<string, unknown> }) {
+  function makeQuery(args: MockQueryInput) {
     const abortController = args.options.abortController as AbortController
+    const queuedFrames: Frame[] = []
     let resolvePending:
-      | ((result: IteratorResult<never>) => void)
+      | ((result: IteratorResult<Frame>) => void)
       | undefined
     const finish = () => {
       resolvePending?.({ value: undefined, done: true })
@@ -40,7 +44,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => {
     }
     abortController.signal.addEventListener('abort', finish, { once: true })
 
-    const iterator: AsyncIterableIterator<never> & {
+    const iterator: AsyncIterableIterator<Frame> & {
       interrupt: () => Promise<void>
       setModel: () => Promise<void>
       mcpServerStatus: () => Promise<MockMcpStatus[]>
@@ -53,7 +57,9 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => {
         if (abortController.signal.aborted) {
           return Promise.resolve({ value: undefined, done: true })
         }
-        return new Promise<IteratorResult<never>>((resolve) => {
+        const frame = queuedFrames.shift()
+        if (frame) return Promise.resolve({ value: frame, done: false })
+        return new Promise<IteratorResult<Frame>>((resolve) => {
           resolvePending = resolve
         })
       },
@@ -82,14 +88,22 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => {
         )(servers)
       },
     }
+    calls.push({
+      ...args,
+      emitMessage(frame) {
+        if (!resolvePending) {
+          queuedFrames.push(frame)
+          return
+        }
+        resolvePending({ value: frame, done: false })
+        resolvePending = undefined
+      },
+    })
     return iterator
   }
 
   return {
-    query: vi.fn((args: MockQueryCall) => {
-      calls.push(args)
-      return makeQuery(args)
-    }),
+    query: vi.fn(makeQuery),
   }
 })
 
@@ -441,54 +455,81 @@ describe('ClaudeCodeProcess runtime connection handling', () => {
     expect(mcpServerStatusCalls).toBe(1)
   })
 
-  it('queues silent and regular messages without restarting, then refreshes the account list at turn start', async () => {
+  it('adds changed accounts to a queued prompt and restarts only for a regular idle send', async () => {
     const claude = await startProcess('test-runtime-connection-refresh')
     const firstQuery = calls[0]
-    const input = firstQuery.prompt[Symbol.asyncIterator]()
-    const hook = (firstQuery.options.hooks as Options['hooks'])!.UserPromptSubmit![0].hooks[0]
-    const submitPrompt = (prompt: string, prompt_id: string) => hook({
-      hook_event_name: 'UserPromptSubmit',
-      prompt_id,
-      session_id: 'test-runtime-connection-refresh',
-      transcript_path: '/tmp/transcript.jsonl',
-      cwd: '/tmp',
-      prompt,
-    }, undefined, { signal: new AbortController().signal })
-    const signal = (firstQuery.options.abortController as AbortController).signal
+    const promptQueue = firstQuery.prompt[Symbol.asyncIterator]()
+    const emitMessage = async (frame: Frame) => {
+      const seen = once(claude, 'message')
+      calls.at(-1)!.emitMessage(frame)
+      await seen
+    }
+    const submitPrompt = (query: MockQueryCall, prompt: string) => {
+      const hook = (query.options.hooks as Options['hooks'])!.UserPromptSubmit![0].hooks[0]
+      return hook({
+        hook_event_name: 'UserPromptSubmit',
+        session_id: 'test-runtime-connection-refresh',
+        transcript_path: '/tmp/transcript.jsonl',
+        cwd: '/tmp',
+        prompt,
+        prompt_id: 'same-turn',
+      }, undefined, { signal: (query.options.abortController as AbortController).signal })
+    }
 
     await claude.sendMessage('Check for follow-ups')
-    expect(await submitPrompt('Check for follow-ups', 'first')).toEqual({})
+    expect(await submitPrompt(firstQuery, 'Check for follow-ups')).toEqual({})
+    await emitMessage({ type: 'system', subtype: 'session_state_changed', state: 'running' })
 
     process.env.CONNECTED_ACCOUNTS = JSON.stringify({
       gmail: [{ name: 'Work Gmail', id: 'account-gmail', status: 'active' }],
     })
-    await claude.sendMessage('@Teammate connected', undefined, { shouldQuery: false, globalInstructions: 'A pending runtime change' })
-    await claude.sendMessage('Check the connected Gmail account')
-
+    await claude.sendMessage('@Teammate connected', undefined, { shouldQuery: false, globalInstructions: 'A pending change' })
+    await claude.sendMessage('Use the connected account')
     expect(calls).toHaveLength(1)
-    expect(signal.aborted).toBe(false)
-    await input.next()
-    expect((await input.next()).value).toMatchObject({
+    await promptQueue.next()
+    expect((await promptQueue.next()).value).toMatchObject({
       shouldQuery: false,
       message: { content: [{ text: '@Teammate connected' }] },
     })
-    expect((await input.next()).value).toMatchObject({
-      message: { content: [{ text: 'Check the connected Gmail account' }] },
+    expect((await promptQueue.next()).value).toMatchObject({
+      message: { content: [{ text: 'Use the connected account' }] },
     })
-    expect(await submitPrompt('Check the connected Gmail account', 'first')).toEqual({})
 
-    // Use the account state when the queued turn actually starts.
+    // The note uses the accounts as the SDK picks up the message. The
+    // prompt ID can stay the same when the follow-up steers the live turn.
     process.env.CONNECTED_ACCOUNTS = JSON.stringify({
       gmail: [{ name: 'Work Gmail', id: 'account-gmail', status: 'expired' }],
     })
-    expect(await submitPrompt('Check the connected Gmail account', 'second')).toMatchObject({
+    expect(await submitPrompt(firstQuery, 'Use the connected account')).toMatchObject({
       hookSpecificOutput: { additionalContext: expect.stringContaining('"Work Gmail" (ID: "account-gmail", status: expired)') },
     })
-    process.env.CONNECTED_ACCOUNTS = '{}'
-    expect(await submitPrompt('Continue without Gmail', 'third')).toMatchObject({
-      hookSpecificOutput: { additionalContext: expect.stringContaining('No personal OAuth accounts are assigned.') },
+
+    await emitMessage({ type: 'result', subtype: 'success' })
+    await emitMessage({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+    await claude.sendMessage('@Teammate FYI', undefined, { shouldQuery: false })
+    expect(calls).toHaveLength(1)
+    expect((await promptQueue.next()).value).toMatchObject({
+      shouldQuery: false,
+      message: { content: [{ text: '@Teammate FYI' }] },
     })
-    expect(await submitPrompt('Continue', 'fourth')).toEqual({})
+    await claude.sendMessage('Check the connected Gmail account')
+
+    expect(calls).toHaveLength(2)
+    expect(setMcpServersCalls).toHaveLength(0)
+    expect(calls[1].options.systemPrompt.prompt).toContain('Work Gmail')
+    expect(calls[1].options.systemPrompt.prompt).toContain('account-gmail')
+    expect(calls[1].options.systemPrompt.prompt).toContain('status: `expired`')
+    expect(calls[1].options.systemPrompt.prompt).toContain('Make the intended proxy call')
+    expect(calls[1].options.systemPrompt.prompt).toContain('Do NOT report them as missing')
+    expect(await submitPrompt(calls[1], 'Check the connected Gmail account')).toEqual({})
+
+    await emitMessage({ type: 'result', subtype: 'success' })
+    await emitMessage({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+    process.env.CONNECTED_ACCOUNTS = '{}'
+    await claude.sendMessage('Continue without Gmail')
+
+    expect(calls).toHaveLength(3)
+    expect(calls[2].options.systemPrompt.prompt).not.toContain('Work Gmail')
   })
 
   it('treats unset and serialized empty projections as equivalent', async () => {
@@ -723,12 +764,15 @@ describe('ClaudeCodeProcess remote MCP handshake gate', () => {
     expect(calls).toHaveLength(2)
   })
 
-  it('skips the probe entirely when a re-query removes the last remote MCP', async () => {
-    process.env.REMOTE_MCPS = CALENDAR
-    const claude = await startProcess('test-handshake-gate-no-servers')
+  it('skips the probe entirely when the change left no remote MCPs configured', async () => {
+    const claude = await startProcess('test-handshake-gate-accounts-only')
 
-    process.env.REMOTE_MCPS = '[]'
-    await claude.sendMessage('Think harder', undefined, { effort: 'max' })
+    // A connected-account-only change still re-queries, but there is no remote
+    // MCP handshake to wait on.
+    process.env.CONNECTED_ACCOUNTS = JSON.stringify({
+      gmail: [{ name: 'Work Gmail', id: 'account-gmail' }],
+    })
+    await claude.sendMessage('Check the connected Gmail account')
 
     expect(calls).toHaveLength(2)
     expect(mcpServerStatusCalls).toBe(0)

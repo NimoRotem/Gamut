@@ -174,7 +174,11 @@ function parseRemoteMcps(): RemoteMcpConfig[] {
   }
 }
 
-// Unset and serialized-empty describe the same account list.
+// The two runtime connection projections are tracked separately because they
+// take different paths into a live query: connected accounts only reach the
+// model through the system prompt (baked at query creation, so a change needs
+// a re-query), while remote MCP servers can be swapped into the running query
+// with Query.setMcpServers(). Unset and serialized-empty are the same thing.
 function connectedAccountsSnapshot(): string {
   return process.env.CONNECTED_ACCOUNTS || '{}';
 }
@@ -641,6 +645,11 @@ export class ClaudeCodeProcess extends EventEmitter {
   private effort: EffortLevel | undefined;
   private speed: SpeedLevel | undefined;
   private capabilityPolicies: AgentCapabilityPolicies | undefined;
+  // Connection metadata is mutable at runtime when Agent Settings changes.
+  // The SDK snapshots MCP servers, allowed tool patterns, and the system prompt
+  // when query() is created. An idle send can rebuild the query with current
+  // accounts. A queued send gets the current list through UserPromptSubmit.
+  private connectedAccountsSnapshot = '';
   // Drives change in a running container. A query keeps the drive list its prompt had, and a note carries the change.
   // Taken when the query is built: the prompt is also rendered without a new query (a runtime adopted on every send).
   private drivesSeen = '';
@@ -1151,9 +1160,9 @@ export class ClaudeCodeProcess extends EventEmitter {
     const remoteMcpConfigs = this.buildRemoteMcpServers();
     const remoteMcpToolPatterns = Object.keys(remoteMcpConfigs).map(name => `mcp__${name}__*`);
     this.drivesSeen = drivesSeen();
-    const promptAccounts = connectedAccountsSnapshot();
-    let lastTurnAccounts = promptAccounts;
-    let lastPromptId: string | undefined;
+    const accountsAtLaunch = connectedAccountsSnapshot();
+    this.connectedAccountsSnapshot = accountsAtLaunch;
+    let lastAccountsInContext = accountsAtLaunch;
     this.remoteMcpsSnapshot = remoteMcpsSnapshot();
 
     // Browser tools are bound per-session via a getter read on every request:
@@ -1547,24 +1556,21 @@ export class ClaudeCodeProcess extends EventEmitter {
           {
             hooks: [
               async (input) => {
-                // The CLI calls this hook again when it folds a queued
-                // message into the current turn, with the same prompt ID.
-                const promptId = input.prompt_id;
-                if (input.agent_id || !promptId || promptId === lastPromptId) return {};
-                lastPromptId = promptId;
-
-                // Override a stale system prompt, including the turn where
-                // the account list returns to its initial state.
+                if (input.agent_id) return {};
+                // Idle sends refresh the startup prompt. The SDK also calls
+                // this hook when it picks up a queued message, including a
+                // message folded into the running turn. Silent appends
+                // produce no prompt and never call this hook.
                 const accounts = connectedAccountsSnapshot();
-                if (accounts === promptAccounts && accounts === lastTurnAccounts) return {};
-                lastTurnAccounts = accounts;
+                if (accounts === accountsAtLaunch && accounts === lastAccountsInContext) return {};
+                lastAccountsInContext = accounts;
                 const lines = connectedAccountGroups().flatMap(({ displayNameJson, entries }) =>
                   entries.map(({ nameJson, id, status }) =>
                     `- ${displayNameJson}: ${nameJson} (ID: ${JSON.stringify(id)}, status: ${status})`));
                 const additionalContext = [
-                  'Use this complete list of assigned personal OAuth accounts for this turn. It supersedes earlier lists in the prompt and conversation.',
+                  'This is the current list of assigned personal OAuth accounts. Use it in place of older lists.',
                   ...(lines.length > 0 ? lines : ['No personal OAuth accounts are assigned.']),
-                  'Use the listed IDs for proxy calls. Scripts that need the current CONNECTED_ACCOUNTS value can read it from /workspace/.env.',
+                  'Use the listed IDs for proxy calls. Scripts can read the current CONNECTED_ACCOUNTS value from /workspace/.env.',
                 ].join('\n');
                 return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit' as const, additionalContext } };
               },
@@ -1782,8 +1788,10 @@ export class ClaudeCodeProcess extends EventEmitter {
       // Object form with `snapshot: false`: SDK 0.3.267+ records a custom
       // prompt on the conversation's first request and replays that record on
       // every later launch/resume until compaction (a bare string follows
-      // that default). Render it fresh on every launch to pick up current
-      // runtime state such as account assignments, policies, and the date.
+      // that default). Our prompt is regenerated and the query restarted when
+      // connected accounts, remote MCPs, capability policies or the date
+      // change (refreshSystemPrompt / sendMessage), so it must render fresh
+      // on every launch or those refreshes are silently ignored.
       systemPrompt: { type: 'custom', prompt: this.systemPrompt, snapshot: false },
     };
   }
@@ -2052,7 +2060,6 @@ export class ClaudeCodeProcess extends EventEmitter {
   private async sendMessageNow(content: string, uuid?: UUID, options?: SendOptions): Promise<void> {
     const shouldQuery = options?.shouldQuery;
     if (shouldQuery === false && !this.isCold()) {
-      // A transcript append must leave the live query and its queue intact.
       this.enqueueUserMessage(content, uuid, shouldQuery);
       return;
     }
@@ -2076,6 +2083,13 @@ export class ClaudeCodeProcess extends EventEmitter {
     const effort = options?.effort;
     const speed = options?.speed;
     const model = nextRuntime?.model ?? options?.model;
+    // A result can be followed immediately by queued work. Wait for CLI
+    // idle, or a query that has yet to take a message, before reconfiguring.
+    const idle = this.lastSessionState === 'idle'
+      ? this.foregroundTurnEnded
+      : this.lastSessionState === null && this.pendingSends === 0;
+    const connectedAccountsChanged = shouldQuery !== false && idle &&
+      connectedAccountsSnapshot() !== this.connectedAccountsSnapshot;
     const remoteMcpsChanged = remoteMcpsSnapshot() !== this.remoteMcpsSnapshot;
     // Absent means an older host that never sends it: keep what we have.
     // Compared trimmed, the way the prompt renders it, so whitespace-only
@@ -2095,7 +2109,9 @@ export class ClaudeCodeProcess extends EventEmitter {
       this.webSearchProvider = webProviders.webSearchProvider;
       this.webFetchProvider = webProviders.webFetchProvider;
     }
-    if (remoteMcpsChanged || globalInstructionsChanged || webToolsChanged) {
+    if (connectedAccountsChanged || remoteMcpsChanged || globalInstructionsChanged || webToolsChanged) {
+      // The prompt's connected-account and remote-MCP sections are generated
+      // from runtime env metadata, so refresh them alongside the query config.
       this.refreshSystemPrompt();
     }
 
@@ -2174,6 +2190,7 @@ export class ClaudeCodeProcess extends EventEmitter {
       effortChanged ||
       speedChanged ||
       capabilityBlockChanged ||
+      connectedAccountsChanged ||
       globalInstructionsChanged ||
       webToolsChanged ||
       contextWindowChanged
@@ -2184,12 +2201,13 @@ export class ClaudeCodeProcess extends EventEmitter {
       // baked at query creation. The new model (if also changed) is picked up by
       // the same restart. A capability block boundary flip re-queries for the
       // same reason: the tool lists and system prompt only apply at query
-      // creation.
+      // creation. For an idle send, rebuild that prompt if accounts changed.
       const reasons: string[] = [];
       if (connectionChanged) reasons.push('LLM provider configuration changed');
       if (effortChanged) reasons.push(`effort ${currentEffort} -> ${effort}`);
       if (speedChanged) reasons.push(`speed ${currentSpeed} -> ${speed}`);
       if (capabilityBlockChanged) reasons.push('capability block boundary changed');
+      if (connectedAccountsChanged) reasons.push('connected accounts changed');
       if (globalInstructionsChanged) reasons.push('global instructions changed');
       if (webToolsChanged) reasons.push('web tools changed');
       if (remoteMcpsChanged) reasons.push('remote MCP servers changed');
