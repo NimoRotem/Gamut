@@ -47,8 +47,7 @@ export const createAgentResultSchema = z.object({
 
 export const invokeResultSchema = z.object({
   sessionId: z.string(),
-  status: z.enum(['running', 'completed']),
-  lastMessage: z.string().optional(),
+  status: z.literal('running'),
   error: z.string().optional(),
 })
 

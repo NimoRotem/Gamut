@@ -292,12 +292,15 @@ describe('PlatformSkillsetProvider archive cache (no-git path)', () => {
     expect(await provider.isCacheReady(destDir)).toBe(true)
   })
 
-  it('refreshCache keeps the previous cache when extraction fails', async () => {
+  it.each([
+    ['invalid tar data', async () => Buffer.from('incomplete archive')],
+    ['a missing gzip trailer', async () => (await buildTarGz({ 'index.json': '{"fresh":true}' })).subarray(0, -8)],
+  ] as const)('refreshCache keeps the previous cache with %s', async (_problem, makeInvalidArchive) => {
     const destDir = path.join(tmpDir, 'cache')
     mockArchiveFetch(await buildTarGz({ 'index.json': '{"previous":true}' }))
     await provider.populateCache(destDir, makeRef())
 
-    mockArchiveFetch(Buffer.from('incomplete archive'))
+    mockArchiveFetch(await makeInvalidArchive())
     await expect(provider.refreshCache(destDir, makeRef())).rejects.toThrow()
 
     expect(await fs.promises.readFile(path.join(destDir, 'index.json'), 'utf-8')).toBe('{"previous":true}')

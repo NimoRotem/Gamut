@@ -4,7 +4,9 @@ import { cn } from '@shared/lib/utils/cn'
 import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
 import { ChevronDown, Loader2, Eye, MoreHorizontal, Search } from 'lucide-react'
-import { useSessions } from '@renderer/hooks/use-sessions'
+import { useRecentSessions, useSessions, useSessionTotal } from '@renderer/hooks/use-sessions'
+import { RECENT_SESSIONS_LIMIT } from '@renderer/lib/agent-cache'
+import { usePeopleHereBySession } from '@renderer/hooks/use-presence'
 import { agentAvatarState } from '@shared/lib/types/agent-activity-status'
 import { AgentIdentityEditor, type AgentIdentityEditorHandle } from '@renderer/components/agents/agent-avatar/agent-identity-editor'
 import { AgentAvatar } from '@renderer/components/agents/agent-avatar/agent-avatar'
@@ -59,6 +61,9 @@ export function AgentHome({ agent, onSessionCreated }: AgentHomeProps) {
   const draftsStore = useDraftsStore()
   const { canUseAgent, canAdminAgent, isAuthMode, isAdmin, agentMemberCount } = useUser()
   const showSessionParticipants = isAuthMode && agentMemberCount(agent.slug) > 1
+  // Who is in each of this agent's sessions now, for its session rows. Asked
+  // only where a second person can open the agent: nobody else could be here.
+  const peopleHereBySession = usePeopleHereBySession(agent.slug, showSessionParticipants)
   const isViewOnly = !canUseAgent(agent.slug)
   const isOwner = canAdminAgent(agent.slug)
   useRefreshWidgetsOnVisit(isOwner ? agent.slug : null)
@@ -66,7 +71,15 @@ export function AgentHome({ agent, onSessionCreated }: AgentHomeProps) {
   const [allSessions, setAllSessions] = useState(false)
   const [sessionSearch, setSessionSearch] = useState('')
   const [sessionSort, setSessionSort] = useState<SortOrder>('newest')
-  const { data: sessionsData, isSuccess: sessionsLoaded } = useSessions(agent.slug)
+  // The sidebar slice already has the newest rows in activity order. Older
+  // servers omit the total, so a full slice might have more rows behind it.
+  const { data: recentSessions, isSuccess: sessionsLoaded } = useRecentSessions(agent.slug)
+  const total = useSessionTotal(agent.slug)
+  const recentCount = recentSessions?.length ?? 0
+  const hasOlderSessions = total === undefined ? recentCount >= RECENT_SESSIONS_LIMIT : total > recentCount
+  const needsFullList = hasOlderSessions && (allSessions || !!sessionSearch || sessionSort === 'oldest')
+  const { data: fullSessions } = useSessions(needsFullList ? agent.slug : null)
+  const sessionsData = fullSessions ?? recentSessions
   const sessionSearchRef = useRef<HTMLInputElement>(null)
   const deleteAgent = useDeleteAgent()
   const identityRef = useRef<AgentIdentityEditorHandle>(null)
@@ -342,7 +355,7 @@ export function AgentHome({ agent, onSessionCreated }: AgentHomeProps) {
                         showHeader={false}
                         searchQuery={sessionSearch}
                         sortOrder={sessionSort}
-                        showParticipants={showSessionParticipants}
+                        presence={showSessionParticipants ? { agentName: agent.name, peopleHereBySession } : undefined}
                         // A search looks through every session, a page at a time.
                         pageSize={allSessions || sessionSearch ? ALL_SESSIONS_PAGE : RECENT_SESSIONS}
                         limit={allSessions || sessionSearch ? undefined : RECENT_SESSIONS}

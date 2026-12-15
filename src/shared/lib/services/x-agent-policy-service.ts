@@ -209,7 +209,7 @@ export async function deleteTargetGrant(callerSlug: string, operation: XAgentOpe
  * configure write-only access (invoke=allow, read=review/block) for cases
  * where one agent should be able to trigger another but not browse its history.
  *
- * Note: invoke_agent's sync=true response (which echoes the target's reply) is
+ * Note: invoke_agent's finish notice (which echoes the target's reply) is
  * part of the invoke contract and does not require 'read' — 'read' only gates
  * browsing existing sessions via get_agent_sessions / get_agent_session_transcript.
  *

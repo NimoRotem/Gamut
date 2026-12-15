@@ -1,7 +1,6 @@
 import path from 'path'
 import fs from 'fs'
 import { execFileSync } from 'child_process'
-import * as tar from 'tar'
 import { getPlatformProxyBaseUrl } from '@shared/lib/platform-auth/config'
 import {
   getPlatformAccessToken,
@@ -15,6 +14,7 @@ import type {
   SkillsetProviderData,
 } from '@shared/lib/types/skillset'
 import { ensureDirectory } from '@shared/lib/utils/file-storage'
+import { extractGzipTar } from '@shared/lib/utils/archive-extraction'
 import { validateSafeCloneUrl } from '@shared/lib/utils/url-safety'
 import { withRetry, NonRetryableError } from '@shared/lib/utils/retry'
 import { captureException } from '@shared/lib/error-reporting'
@@ -63,6 +63,7 @@ export class PlatformSkillsetProvider extends BaseSkillsetProvider {
   readonly name = 'Platform'
   readonly publishMode = 'hosted_submit' as const
   readonly supportsRemoteSync = true
+  readonly holdsTeamSkills = true
 
   // git when available (incremental pull); HTTPS archive otherwise.
   override readonly usesGitCache: boolean = isGitAvailableSync()
@@ -232,10 +233,8 @@ export class PlatformSkillsetProvider extends BaseSkillsetProvider {
 
     await ensureDirectory(cacheDir)
 
-    await tar.extract({
-      input: archiveBuffer,
+    await extractGzipTar(archiveBuffer, {
       cwd: cacheDir,
-      strict: true,
       filter: (entryPath) => {
         if (!entryPath) return false
         if (entryPath.includes('..')) return false

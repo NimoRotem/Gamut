@@ -25,6 +25,7 @@ import { readFileSync } from 'node:fs'
 
 vi.mock('@shared/lib/services/agent-integration-service', () => ({
   listStartupAgentIntegrations: vi.fn().mockReturnValue([]),
+  listAgentIntegrations: vi.fn().mockReturnValue([]),
   getAgentIntegration: vi.fn(),
   updateAgentIntegrationStatus: vi.fn(),
 }))

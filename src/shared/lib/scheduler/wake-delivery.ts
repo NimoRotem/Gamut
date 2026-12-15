@@ -11,7 +11,7 @@
  * before the send loses nothing.
  */
 
-import { agents } from '@shared/lib/agent-actor'
+import { agents, type AgentReference } from '@shared/lib/agent-actor'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
 import {
@@ -35,6 +35,22 @@ export type WakeDeliveryResult =
   | { outcome: 'agent-missing' }
 
 /**
+ * Run `fn` under the claim `key`, a lock the agent holds: one caller at a
+ * time, and none while another holds it. Shared by session wakes and the
+ * notices of session waits.
+ */
+export async function withClaim<T>(agentSlug: string, key: string, fn: (actor: AgentReference) => Promise<T>): Promise<T | { outcome: 'in-flight' }> {
+  const actor = await agents.require(agentSlug)
+  const claim = await actor.locks.tryAcquire(key)
+  if (!claim) return { outcome: 'in-flight' }
+  try {
+    return await fn(actor)
+  } finally {
+    await actor.locks.release(key, claim)
+  }
+}
+
+/**
  * Deliver a session wake. Throws on transient delivery failure (container
  * unreachable, send error) with the task left pending — callers decide the
  * retry policy. A wake the container certainly did not take, or whose session
@@ -52,14 +68,7 @@ export async function deliverSessionWake(
 
   // A task never changes agents, so the caller's copy names the one that
   // holds the claim. Cross-restart duplication is the lastWake guard's.
-  const locks = (await agents.require(staleTask.agentSlug)).locks
-  const claimKey = `wake:${staleTask.id}`
-  const claim = await locks.tryAcquire(claimKey)
-  if (!claim) {
-    return { outcome: 'in-flight' }
-  }
-
-  try {
+  return withClaim<WakeDeliveryResult>(staleTask.agentSlug, `wake:${staleTask.id}`, async () => {
     // Re-read under the claim: the caller's copy may predate the other path's
     // delivery (a due-task batch loaded just before a "Run now", or vice versa).
     const task = await getScheduledTask(staleTask.id)
@@ -124,7 +133,5 @@ export async function deliverSessionWake(
     await actor.sessions.broadcastUpdate(sessionId)
 
     return { outcome: 'delivered', sessionId }
-  } finally {
-    await locks.release(claimKey, claim)
-  }
+  })
 }

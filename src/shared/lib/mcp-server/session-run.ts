@@ -23,7 +23,8 @@ import { resolveAppLinkContext, withSessionUrl } from '@shared/lib/agent-integra
 import { callerHasRoleOnTarget, userXAgentCaller } from '@shared/lib/services/x-agent/caller'
 import { invokeAgent } from '@shared/lib/services/x-agent/invoke'
 import type { XAgentFailure } from '@shared/lib/services/x-agent/operations'
-import { readLastAssistantReply } from '@shared/lib/services/x-agent/sync-wait'
+import { readLastAssistantReply } from '@shared/lib/services/x-agent/last-assistant-reply'
+import { sessionWaits } from '@shared/lib/session-waits'
 import { resolveSignedUpload, takeSignedUpload } from '@shared/lib/signed-file-urls/signed-file-urls'
 import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
 import { isRecoveredRequest, isSinglePlainQuestion, requestQuestions, requestText } from '@shared/lib/tools/requests/request-text'
@@ -229,10 +230,13 @@ async function waitForSettle(
       if (live.isActive) {
         started = true
       } else {
-        if (started) return 'settled'
-        const last = await lastAssistant(target, sessionId)
-        if (last && last.uuid !== afterDelivery?.boundaryUuid) return 'settled'
-        // Delivered, and the turn has not begun: keep waiting for it.
+        if (!started) {
+          const last = await lastAssistant(target, sessionId)
+          // Delivered, and the turn has not begun: keep waiting for it.
+          started = !!last && last.uuid !== afterDelivery?.boundaryUuid
+        }
+        // Idle while waiting on a session it invoked is still at work: it resumes when that one finishes.
+        if (started && (await sessionWaits.heldBy({ type: 'session', agentSlug: target.slug, sessionId })).length === 0) return 'settled'
       }
       const remaining = deadline - Date.now()
       if (call.signal.aborted || remaining <= 0) return 'running'
@@ -490,7 +494,7 @@ async function runInvoke(ctx: McpCallContext, call: McpToolCall, request: Invoke
   })
   let invoked: Awaited<ReturnType<typeof invokeAgent>>
   try {
-    invoked = await invokeAgent(caller, { slug: target.slug, prompt, sessionId: request.sessionId, sync: false })
+    invoked = await invokeAgent(caller, { slug: target.slug, prompt, sessionId: request.sessionId })
   } catch (error) {
     if (paths.length > 0) throw new McpToolError(`The prompt could not be delivered. ${spentUploadsNote(attachments)}`)
     throw error

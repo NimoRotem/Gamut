@@ -4,8 +4,8 @@ import { agentFolderSettingsWriteSchema, teamBrainViewsWriteSchema, userSettings
 describe('userSettingsSchema voice', () => {
   it('defaults to undefined and stores a valid voice and speed', () => {
     expect(userSettingsSchema.parse({}).voice).toBeUndefined()
-    expect(userSettingsSchema.parse({ voice: { ttsVoice: 'aura-2-luna-en', ttsSpeed: 1.2 } }).voice)
-      .toEqual({ ttsVoice: 'aura-2-luna-en', ttsSpeed: 1.2 })
+    expect(userSettingsSchema.parse({ voice: { ttsVoices: { deepgram: 'aura-2-luna-en' }, ttsSpeed: 1.2 } }).voice)
+      .toEqual({ ttsVoices: { deepgram: 'aura-2-luna-en' }, ttsSpeed: 1.2 })
   })
 
   it('stores the hold-sound and user-music choices and drops what it cannot read', () => {
@@ -16,13 +16,13 @@ describe('userSettingsSchema voice', () => {
   })
 
   it('keeps a voice id as stored: which ids exist is the provider\'s business, not the schema\'s', () => {
-    expect(userSettingsSchema.parse({ voice: { ttsVoice: 'aura-retired-en', ttsSpeed: 1.1 } }).voice)
-      .toEqual({ ttsVoice: 'aura-retired-en', ttsSpeed: 1.1 })
+    expect(userSettingsSchema.parse({ voice: { ttsVoices: { deepgram: 'aura-retired-en' }, ttsSpeed: 1.1 } }).voice)
+      .toEqual({ ttsVoices: { deepgram: 'aura-retired-en' }, ttsSpeed: 1.1 })
   })
 
   it('drops a malformed field without taking the speed or the rest of the document with it', () => {
-    const parsed = userSettingsSchema.parse({ voice: { ttsVoice: 42, ttsSpeed: 1.1 } })
-    expect(parsed.voice).toEqual({ ttsVoice: undefined, ttsSpeed: 1.1 })
+    const parsed = userSettingsSchema.parse({ voice: { ttsVoices: 42, ttsSpeed: 1.1 } })
+    expect(parsed.voice).toEqual({ ttsVoices: undefined, ttsSpeed: 1.1 })
     expect(parsed.theme).toBe('system')
   })
 

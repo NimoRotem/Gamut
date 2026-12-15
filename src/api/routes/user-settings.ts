@@ -8,8 +8,20 @@ import {
   getUserSettings,
   updateUserSettings,
   userVoiceSettingsWriteSchema,
+  type UserSettingsData,
+  type UserSettingsResponse,
 } from '@shared/lib/services/user-settings-service'
-import { getConfiguredVoiceProvider } from '@shared/lib/voice'
+import { getSettings } from '@shared/lib/config/settings'
+import { getVoiceProvider } from '@shared/lib/voice'
+import { personalTtsVoice, voiceRouting } from '@shared/lib/voice/routing'
+
+// The personal settings API reads and writes one active voice, including on iOS.
+async function forClient(settings: UserSettingsData): Promise<UserSettingsResponse> {
+  if (!settings.voice) return { ...settings, voice: undefined }
+  const { ttsVoices, ...voice } = settings.voice
+  if (!ttsVoices) return { ...settings, voice }
+  return { ...settings, voice: { ...voice, ttsVoice: personalTtsVoice((await getSettings()).voice, settings.voice) } }
+}
 
 const userSettingsRouter = new Hono()
 
@@ -19,7 +31,7 @@ userSettingsRouter.use('*', Authenticated())
 userSettingsRouter.get('/', async (c) => {
   const userId = getCurrentUserId(c)
   const settings = await getUserSettings(userId)
-  return c.json(settings)
+  return c.json(await forClient(settings))
 })
 
 // PUT /api/user-settings - Update current user's settings
@@ -47,11 +59,16 @@ userSettingsRouter.put('/', async (c) => {
   }
   // Which voice ids exist is the configured provider's business.
   const ttsVoice = voiceFields.data.voice?.ttsVoice
-  if (ttsVoice && !(await getConfiguredVoiceProvider())?.hasTtsVoice(ttsVoice)) {
-    return c.json({ error: 'Unknown text-to-speech voice' }, 400)
+  if (ttsVoice) {
+    const settings = await getSettings()
+    const { tts } = voiceRouting(settings.voice)
+    const provider = tts && getVoiceProvider(tts)
+    if (!provider?.isReadyFor('tts', settings) || !provider.hasTtsVoice(ttsVoice)) {
+      return c.json({ error: 'Unknown text-to-speech voice' }, 400)
+    }
   }
   const updated = await updateUserSettings(userId, body)
-  return c.json(updated)
+  return c.json(await forClient(updated))
 })
 
 export default userSettingsRouter

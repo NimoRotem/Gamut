@@ -15,6 +15,7 @@ import { tempNameFor } from '@shared/lib/utils/file-storage'
 import { factsOf, NativeCallError, type FileFacts, type NativeCalls } from './native-calls'
 import { openBeneath, statName, type Beneath } from './open-beneath'
 import { settleAll } from './settle-all'
+import { onceMoreIfStale } from './stale-handle'
 import { noteStorageCall } from './storage-observer'
 
 // Read when used, not when this module loads: a test that replaces `fs` with a fake may leave `constants` out,
@@ -226,7 +227,9 @@ export async function writeFileInFolder(
   let existing: FileFacts | undefined
   if (!options.forceMode) {
     try {
-      const facts = await statName(calls, parentFd, name)
+      // The file being replaced may itself have just been replaced by the agent's machine. Nothing of
+      // this write is under way yet, so the look is simply made again.
+      const facts = await onceMoreIfStale(() => statName(calls, parentFd, name))
       if (facts.kind !== 'link') existing = facts
     } catch (error) {
       if (codeOf(error) !== 'ENOENT') throw error

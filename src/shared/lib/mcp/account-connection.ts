@@ -1,5 +1,8 @@
-import { and, eq } from 'drizzle-orm'
+import { and, eq, exists, isNull, type SQL } from 'drizzle-orm'
+import type { SQLiteColumn } from 'drizzle-orm/sqlite-core'
+import { computeScopeUnion, isStrictScopeSuperset } from '@modelcontextprotocol/client'
 import { db } from '../db'
+import { changesOf } from '../db/batch'
 import { defineLease, type LeaseHolding } from '../app-state'
 import { agentRemoteMcps, remoteMcpServers, type RemoteMcpServer } from '../db/schema'
 import { agents } from '../agent-actor'
@@ -7,12 +10,19 @@ import { resumeMcpReauthWaits } from '../services/connection-sync-service'
 import { resolveMcpPolicy } from '../proxy/policy-resolver'
 import { awaitReauth } from '../proxy/reauth-request'
 import { mcpSafeFetch } from './mcp-safe-fetch'
+import { applyTokenClientAuth } from './oauth-client-auth'
+import { revokeMcpTokens } from './oauth-revocation'
+import { background } from '../background'
 import { mcpRefreshResponseSchema, parseCachedMcpTools } from './connection-schema'
 import type { McpToolInfo } from './types'
-import type { McpAccessResult, McpAuthorization, McpConnection, McpInvocation, McpRecoveryResult } from './connection-types'
+import type { McpAccessResult, McpAuthorization, McpConnection, McpInvocation, McpRecoveryResult, McpUnauthorizedRefresh } from './connection-types'
 import { auditRuleOutcomes, decidingRuleVersionId, evaluateRulesForRequest, reportedRules, reviewRuleOutcomes } from '../proxy/rules/gate'
 import { buildMcpRuleInput } from '../proxy/rules/input'
 import { awaitReview, type ReviewResult } from '@shared/lib/proxy/review-request'
+
+function sameValue(column: SQLiteColumn, value: string | null): SQL {
+  return value === null ? isNull(column) : eq(column, value)
+}
 
 async function loadAssignedMcp(agentSlug: string, mcpId: string): Promise<RemoteMcpServer | null> {
   const [mapping] = await db.select({ mcp: remoteMcpServers }).from(agentRemoteMcps)
@@ -128,9 +138,14 @@ class AccountMcpConnection implements McpConnection {
     if (this.credential) return this.credential
     let accessToken = this.row.accessToken
     if (this.row.authType !== 'none') {
-      if (this.row.tokenExpiresAt && this.row.tokenExpiresAt.getTime() < Date.now() && this.row.refreshToken) {
-        accessToken = await this.refreshedToken()
-        if (!accessToken) return { ok: false }
+      if (this.row.authType === 'oauth' && this.row.refreshToken && tokenNeedsRefresh(this.row)) {
+        const refreshed = await this.refreshedToken()
+        if (!('failure' in refreshed)) accessToken = refreshed.accessToken
+        else if (refreshed.failure === 'refused') return { ok: false }
+        // Deleted, or its credentials replaced, while refreshing: nothing this request may send.
+        else if (refreshed.failure === 'superseded') return { ok: false }
+        // Refreshed early and got no answer: the current token still works until it expires.
+        else if (!accessToken || tokenExpired(this.row)) return { ok: false, reason: 'refresh_unavailable' }
       }
       if (!accessToken) {
         await this.markAuthRequired('MCP server has no access token configured')
@@ -147,29 +162,67 @@ class AccountMcpConnection implements McpConnection {
     this.row = { ...this.row, status: 'auth_required' }
   }
 
-  /** Refreshes the token as the claim's holder, or takes the one another holder stored. Null once a reconnect is needed. */
-  private async refreshedToken(): Promise<string | null> {
-    const turn = await refreshClaims.acquireWhenFree(refreshClaims.key(this.row.id), {
-      timeoutMs: REFRESH_WAIT_MS,
-      whileWaiting: async () => storedToken(await loadAssignedMcp(this.agentSlug, this.row.id)),
-    })
-    if (turn.acquired) return refreshClaims.hold(turn.lease, holding => this.refreshUnderClaim(holding))
-    if (!turn.result) await this.markAuthRequired('Token refresh failed')
-    return turn.result
+  async refreshAfterUnauthorized(rejectedToken: string | null): Promise<McpUnauthorizedRefresh> {
+    if (this.row.authType !== 'oauth' || !this.row.refreshToken) return { ok: false, reason: 'reconnect' }
+    this.credential = undefined
+    const refreshed = await this.refreshedToken(rejectedToken)
+    if (!('failure' in refreshed)) return this.credential = { ok: true, accessToken: refreshed.accessToken }
+    if (refreshed.failure === 'unavailable') return { ok: false, reason: 'refresh_unavailable' }
+    if (refreshed.failure === 'superseded') return { ok: false, reason: 'superseded' }
+    return { ok: false, reason: 'reconnect' }
   }
 
-  private async refreshUnderClaim(holding: LeaseHolding): Promise<string | null> {
-    const row = await loadAssignedMcp(this.agentSlug, this.row.id)
-    // Another process refreshed, or the server was marked, while this one waited for the claim.
-    let token = storedToken(row)
-    if (token === undefined && row) {
-      // Held for the request's whole timeout, with nothing awaited before the send.
-      await holding.confirm({ minRemainingMs: REFRESH_TIMEOUT_MS })
-      token = await tryRefreshToken(row)
+  /**
+   * Records a step-up challenge. True when the completed grant lacks a challenged
+   * scope, so a reconnect could add it; a challenge only pending still asks.
+   * Concurrent challenges can extend the pending scope. A late 403 belongs
+   * only to the grant and assignment that sent the request.
+   */
+  async requireScope(scope: string): Promise<boolean> {
+    if (this.row.authType !== 'oauth') return false
+    const { id, url, oauthIssuer, oauthClientId, oauthResource, oauthTokenEndpoint } = this.row
+    // Both tokens can rotate under the same grant while the request is in flight.
+    const challengedGrant = and(
+      eq(remoteMcpServers.id, id),
+      eq(remoteMcpServers.authType, 'oauth'),
+      eq(remoteMcpServers.url, url),
+      sameValue(remoteMcpServers.oauthIssuer, oauthIssuer),
+      sameValue(remoteMcpServers.oauthClientId, oauthClientId),
+      sameValue(remoteMcpServers.oauthResource, oauthResource),
+      sameValue(remoteMcpServers.oauthTokenEndpoint, oauthTokenEndpoint),
+      exists(db.select({ id: agentRemoteMcps.id }).from(agentRemoteMcps).where(and(
+        eq(agentRemoteMcps.agentSlug, this.agentSlug), eq(agentRemoteMcps.remoteMcpId, id),
+      ))),
+    )
+    for (let attempt = 0; attempt < 16; attempt++) {
+      const [current] = await db.select().from(remoteMcpServers).where(challengedGrant).limit(1)
+      if (!current) return false
+      this.row = current
+      if (!isStrictScopeSuperset(scope, current.oauthGrantedScope ?? undefined)) return false
+      const pending = computeScopeUnion(current.oauthStepUpScope ?? undefined, scope) ?? null
+      if (pending === current.oauthStepUpScope) return true
+      const written = await db.update(remoteMcpServers).set({ oauthStepUpScope: pending, updatedAt: new Date() })
+        .where(and(
+          challengedGrant,
+          sameValue(remoteMcpServers.oauthStepUpScope, current.oauthStepUpScope),
+          sameValue(remoteMcpServers.oauthGrantedScope, current.oauthGrantedScope),
+        ))
+      if (changesOf(written)) {
+        this.row = { ...current, oauthStepUpScope: pending }
+        return true
+      }
     }
-    // Marked before the claim is released, so a waiter reads the outcome instead of refreshing again.
-    if (!token) await this.markAuthRequired('Token refresh failed')
-    return token ?? null
+    // Pass through the 403 if the scope keeps changing under this request.
+    return false
+  }
+
+  private async refreshedToken(rejectedToken?: string | null): Promise<RefreshOutcome> {
+    const outcome = await refreshMcpAccessToken(this.row, rejectedToken, () => loadAssignedMcp(this.agentSlug, this.row.id))
+    if ('failure' in outcome && outcome.failure === 'refused') {
+      this.credential = undefined
+      this.row = { ...this.row, status: 'auth_required' }
+    }
+    return outcome
   }
 
   async recoverAuthorization(signal: AbortSignal, callerSessionId?: string): Promise<McpRecoveryResult> {
@@ -201,74 +254,219 @@ const REFRESH_TIMEOUT_MS = 15_000
 /** Long enough for a dead holder's claim to lapse and one more refresh to run. */
 const REFRESH_WAIT_MS = refreshClaims.ttlMs + REFRESH_TIMEOUT_MS
 
-/** The row's access token while it is fresh, null once a reconnect is needed, undefined while it needs a refresh. */
-function storedToken(row: RemoteMcpServer | null): string | null | undefined {
-  if (!row || row.status === 'auth_required') return null
-  if (row.tokenExpiresAt && row.tokenExpiresAt.getTime() < Date.now()) return undefined
-  return row.accessToken
+/** Refreshed this long before the stored expiry, so a request never leaves with a token about to lapse. */
+const REFRESH_MARGIN_MS = 60_000
+
+function tokenExpired(row: RemoteMcpServer): boolean {
+  return !!row.tokenExpiresAt && row.tokenExpiresAt.getTime() < Date.now()
 }
 
 /**
- * Attempt to refresh an expired OAuth token.
- * Returns the new access token on success, null on failure.
+ * At most half the token's lifetime, so a short-lived token is not stale the moment it is stored.
+ * The lifetime is read from `updatedAt`, which any later write only moves closer to the expiry.
  */
-async function tryRefreshToken(mcp: {
-  id: string
-  refreshToken: string | null
-  oauthTokenEndpoint: string | null
-  oauthClientId: string | null
-  oauthClientSecret: string | null
-  oauthResource: string | null
-}): Promise<string | null> {
+function refreshMarginMs(row: RemoteMcpServer): number {
+  if (!row.tokenExpiresAt) return 0
+  const lifetimeMs = row.tokenExpiresAt.getTime() - row.updatedAt.getTime()
+  return Math.max(0, Math.min(REFRESH_MARGIN_MS, lifetimeMs / 2))
+}
+
+function tokenNeedsRefresh(row: RemoteMcpServer): boolean {
+  return !!row.tokenExpiresAt && row.tokenExpiresAt.getTime() - refreshMarginMs(row) < Date.now()
+}
+
+async function loadMcpServer(mcpId: string): Promise<RemoteMcpServer | null> {
+  const [row] = await db.select().from(remoteMcpServers).where(eq(remoteMcpServers.id, mcpId)).limit(1)
+  return row ?? null
+}
+
+/**
+ * What the stored row already settles, or undefined while its token needs a refresh.
+ * A token the server just rejected counts as stale whatever its stored expiry says, and a
+ * different unexpired one (another caller refreshed first) is taken even inside the margin.
+ * A row that was deleted or is no longer OAuth is superseded: its old grant must not be used.
+ */
+function storedOutcome(row: RemoteMcpServer | null, rejectedToken?: string | null): RefreshOutcome | undefined {
+  if (!row || row.authType !== 'oauth') return SUPERSEDED
+  if (row.status === 'auth_required') return REFUSED
+  const replaced = rejectedToken !== undefined && row.accessToken !== rejectedToken
+  if (replaced && row.accessToken && !tokenExpired(row)) return { accessToken: row.accessToken }
+  if (tokenNeedsRefresh(row) || (!replaced && rejectedToken !== undefined)) return undefined
+  return row.accessToken ? { accessToken: row.accessToken } : undefined
+}
+
+/**
+ * Refreshes the server's token as the claim's holder, or takes the one another holder stored.
+ * A refused refresh marks the server for reconnect.
+ */
+export async function refreshMcpAccessToken(
+  target: RemoteMcpServer,
+  rejectedToken?: string | null,
+  reload: () => Promise<RemoteMcpServer | null> = () => loadMcpServer(target.id),
+): Promise<RefreshOutcome> {
+  // The caller will retry against the original URL, even if it waited for another refresh.
+  const load = async () => {
+    const current = await reload()
+    return current?.url === target.url ? current : null
+  }
+  const turn = await refreshClaims.acquireWhenFree(refreshClaims.key(target.id), {
+    timeoutMs: REFRESH_WAIT_MS,
+    whileWaiting: async () => storedOutcome(await load(), rejectedToken),
+  })
+  if (turn.acquired) return refreshClaims.hold(turn.lease, holding => refreshUnderClaim(holding, load, rejectedToken))
+  // Waited out the claim without an answer: the grant may still work, so only this request fails.
+  return turn.result ?? UNAVAILABLE
+}
+
+async function refreshUnderClaim(
+  holding: LeaseHolding,
+  load: () => Promise<RemoteMcpServer | null>,
+  rejectedToken?: string | null,
+): Promise<RefreshOutcome> {
+  const row = await load()
+  // Another process refreshed, or the server was marked, replaced or deleted, while this one waited for the claim.
+  const stored = storedOutcome(row, rejectedToken)
+  if (stored || !row) return stored ?? SUPERSEDED
+  // Held for the request's whole timeout, with nothing awaited before the send.
+  await holding.confirm({ minRemainingMs: REFRESH_TIMEOUT_MS })
+  const outcome = await tryRefreshToken(row)
+  // Marked before the claim is released, so a waiter reads the outcome instead of refreshing again.
+  // An unavailable endpoint leaves the row expired and active: a waiter takes the claim and tries once more.
+  if ('failure' in outcome && outcome.failure === 'refused') {
+    const written = await db.update(remoteMcpServers)
+      .set({ status: 'auth_required', errorMessage: 'Token refresh failed', updatedAt: new Date() })
+      .where(sameGrant(row)).run()
+    if (!changesOf(written)) return SUPERSEDED
+  }
+  return outcome
+}
+
+/** The grant `row` was refreshed with, unless a reconnect, credential change or deletion has replaced it since. */
+function sameGrant(row: RemoteMcpServer) {
+  return and(eq(remoteMcpServers.id, row.id), eq(remoteMcpServers.url, row.url), eq(remoteMcpServers.authType, 'oauth'),
+    row.refreshToken === null ? isNull(remoteMcpServers.refreshToken) : eq(remoteMcpServers.refreshToken, row.refreshToken))
+}
+
+/**
+ * Runs `call` with the server's current token, refreshing it first when it is about to expire,
+ * and once more when `call` fails as unauthorized and a refresh token can replace it.
+ */
+export async function withMcpAccessToken<T>(
+  row: RemoteMcpServer,
+  call: (accessToken: string | null) => Promise<T>,
+  unauthorized: (error: unknown) => boolean,
+): Promise<T> {
+  let accessToken = row.accessToken
+  const refreshable = row.authType === 'oauth' && !!row.refreshToken
+  if (refreshable && tokenNeedsRefresh(row)) {
+    const refreshed = await refreshMcpAccessToken(row)
+    if (!('failure' in refreshed)) accessToken = refreshed.accessToken
+    else if (refreshed.failure === 'superseded') throw new McpTokenRefreshError('superseded')
+  }
+  try {
+    return await call(accessToken)
+  } catch (error) {
+    if (!refreshable || !unauthorized(error)) throw error
+    const refreshed = await refreshMcpAccessToken(row, accessToken)
+    if (!('failure' in refreshed)) return call(refreshed.accessToken)
+    if (refreshed.failure === 'refused') throw error
+    throw new McpTokenRefreshError(refreshed.failure)
+  }
+}
+
+/** A refresh that settled nothing a reconnect would fix: the token endpoint did not answer, or the connection changed meanwhile. */
+export class McpTokenRefreshError extends Error {
+  constructor(readonly failure: 'unavailable' | 'superseded') {
+    super(failure === 'unavailable'
+      ? 'The token endpoint did not answer. Try again shortly.'
+      : 'The connection was deleted or its credentials changed while refreshing. Try again.')
+    this.name = 'McpTokenRefreshError'
+  }
+}
+
+/**
+ * A refresh's result. `refused`: the server will not take this refresh token, so
+ * a reconnect is needed. `unavailable`: no answer (network error, timeout, 5xx),
+ * and the same refresh token may work on the next request. `superseded`: the
+ * connection was deleted or its credentials replaced, so no token from the old
+ * grant may be used.
+ */
+export type RefreshOutcome = { accessToken: string } | { failure: 'refused' | 'unavailable' | 'superseded' }
+const REFUSED: RefreshOutcome = { failure: 'refused' }
+const UNAVAILABLE: RefreshOutcome = { failure: 'unavailable' }
+const SUPERSEDED: RefreshOutcome = { failure: 'superseded' }
+
+/** RFC 6749 §5.2: a token endpoint refuses a grant with 400, or 401 when client authentication fails. */
+function refusesGrant(status: number): boolean {
+  return status === 400 || status === 401
+}
+
+/**
+ * Attempt to refresh an expired OAuth token. The new pair is stored only while
+ * the server still holds the refresh token that was spent: a server deleted,
+ * reconnected or given a manual token meanwhile keeps what it has now, and the
+ * pair nobody holds is revoked.
+ */
+async function tryRefreshToken(mcp: RemoteMcpServer): Promise<RefreshOutcome> {
   if (!mcp.refreshToken || !mcp.oauthTokenEndpoint || !mcp.oauthClientId) {
-    return null
+    return REFUSED
   }
 
   try {
     const body = new URLSearchParams({
       grant_type: 'refresh_token',
       refresh_token: mcp.refreshToken,
-      client_id: mcp.oauthClientId,
     })
-    if (mcp.oauthClientSecret) {
-      body.set('client_secret', mcp.oauthClientSecret)
-    }
     if (mcp.oauthResource) {
       body.set('resource', mcp.oauthResource)
     }
+    const headers = new Headers({ 'Content-Type': 'application/x-www-form-urlencoded' })
+    applyTokenClientAuth(mcp.oauthTokenAuthMethod, { clientId: mcp.oauthClientId, clientSecret: mcp.oauthClientSecret }, headers, body)
 
     const res = await mcpSafeFetch(mcp.oauthTokenEndpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      headers,
       body,
       signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
     })
 
-    if (!res.ok) return null
+    if (!res.ok) return refusesGrant(res.status) ? REFUSED : UNAVAILABLE
 
-    const data = mcpRefreshResponseSchema.parse(await res.json())
+    // The server answered with tokens this client cannot use; asking again will not change that.
+    const parsed = mcpRefreshResponseSchema.safeParse(await res.json().catch(() => null))
+    if (!parsed.success) return REFUSED
+    const data = parsed.data
 
     const now = new Date()
     const expiresAt = data.expires_in
       ? new Date(now.getTime() + data.expires_in * 1000)
       : null
 
-    await db
+    const refreshToken = data.refresh_token || mcp.refreshToken
+    const written = await db
       .update(remoteMcpServers)
       .set({
         accessToken: data.access_token,
-        refreshToken: data.refresh_token || mcp.refreshToken,
+        refreshToken,
         tokenExpiresAt: expiresAt,
+        // RFC 6749 §5.1: a response without `scope` keeps the grant as it was.
+        ...(data.scope ? { oauthGrantedScope: data.scope } : {}),
         status: 'active',
         errorMessage: null,
         updatedAt: now,
       })
-      .where(eq(remoteMcpServers.id, mcp.id))
+      .where(sameGrant(mcp))
+      .run()
+    // Deleted or replaced while the provider answered: the new pair belongs to no connection.
+    if (!changesOf(written)) {
+      background(revokeMcpTokens({ ...mcp, accessToken: data.access_token, refreshToken }), { name: 'mcp-refresh.revoke-orphaned-grant' })
+      return SUPERSEDED
+    }
 
     await resumeMcpReauthWaits(mcp.id)
 
-    return data.access_token
+    return { accessToken: data.access_token }
   } catch {
-    return null
+    return UNAVAILABLE
   }
 }

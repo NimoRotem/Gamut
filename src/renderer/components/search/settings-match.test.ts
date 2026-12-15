@@ -28,6 +28,12 @@ describe('searchSettings', () => {
     }
   })
 
+  it('finds workspace members by both the current and previous page names', () => {
+    for (const query of ['members', 'users']) {
+      expect(top(query).page).toMatchObject({ id: 'users', label: 'Members' })
+    }
+  })
+
   it('matches the start of each word, in any order', () => {
     expect(top('providers').page.id).toBe('llm')
     expect(top('use browser').page.id).toBe('browser')
@@ -144,7 +150,9 @@ describe('the settings pages are worth searching', () => {
       ['anonymous usage', 'general', 'Share anonymous usage data'],
       ['needs your input', 'notifications', 'Agent needs your input'],
       ['who can sign up', 'auth', 'Who can sign up'],
+      ['role for new members', 'auth', 'Role for new members'],
       ['role for new users', 'auth', 'Role for new users'],
+      ['email login', 'auth', 'Email login'],
       ['open tabs', 'browser', 'Max open tabs per agent'],
       ['without a visible window', 'browser', 'Run Chrome without a visible window'],
       ['pointer and keyboard', 'computer-use', 'Let agents take your pointer and keyboard'],

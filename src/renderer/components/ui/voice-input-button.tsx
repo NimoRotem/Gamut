@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { Button, buttonVariants } from '@renderer/components/ui/button'
 import { MiniWaveform } from '@renderer/components/ui/mini-waveform'
+import { MicrophonePermissionHelp } from '@renderer/components/ui/microphone-permission-help'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Loader2, Mic, MicOff, Square, X } from 'lucide-react'
 import { useDialogs } from '@renderer/context/dialog-context'
@@ -10,6 +11,7 @@ import { cn } from '@shared/lib/utils'
 import type { useVoiceInput } from '@renderer/hooks/use-voice-input'
 import { isSubmitEnter } from '@renderer/lib/enter-key'
 import { dictationScope, dictationShortcutKeys, dictationShortcutLabel, registerDictationTarget } from '@renderer/lib/dictation-shortcut'
+import type { MicrophonePermissionIssue } from '@renderer/lib/voice/shared/microphone-permission'
 
 type VoiceInputSize = 'default' | 'sm' | 'compact' | 'xs'
 
@@ -256,12 +258,17 @@ export function VoiceInputButton({ voiceInput, message, disabled, size = 'defaul
 
 
 /** Inline error display for voice input errors. */
-export function VoiceInputError({ error, onDismiss, className }: { error: string | null; onDismiss?: () => void; className?: string }) {
+export function VoiceInputError({ error, onDismiss, className }: {
+  error: string | MicrophonePermissionIssue | null
+  onDismiss?: () => void
+  className?: string
+}) {
   if (!error) return null
+  const permissionIssue = typeof error !== 'string'
   return (
-    <div className={`flex items-center gap-1.5 text-xs text-destructive ${className ?? ''}`}>
-      <MicOff className="h-3 w-3 shrink-0" />
-      <span>{error}</span>
+    <div role="alert" className={cn('flex gap-1.5 text-xs text-destructive', permissionIssue ? 'items-start' : 'items-center', className)}>
+      <MicOff className={cn('h-3 w-3 shrink-0', permissionIssue && 'mt-0.5')} />
+      {permissionIssue ? <MicrophonePermissionHelp issue={error} /> : <span>{error}</span>}
       {onDismiss && (
         <button type="button" onClick={onDismiss} className="ml-auto shrink-0 hover:opacity-70" aria-label="Dismiss">
           <X className="h-3 w-3" />

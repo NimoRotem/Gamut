@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Loader2, Mic, RefreshCw, Square } from 'lucide-react'
 import { Alert, AlertDescription } from '@renderer/components/ui/alert'
 import { Button } from '@renderer/components/ui/button'
+import { MicrophonePermissionHelp } from '@renderer/components/ui/microphone-permission-help'
 import {
   Select,
   SelectContent,
@@ -10,6 +11,12 @@ import {
   SelectValue,
 } from '@renderer/components/ui/select'
 import { acquireMicStream } from '@renderer/lib/voice/shared/audio-capture'
+import {
+  checkMicrophonePermission,
+  isMicrophonePermissionRefusal,
+  microphonePermissionDenied,
+  type MicrophonePermissionIssue,
+} from '@renderer/lib/voice/shared/microphone-permission'
 import {
   getPreferredMicrophoneDeviceId,
   listMicrophoneDevices,
@@ -32,17 +39,14 @@ interface TestSession {
 }
 
 function microphoneError(error: unknown): string {
-  const name = error instanceof Error ? error.name : ''
-  if (name === 'NotAllowedError' || name === 'SecurityError') {
-    return 'Microphone access was denied. Allow access in your browser or system settings and try again.'
-  }
-  if (name === 'NotFoundError' || name === 'OverconstrainedError') {
+  if (!(error instanceof Error) && !(error instanceof DOMException)) return 'Could not start the microphone test.'
+  if (error.name === 'NotFoundError' || error.name === 'OverconstrainedError') {
     return 'No microphone is available.'
   }
-  if (name === 'NotReadableError') {
+  if (error.name === 'NotReadableError') {
     return 'The microphone is unavailable or already in use by another application.'
   }
-  return error instanceof Error ? error.message : 'Could not start the microphone test.'
+  return error.message
 }
 
 export function MicrophoneSettings() {
@@ -52,7 +56,7 @@ export function MicrophoneSettings() {
   const [hasEnumerated, setHasEnumerated] = useState(false)
   const [status, setStatus] = useState<TestStatus>('idle')
   const [level, setLevel] = useState(0)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<string | MicrophonePermissionIssue | null>(null)
   const [usingFallback, setUsingFallback] = useState(false)
   const sessionRef = useRef<TestSession | null>(null)
   const testRunRef = useRef(0)
@@ -107,6 +111,15 @@ export function MicrophoneSettings() {
     setStatus('starting')
     setError(null)
     setUsingFallback(false)
+
+    const permissionIssue = await checkMicrophonePermission()
+    if (testRunRef.current !== run) return
+    if (permissionIssue) {
+      setStatus('idle')
+      setError(permissionIssue)
+      return
+    }
+
     let stream: MediaStream | null = null
     let context: AudioContext | null = null
     let source: MediaStreamAudioSourceNode | null = null
@@ -160,7 +173,7 @@ export function MicrophoneSettings() {
       }
       if (testRunRef.current !== run) return
       setStatus('idle')
-      setError(microphoneError(caught))
+      setError(!stream && isMicrophonePermissionRefusal(caught) ? microphonePermissionDenied : microphoneError(caught))
     }
   }
 
@@ -268,7 +281,9 @@ export function MicrophoneSettings() {
       {error && (
         <Alert variant="destructive">
           <AlertTriangle className="h-4 w-4" />
-          <AlertDescription>{error}</AlertDescription>
+          <AlertDescription>
+            {typeof error === 'string' ? error : <MicrophonePermissionHelp issue={error} />}
+          </AlertDescription>
         </Alert>
       )}
     </SettingsSection>

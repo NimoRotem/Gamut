@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@renderer/test/test-utils'
+import { _setFactsForTest } from '@renderer/lib/facts'
 import { MicrophoneSettings } from './microphone-settings'
 
 const enumerateDevices = vi.fn()
@@ -133,7 +134,7 @@ describe('MicrophoneSettings', () => {
     const view = renderWithProviders(<MicrophoneSettings />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Test microphone' }))
-    expect(getUserMedia).toHaveBeenCalled()
+    await waitFor(() => expect(getUserMedia).toHaveBeenCalled())
     view.unmount()
     resolveStream(stream)
 
@@ -168,5 +169,37 @@ describe('MicrophoneSettings', () => {
 
     expect(screen.getByRole('button', { name: 'Test microphone' })).toBeDisabled()
     expect(screen.getByText(/not supported in this browser/i)).toBeInTheDocument()
+  })
+
+  it('shows Windows permission recovery before opening the microphone and checks again on retry', async () => {
+    _setFactsForTest({ client: { shell: 'electron', os: 'win32', distribution: 'direct' }, server: null })
+    const getBlockedMicrophonePermission = vi.fn().mockResolvedValueOnce('denied').mockResolvedValue(null)
+    const openMicrophoneSettings = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('electronAPI', { getBlockedMicrophonePermission, openMicrophoneSettings })
+    getUserMedia.mockRejectedValue(new DOMException('No devices', 'NotFoundError'))
+    renderWithProviders(<MicrophoneSettings />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Test microphone' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(/microphone access was denied.*desktop apps/i)
+    expect(getUserMedia).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Open microphone settings' }))
+    expect(openMicrophoneSettings).toHaveBeenCalledOnce()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Test microphone' }))
+    expect(await screen.findByText('No microphone is available.')).toBeInTheDocument()
+    expect(getBlockedMicrophonePermission).toHaveBeenCalledTimes(2)
+    expect(getUserMedia).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('button', { name: 'Open microphone settings' })).not.toBeInTheDocument()
+  })
+
+  it('shows site permission guidance when browser capture is denied', async () => {
+    getUserMedia.mockRejectedValue(new DOMException('Permission denied', 'NotAllowedError'))
+    renderWithProviders(<MicrophoneSettings />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Test microphone' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/allow microphone access for this site/i)
+    expect(screen.queryByRole('button', { name: 'Open microphone settings' })).not.toBeInTheDocument()
   })
 })

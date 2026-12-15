@@ -1,9 +1,9 @@
 import { useEffect, useRef } from 'react'
 import {
-  Activity, ArrowLeft, BadgeCheck, BarChart3, Bell, Blocks, Bolt, Bot, BookUser, Brain,
+  Activity, ArrowLeft, BadgeCheck, BarChart3, Bell, Blocks, Bolt, BookUser, Brain,
   createLucideIcon, Cuboid, FlaskConical, KeyRound, Layers,
   LayoutGrid, ListTodo, LogOut, Logs, Mic, Mouse, MousePointer2, Plug, Plus,
-  Route, Scale, ScrollText, Search, Settings, Shield, Smartphone, Sparkle,
+  Route, Scale, ScrollText, Search, Settings, Shapes, Shield, Smartphone, Sparkle,
   Users, Workflow, type LucideIcon, type LucideProps,
 } from 'lucide-react'
 import { cn } from '@shared/lib/utils/cn'
@@ -113,9 +113,10 @@ const icons = {
     icon: Users,
     motion: [move(['translateY(0)', 'translateY(-2px)', 'translateY(0)'], ':scope > *', 'center', 65)],
   },
+  // Agents wear shapes, not robot heads: the directory's icon is a handful of them.
   agents: {
-    icon: Bot,
-    motion: [move(['translateY(0)', 'translateY(-2px)', 'translateY(0)'])],
+    icon: Shapes,
+    motion: [move(['translateY(0)', 'translateY(-2px)', 'translateY(0)'], ':scope > *', 'center', 65)],
   },
   directory: {
     icon: BookUser,

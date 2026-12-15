@@ -1,4 +1,3 @@
-import type { ApiKeySettings } from '../config/settings'
 import { APP_VERSION } from '../config/version'
 import { parseMcpResponse } from '../mcp/discover-tools'
 import { isUrlAllowed } from './allowed-sites'
@@ -59,8 +58,6 @@ function dateBounds(opts: WebSearchOptions) {
 export class YouComWebProvider extends BaseWebProvider {
   readonly id: WebProviderId = 'youcom'
   readonly name = 'You.com'
-  protected readonly settingsKeyField: keyof ApiKeySettings = 'ydcApiKey'
-  protected readonly envVarName = 'YDC_API_KEY'
 
   async validateKey(apiKey: string): Promise<{ valid: boolean; error?: string }> {
     if (!apiKey.trim()) return { valid: false, error: 'API key is required' }

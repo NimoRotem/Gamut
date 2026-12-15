@@ -1,6 +1,6 @@
 import { modelSelectionSchema } from '../llm-provider/connection-schema'
 import { parseStoredGlobalPricing, type GlobalModelPricing } from '../llm-provider/global-pricing-schema'
-import type { VoiceProvider } from '../voice/provider-types'
+import { voiceSettingsSchema, type VoiceSettings } from '../voice/routing'
 import { decisionSettingsSchema, type DecisionSettings } from '../decision/types'
 import os from 'os'
 import { createHash } from 'crypto'
@@ -93,6 +93,7 @@ export interface ApiKeySettings {
   nangoSecretKey?: string
   accountProviderUserId?: string
   exaApiKey?: string
+  contextApiKey?: string
   ydcApiKey?: string
   tavilyApiKey?: string
   firecrawlApiKey?: string
@@ -107,11 +108,7 @@ export interface ApiKeySettings {
 
 export type { VoiceProvider } from '../voice/provider-types'
 
-export interface VoiceSettings {
-  sttProvider?: VoiceProvider
-  /** Text-to-speech voice for reading agent replies aloud: an id from the provider's own catalogue. */
-  ttsVoice?: string
-}
+export type { VoiceSettings } from '../voice/routing'
 
 export interface NotificationSettings {
   enabled: boolean
@@ -208,7 +205,6 @@ export interface AuthSettings {
 
   // Auth Methods
   allowLocalAuth?: boolean
-  allowSocialAuth?: boolean
 
   // Password Policy
   passwordMinLength?: number
@@ -240,7 +236,6 @@ export const DEFAULT_AUTH_SETTINGS: AuthSettings = {
   requireAdminApproval: true,
   defaultUserRole: 'member',
   allowLocalAuth: true,
-  allowSocialAuth: false,
   passwordMinLength: 12,
   passwordMaxLength: 128,
   passwordRequireComplexity: true,
@@ -276,6 +271,7 @@ import type { LlmProviderId } from '../llm-provider/provider-types'
 export type { WebProviderId } from '../web-provider/types'
 export type { WebFetchMode } from './settings-schema'
 import type { WebProviderId } from '../web-provider/types'
+import type { WebApiKeyProviderId } from '../web-provider/api-keys'
 
 export interface PlatformAuthSettings {
   token: string
@@ -463,7 +459,7 @@ export interface GlobalSettingsResponse {
   webFetchMode: WebFetchMode
   webAllowedSites: string[]
   webBlockedSites: string[]
-  apiKeyStatus: {
+  apiKeyStatus: Record<WebApiKeyProviderId, ApiKeyStatus> & {
     anthropic: ApiKeyStatus
     openrouter: ApiKeyStatus
     bedrock: ApiKeyStatus
@@ -477,11 +473,6 @@ export interface GlobalSettingsResponse {
     tabtender: ApiKeyStatus
     deepgram: ApiKeyStatus
     openai: ApiKeyStatus
-    exa: ApiKeyStatus
-    youcom: ApiKeyStatus
-    tavily: ApiKeyStatus
-    firecrawl: ApiKeyStatus
-    keenable: ApiKeyStatus
     /** The decision model's OpenAI key; `openai` is OpenAI voice's. */
     openaiDecision: ApiKeyStatus
     typesafe: ApiKeyStatus
@@ -730,8 +721,8 @@ function mergeLoadedSettings(loaded: Record<string, any>): AppSettings {
       ...DEFAULT_AUTH_SETTINGS,
       ...loaded.auth,
     },
-    voice: loaded.voice,
     // An unknown provider (hand-edited file, a newer version's provider) reads as unset.
+    voice: voiceSettingsSchema.safeParse(loaded.voice).data,
     decision: decisionSettingsSchema.safeParse(loaded.decision).data,
     computerUse: loaded.computerUse,
     shareAnalytics: loaded.shareAnalytics ?? true,

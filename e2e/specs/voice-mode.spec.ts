@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type WebSocketRoute } from '@playwright/test'
 import { AppPage } from '../pages/app.page'
 import { AgentPage } from '../pages/agent.page'
 import { SessionPage } from '../pages/session.page'
@@ -34,13 +34,47 @@ test.describe('voice mode', () => {
     expect(reset.ok()).toBe(true)
   })
 
-  test('is offered only when the provider can both hear and speak', async ({ page }, testInfo) => {
+  test('requires both speech services for a chained call on a legacy host', async ({ page }, testInfo) => {
     await mockSpeech(page, { supportsTts: false })
     await appPage.goto()
     await appPage.waitForAgentsLoaded()
     await agentPage.createAgent(`Voice Gate ${testInfo.workerIndex}-${Date.now()}`)
     await expect(page.getByTestId('voice-input-button')).toBeVisible()
     await expect(page.getByTestId('voice-mode-button')).toHaveCount(0)
+  })
+
+  test('chains OpenAI transcription to Deepgram playback when the legacy call flag is off', async ({ page }, testInfo) => {
+    const speech = await mockSpeech(page)
+    await page.route('**/api/voice/configured', route => route.fulfill({ json: {
+      configured: true, supportsTts: false, conversationEngine: null,
+      capabilities: { stt: true, tts: true, conversation: 'chained' },
+      sttProvider: 'openai', sttProtocol: 'openai-realtime', voices: [],
+    } }))
+    await page.route('**/api/voice/token', route => route.fulfill({ json: {
+      provider: 'openai', protocol: 'openai-realtime', token: 'listen-token',
+    } }))
+    let listen!: WebSocketRoute
+    await page.routeWebSocket(/api\.openai\.com\/v1\/realtime/, ws => {
+      ws.onMessage(message => {
+        if (!listen && String(message).includes('"session.update"')) listen = ws
+      })
+    })
+    await appPage.goto()
+    await appPage.waitForAgentsLoaded()
+    await agentPage.createAgent(`Mixed Voice ${testInfo.workerIndex}-${Date.now()}`)
+    await sessionPage.sendMessage('hello before voice')
+    await sessionPage.waitForAssistantMessageCount(1)
+    await page.getByTestId('voice-mode-button').click()
+    // The composer can mount before the transcription socket is ready.
+    await expect.poll(() => !!listen).toBe(true)
+    // Server VAD commits before the final words arrive.
+    listen.send(JSON.stringify({ type: 'input_audio_buffer.speech_started', item_id: 'a' }))
+    listen.send(JSON.stringify({ type: 'input_audio_buffer.speech_stopped', item_id: 'a' }))
+    listen.send(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'a' }))
+    listen.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'a', transcript: 'mixed speech' }))
+    await expect(sessionPage.getUserMessages().filter({ hasText: 'mixed speech' })).toBeVisible()
+    await expect.poll(() => speech.spokenText(), { timeout: 15_000 }).toContain('mock response')
+    await page.getByTestId('voice-mode-exit').click()
   })
 
   test('talk, hear the reply, and leave: the whole loop from the session composer', async ({ page }, testInfo) => {

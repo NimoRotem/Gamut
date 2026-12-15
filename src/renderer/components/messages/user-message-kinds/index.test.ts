@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { classifyUserMessage, classifyUserText, plainMessage, USER_MESSAGE_KINDS } from './index'
+import { finishNotice, parseWaitFinishNotice, pauseNotice } from '@shared/lib/services/x-agent/wait-notice-message'
+import { WAIT_OUTCOMES } from '@shared/lib/session-waits/session-wait-schema'
 import { buildConnectionReplacementMessage } from '@shared/lib/utils/connection-replacement-message'
 import { SlashCommandBubble } from './slash-command'
 import type { ApiMessage } from '@shared/lib/types/api'
@@ -78,10 +80,24 @@ describe('classifyUserText', () => {
     expect(classifyUserText('[SYSTEM] Connection to an unrelated service').hidden).toBe(true)
   })
 
+  it.each(WAIT_OUTCOMES)('shows the %s outcome of a called agent', (outcome) => {
+    const session = { agentSlug: 'agent-a', sessionId: 'called-session' }
+    const text = finishNotice(session, 'Agent "A"', outcome, { error: 'An "example" error' })
+    expect(parseWaitFinishNotice(text)).toEqual({ ...session, name: 'Agent "A"', outcome })
+    expect(classifyUserText(text)).toMatchObject({ kind: 'agent-finished', hidden: false, chrome: 'row' })
+  })
+
+  it('supports unnamed agents and leaves pause notices and unrelated messages hidden', () => {
+    const session = { agentSlug: 'agent-a', sessionId: 'called-session' }
+    expect(parseWaitFinishNotice(finishNotice(session, undefined, 'deleted'))).toMatchObject(session)
+    expect(classifyUserText(pauseNotice(session, 'Agent A', ['person'], undefined, undefined)).hidden).toBe(true)
+    expect(classifyUserText('[SYSTEM] Agent cleanup finished: completed.').hidden).toBe(true)
+  })
+
   it('lists hidden kinds before the other visible ones so the visibility filter is order-safe', () => {
     // Dedicated system notices must precede the hidden system prefix. Metadata
     // kinds are tried in their own pass before any text, so they are exempt.
-    const notices = ['voice-mode', 'connection-replacement']
+    const notices = ['voice-mode', 'connection-replacement', 'agent-finished']
     const rest = USER_MESSAGE_KINDS.filter((spec) => !notices.includes(spec.kind) && !spec.matchMessage)
     const firstVisible = rest.findIndex((spec) => !spec.hidden)
     expect(rest.slice(firstVisible).every((spec) => !spec.hidden)).toBe(true)

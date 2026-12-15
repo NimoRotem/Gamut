@@ -146,6 +146,13 @@ export function listsRecentFiles(): boolean {
   return !!window.electronAPI?.getRecentFiles && !runsInAppSandbox(clientFacts())
 }
 
+/** The microphone belongs to this window, including when it drives a cloud workspace. */
+export function canOpenMicrophoneSettings(): boolean {
+  if (!window.electronAPI?.openMicrophoneSettings) return false
+  const client = clientFacts()
+  return client.shell === 'electron' && (client.os === 'darwin' || client.os === 'win32')
+}
+
 /**
  * Whether signing in to the Gamut account happens in a sheet on the app's own
  * window (macOS's ASWebAuthenticationSession) rather than in the person's

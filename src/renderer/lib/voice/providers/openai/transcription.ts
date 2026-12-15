@@ -13,6 +13,8 @@ export class OpenAISttAdapter extends WebSocketSttAdapter {
   private hasUncommittedAudio = false
   // A finalize() is waiting for the transcript of the buffer it committed.
   private finalizePending = false
+  // Server VAD announces the end before it transcribes the committed item.
+  private stoppedItem: string | null = null
 
   constructor(private readonly quotaExceeded: string) {
     super()
@@ -94,6 +96,13 @@ export class OpenAISttAdapter extends WebSocketSttAdapter {
           this.finalizePending = false
           this.emitTranscript({ type: 'finalized', text: '' })
         }
+        if (this.stoppedItem !== null && this.stoppedItem === data.item_id) {
+          this.stoppedItem = null
+          // Only silence has accumulated since the commit. The listener's
+          // synchronous take() should not try to commit it again.
+          this.hasUncommittedAudio = false
+          this.emitTranscript({ type: 'speech_ended', text: '' })
+        }
         // The committed utterance's transcript is in — complete a pending finish()
         // (no-op during normal streaming, when nothing is awaiting).
         this.completeFinish()
@@ -103,10 +112,11 @@ export class OpenAISttAdapter extends WebSocketSttAdapter {
         this.hasUncommittedAudio = false
         break
       case 'input_audio_buffer.speech_started':
+        this.stoppedItem = null
         this.emitTranscript({ type: 'speech_started', text: '' })
         break
       case 'input_audio_buffer.speech_stopped':
-        this.emitTranscript({ type: 'speech_ended', text: '' })
+        this.stoppedItem = data.item_id
         break
       case 'conversation.item.input_audio_transcription.failed':
         // The server heard the utterance but could not transcribe it (a model

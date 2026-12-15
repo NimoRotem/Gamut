@@ -7,7 +7,9 @@ import { dropSessionGrants } from '@shared/lib/proxy/session-grants'
 import { deleteNotificationsBySessionIds } from './notification-service'
 import { cancelPendingWakeForSession } from './scheduled-task-service'
 import { deleteSessionUnreadMarks } from './session-unread-service'
+import { sessionWaits } from '@shared/lib/session-waits'
 import { unlinkTodosFromSessions } from './todo-service'
+import { closeWaitsOf } from './x-agent/wait-notices'
 
 /**
  * Delete one session and what the host keeps about it outside the agent: the
@@ -21,6 +23,10 @@ import { unlinkTodosFromSessions } from './todo-service'
 export async function deleteSessionAndRecords(agentSlug: string, sessionId: string): Promise<boolean> {
   if (!(await (await agents.require(agentSlug)).sessions.delete(sessionId))) return false
 
+  // Its own waits go, and a session waiting on it hears that it was deleted.
+  await closeWaitsOf(agentSlug, sessionId).catch((error) => {
+    console.error('Failed to close waits for deleted session:', error)
+  })
   // A pending wake targeting this session would otherwise fire into nothing
   // and be marked failed — cancel it alongside the session.
   await cancelPendingWakeForSession(agentSlug, sessionId).catch((error) => {
@@ -49,6 +55,8 @@ export async function deleteSessionRecords(agentSlug: string, sessionIds: string
   await deleteSessionUnreadMarks(agentSlug, sessionIds)
   // A Todo board item started in one goes back to Drafts (or, if finished, keeps its place).
   await unlinkTodosFromSessions(agentSlug, sessionIds)
+  // The waits they held: nobody is left to tell.
+  await sessionWaits.deleteHeldBy(agentSlug, sessionIds)
   // "Allow for this session" grants: they would expire unread, and a failure
   // to drop them must not fail the delete.
   await Promise.all(sessionIds.map((sessionId) => dropSessionGrants(agentSlug, sessionId).catch((error: unknown) => {

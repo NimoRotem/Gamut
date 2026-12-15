@@ -47,7 +47,7 @@ const LIVE_EDGE_ALLOWANCE_PX = 1
 // A user scroll arriving within this of the bottom re-engages following. Kept
 // generous on purpose: while a response streams the end is a moving target,
 // so a reader chasing it always lands short of exact.
-const ATTACH_OFFSET_PX = 70
+export const ATTACH_OFFSET_PX = 70
 // The backstop only reads an upward stable-geometry move as an escape once it
 // leaves this band. Elastic overscroll bounce-back (Safari) and sub-pixel
 // jitter land inside it; a real escape leaves it in one gesture.

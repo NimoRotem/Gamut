@@ -193,7 +193,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
     useRouterState: (opts?: { select?: (s: unknown) => unknown }) =>
       opts?.select
         ? opts.select({
-            location: { pathname: mockRoutePathname },
+            location: { pathname: mockRoutePathname, href: mockRoutePathname },
             matches: [{ fullPath: mockRouteFullPath, params: mockRouteParams, search: {} }],
           })
         : undefined,
@@ -546,6 +546,23 @@ describe('AppSidebar — layout & top nav', () => {
     mockUseSettings.mockReturnValue({ data: { llmProvider: 'anthropic', apiKeyStatus: { anthropic: { isConfigured: false } } } })
     renderWithProviders(<AppSidebar />)
     expect(screen.getByText('Click to set up')).toBeInTheDocument()
+  })
+
+  it('links to the default model when credentials are already configured and clears the warning after selection', () => {
+    mockUseSettings.mockReturnValue({ data: { llmProvider: 'anthropic', apiKeyStatus: { anthropic: { isConfigured: false } } } })
+    const connections = [{ id: 'configured', userId: null, isConfigured: true }]
+    mockUseModelSettings.mockReturnValue({ data: { connections, defaultSelection: null } })
+    const { rerender } = renderWithProviders(<AppSidebar />)
+    expect(screen.getByText('No default model selected')).toBeVisible()
+    expect(screen.queryByText('Click to set up')).not.toBeInTheDocument()
+    const link = screen.getByRole('link', { name: 'Choose a model' })
+    expect(link).toHaveAttribute('data-params', JSON.stringify({ tab: 'llm' }))
+    expect(link).toHaveAttribute('hash', 'default-model-for-agents')
+
+    mockUseModelSettings.mockReturnValue({ data: { connections, defaultSelection: { llmProviderId: 'configured', model: 'opus' } } })
+    rerender(<AppSidebar />)
+    expect(screen.queryByText('No default model selected')).not.toBeInTheDocument()
+    expect(screen.queryByText('Click to set up')).not.toBeInTheDocument()
   })
 
   it('restores the Gamut wordmark when browser chrome leaves the title bar empty', () => {

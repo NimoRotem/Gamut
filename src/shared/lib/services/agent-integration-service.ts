@@ -169,15 +169,18 @@ export async function getAgentIntegration(id: string): Promise<ChatIntegration |
   return results[0] || null
 }
 
-export async function listAgentIntegrations(agentSlug?: string, status?: string): Promise<ChatIntegration[]> {
+/** A setup whose provider has created nothing yet. Only cleanup sees one in a list. */
+function isSetupAttempt(row: ChatIntegration): boolean {
+  return !!agentIntegrationRegistry.getDefinition(row.provider) && !!agentIntegrationRegistry.getProvider(row.provider).setup?.isAttempt?.(row)
+}
+
+export async function listAgentIntegrations(agentSlug?: string, status?: string, options?: { setupAttempts?: boolean }): Promise<ChatIntegration[]> {
   const conditions = []
   if (agentSlug) conditions.push(eq(chatIntegrations.agentSlug, agentSlug))
   if (status) conditions.push(eq(chatIntegrations.status, status as ChatIntegration['status']))
 
-  if (conditions.length === 0) {
-    return db.select().from(chatIntegrations).all()
-  }
-  return db.select().from(chatIntegrations).where(and(...conditions)).all()
+  const rows = await db.select().from(chatIntegrations).where(conditions.length ? and(...conditions) : undefined).all()
+  return options?.setupAttempts ? rows : rows.filter(row => !isSetupAttempt(row))
 }
 
 /**
@@ -268,6 +271,7 @@ export async function listAgentIntegrationsByAgents(
 
   const map = new Map<string, ChatIntegration[]>()
   for (const row of results) {
+    if (isSetupAttempt(row)) continue
     const existing = map.get(row.agentSlug) || []
     existing.push(row)
     map.set(row.agentSlug, existing)

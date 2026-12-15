@@ -28,7 +28,7 @@ describe('the Mac App Store build', () => {
     expect(updatesItself(desktop('mac-app-store'))).toBe(false)
   })
 
-  it('declares nothing that reaches outside its container', () => {
+  it('declares nothing that reaches outside its container, and runs speech models signed into its bundle', () => {
     expect(runtimeCapabilities(store)).toEqual({
       canUseComputer: false,
       canRunHostScripts: false,
@@ -36,6 +36,7 @@ describe('the Mac App Store build', () => {
       canReadHostFoldersByPath: false,
       canFindHostApps: false,
       canRunHostGit: false,
+      canRunVoiceModels: true,
     })
   })
 })
@@ -49,7 +50,7 @@ describe.each(['direct', 'windows-store', 'deployment'] as const)('a %s server',
   })
 
   it('runs git and looks for installed apps on its machine', () => {
-    expect(runtimeCapabilities(server(distribution))).toMatchObject({ canRunHostGit: true, canFindHostApps: true })
+    expect(runtimeCapabilities(server(distribution))).toMatchObject({ canRunHostGit: true, canFindHostApps: true, canRunVoiceModels: true })
   })
 })
 
@@ -62,6 +63,7 @@ describe.each(['direct', 'windows-store'] as const)('the %s desktop app', (distr
       canReadHostFoldersByPath: true,
       canFindHostApps: true,
       canRunHostGit: true,
+      canRunVoiceModels: true,
     })
   })
 

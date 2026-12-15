@@ -89,6 +89,14 @@ describe('buildSettingsAuditDetails', () => {
     })
   })
 
+  it('records a Context key change under Web Search and redacts the key', () => {
+    const updated = baseSettings()
+    updated.apiKeys = { contextApiKey: 'test-key' }
+    expect(buildSettingsAuditDetails(baseSettings(), updated)).toEqual({
+      sections: ['Web Search'], changes: { 'apiKeys.contextApiKey': 'set' },
+    })
+  })
+
   it('redacts custom env var values but keeps their names', () => {
     const current = baseSettings()
     current.customEnvVars = { MY_TOKEN: 'hunter2' }

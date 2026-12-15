@@ -9,7 +9,7 @@ import {
 import { MESSAGES_PAGE_LIMIT, MESSAGES_PAGE_OLDER_LIMIT } from '@shared/lib/messages-page'
 import type { PendingMessage } from './pending-message'
 import { landingTop, nextLocateStep, type LocateOutcome } from './locate-message'
-import { distanceFromBottom, liveEdgeTarget, prefersReducedMotion, useStickToBottom } from './use-stick-to-bottom'
+import { ATTACH_OFFSET_PX, distanceFromBottom, liveEdgeTarget, prefersReducedMotion, useStickToBottom } from './use-stick-to-bottom'
 
 
 // On very long threads we render only a trailing window of messages to keep the
@@ -24,8 +24,8 @@ const LOAD_STEP = MESSAGES_PAGE_OLDER_LIMIT
 const TURN_ANCHOR_TOP = 100
 
 
-interface MessageListScrollOptions<T> {
-  /** A message to land on, with its index in visibleMessages (-1 while not loaded). A new id starts a new request. */
+interface MessageListScrollOptions<T extends { id: string }> {
+  /** A message to land on, with the index in visibleMessages of the row that carries it (-1 while not loaded). A new id starts a new request. */
   target?: { id: string; index: number }
   onTargetSettled?: (outcome: LocateOutcome) => void
   /** Messages after visibility filtering — what the trailing window slices. */
@@ -67,7 +67,7 @@ interface MessageListScrollOptions<T> {
  * `overflow-anchor: none` — the browser's own scroll anchoring is otherwise a
  * third scrollTop writer the engine cannot attribute.
  */
-export function useMessageListScroll<T>(options: MessageListScrollOptions<T>) {
+export function useMessageListScroll<T extends { id: string }>(options: MessageListScrollOptions<T>) {
   const {
     target,
     onTargetSettled,
@@ -389,16 +389,25 @@ export function useMessageListScroll<T>(options: MessageListScrollOptions<T>) {
       void fetchOlder?.(capturePrepend).then((added) => { if (!added && locateRef.current === locate) settle('stopped') })
     } else if (step === 'stop') settle('stopped')
     else if (step === 'place') {
-      const row = contentBodyRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(locate.id)}"]`)
+      // The row at the target's index, not the target's id: a send delivered
+      // inside another send's entry has no row under its own id.
+      const row = contentBodyRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(visibleMessages[target.index].id)}"]`)
       if (!row) return settle('stopped')
-      releaseFollow()
+      glideRef.current?.cancel()
       const rowBox = row.getBoundingClientRect()
       const top = rowBox.top - el.getBoundingClientRect().top + el.scrollTop
       writeScrollTop(el, landingTop(top, rowBox.height, el.clientHeight - bottomInset))
+      // Landing leaves the live edge only when there is thread below the
+      // landing. A message on the last screen (or a thread that fits the view)
+      // lands at the edge: the reader has not gone anywhere, so following
+      // holds and no "Scroll to bottom" is offered with nothing to scroll to.
+      // The same distance re-engages following for a reader's own scroll.
+      if (distanceFromBottom(el) <= ATTACH_OFFSET_PX) engageFollow('instant')
+      else releaseFollow()
       rememberPosition()
       settle('landed')
     }
-  }, [target, isFetchingOlder, visibleMessages.length, windowSize, hasOlder, onTargetSettled, fetchOlder, capturePrepend, releaseFollow, writeScrollTop, bottomInset, rememberPosition, scrollRef, lastInputAtRef])
+  }, [target, isFetchingOlder, visibleMessages, windowSize, hasOlder, onTargetSettled, fetchOlder, capturePrepend, releaseFollow, engageFollow, writeScrollTop, bottomInset, rememberPosition, scrollRef, glideRef, lastInputAtRef])
 
   useLayoutEffect(() => {
     loadAboveIfShortRef.current = loadAboveIfShort

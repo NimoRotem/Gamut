@@ -30,6 +30,15 @@ export interface ReduceRecordOptions {
 const DEFAULT_MAX_ATTEMPTS = 64
 
 /**
+ * Every decision lost to another write: the record had more writers at once
+ * than attempts. Its own class so a caller whose change is safe to drop (a
+ * hint the writer sends again) can tell it from a failed backend.
+ */
+export class ReduceRecordExhaustedError extends Error {
+  override readonly name = 'ReduceRecordExhaustedError'
+}
+
+/**
  * Applies `reduce` to the record at `key` (null when absent) and writes what
  * it decides, conditionally on the revision it read; on a conflict it reads
  * nothing again but decides from the `current` the conflict returned.
@@ -60,5 +69,5 @@ export async function reduceRecord<T, R>(
     if (written.ok) return change.result
     current = written.current
   }
-  throw new Error(`AppState ${key.path} changed under ${maxAttempts} updates in a row`)
+  throw new ReduceRecordExhaustedError(`AppState ${key.path} changed under ${maxAttempts} updates in a row`)
 }

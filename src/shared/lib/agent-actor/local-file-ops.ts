@@ -48,6 +48,7 @@ import {
   copyFileIntoFolder,
   FdFile,
   NativeCallError,
+  onceMoreIfStale,
   openBeneath,
   openFolder,
   removeTree,
@@ -65,11 +66,17 @@ import {
   type RootInUse,
 } from '@shared/lib/workspace-confinement'
 
+/**
+ * How many entries of a listing are looked at at a time, when the storage left their kind unsaid. Half of
+ * what the native calls allow in flight, so a large listing does not hold every other operation back.
+ */
+const UNSAID_LOOKS_AT_A_TIME = 32
+
 export interface LocalFileOpsDeps {
   getAgentWorkspaceDir: (slug: string) => string
 }
 
-export function createLocalFileOps(slug: string, deps: LocalFileOpsDeps): StoreFileOps {
+export function createLocalFileOps(slug: string, deps: LocalFileOpsDeps): LocalFileOps {
   // Read at call time: tests and embedded deployments change the data dir in-process.
   return new LocalFileOps(() => deps.getAgentWorkspaceDir(slug))
 }
@@ -341,15 +348,21 @@ export class LocalFileOps implements StoreFileOps {
    * Run a confined call under the held workspace root. A workspace with no
    * folder yet has nothing in it: that is the same `ENOENT` as a missing file,
    * so each caller treats the two alike.
+   *
+   * `run` is made once more when network storage calls what it opened stale
+   * (see `onceMoreIfStale`), so it must be safe to make twice and must do
+   * every look at what it opens inside itself, not after it returns.
    */
   private inRoot<T>(root: string, run: (held: RootInUse) => Promise<T>): Promise<T> {
-    return withHeldRoot(
-      root,
-      run,
-      () => {
-        throw new NativeCallError('open', 'ENOENT', 0)
-      },
-      isNativeAbsence,
+    return onceMoreIfStale(() =>
+      withHeldRoot(
+        root,
+        run,
+        () => {
+          throw new NativeCallError('open', 'ENOENT', 0)
+        },
+        isNativeAbsence,
+      ),
     )
   }
 
@@ -357,25 +370,30 @@ export class LocalFileOps implements StoreFileOps {
    * `inRoot` for a write: a workspace with no folder yet gets one. The root is
    * this app's own to make, and it does not exist until the first write.
    * `retryable` says whether a miss may be run again against a root made
-   * anew; false once a write has started consuming its source.
+   * anew, or a run that storage called stale made once more; false once a
+   * write has started consuming its source.
    */
   private inRootForWrite<T>(root: string, run: (held: RootInUse) => Promise<T>, retryable: () => boolean = () => true): Promise<T> {
     const isAbsence = (error: unknown): boolean => retryable() && isNativeAbsence(error)
-    return withHeldRoot(
-      root,
-      run,
-      async () => {
-        await ensureDirectory(root)
-        return withHeldRoot(
+    return onceMoreIfStale(
+      () =>
+        withHeldRoot(
           root,
           run,
-          () => {
-            throw new NativeCallError('open', 'ENOENT', 0)
+          async () => {
+            await ensureDirectory(root)
+            return withHeldRoot(
+              root,
+              run,
+              () => {
+                throw new NativeCallError('open', 'ENOENT', 0)
+              },
+              isAbsence,
+            )
           },
           isAbsence,
-        )
-      },
-      isAbsence,
+        ),
+      retryable,
     )
   }
 
@@ -435,17 +453,20 @@ export class LocalFileOps implements StoreFileOps {
   private async openToRead(beneath: Beneath, workspacePath: string, countAs?: 'readFile'): Promise<FdFile> {
     const { rel, root } = this.absolute(workspacePath)
     if (rel === '') throw new WorkspaceFileError('not-a-file')
-    const fd = await this.inRoot(root, (held) => openBeneath(beneath, held.fd, rel, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK, undefined, countAs))
+    // The look is made under the root with the open, so both are made again together if storage calls
+    // the file stale: a look at a handle is where that shows.
+    const { fd, stat } = await this.inRoot(root, async (held) => {
+      const fd = await openBeneath(beneath, held.fd, rel, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK, undefined, countAs)
+      try {
+        return { fd, stat: await fstatOf(fd) }
+      } catch (error) {
+        await beneath.calls.close(fd).catch(() => {})
+        throw error
+      }
+    })
     // Only a file or a directory is handed on. The agent can leave other things at a path: a named pipe,
     // a socket, and, where its container may make them, a device node that stands for a disk of this
     // machine. Nothing is ever read from one of those. (The look costs nothing: the open brought it.)
-    let stat: fs.Stats
-    try {
-      stat = await fstatOf(fd)
-    } catch (error) {
-      await beneath.calls.close(fd).catch(() => {})
-      throw error
-    }
     if (!stat.isFile() && !stat.isDirectory()) {
       await beneath.calls.close(fd).catch(() => {})
       throw new WorkspaceFileError('not-a-file')
@@ -687,18 +708,42 @@ export class LocalFileOps implements StoreFileOps {
 
   /** A directory's entries, read from the directory opened beneath the root: a link swapped in for it afterwards changes nothing. */
   private async listConfined(beneath: Beneath, dir: string): Promise<FileEntry[]> {
+    const { rel } = this.absolute(dir)
+    return (await this.folderEntries(beneath, dir, true))
+      .filter((entry) => entry.kind === 'file' || entry.kind === 'directory')
+      .map((entry) => ({
+        name: entry.name,
+        path: rel === '' ? entry.name : `${rel}/${entry.name}`,
+        kind: entry.kind as 'file' | 'directory',
+      }))
+  }
+
+  /**
+   * What the storage says is in a directory. With `lookAtUnsaid`, an entry whose kind the storage left
+   * unsaid is looked at, in the held directory; without, it keeps the kind `unknown`.
+   */
+  private async folderEntries(beneath: Beneath, dir: string, lookAtUnsaid: boolean): Promise<FolderEntry[]> {
     const { rel, root } = this.absolute(dir)
     const { calls } = beneath
-    let entries: FolderEntry[]
     try {
-      entries = await this.inRoot(root, async (held) => {
+      return await this.inRoot(root, async (held) => {
         const folder = await openBeneath(beneath, held.fd, rel, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY, undefined, 'readdir')
         try {
           const listed = await calls.listFolder(folder)
-          // A filesystem that does not say what an entry is: look at each such entry, in the held directory.
-          for (const entry of listed) {
-            if (entry.kind === 'unknown') entry.kind = await statName(calls, folder, entry.name).then((facts) => facts.kind, () => 'other' as const)
-          }
+          if (!lookAtUnsaid) return listed
+          // Several at a time: on network storage each look is a round trip, and storage that leaves every
+          // kind unsaid makes a listing as many round trips as the directory has entries. All of them have
+          // answered before `folder` is closed below: a look never rejects.
+          const inTurn = pLimit(UNSAID_LOOKS_AT_A_TIME)
+          await Promise.all(
+            listed
+              .filter((entry) => entry.kind === 'unknown')
+              .map((entry) =>
+                inTurn(async () => {
+                  entry.kind = await statName(calls, folder, entry.name).then((facts) => facts.kind, () => 'other' as const)
+                }),
+              ),
+          )
           return listed
         } finally {
           await calls.close(folder)
@@ -713,13 +758,21 @@ export class LocalFileOps implements StoreFileOps {
       if (code === 'EXDEV') throw new WorkspaceFileError('not-found')
       return fromFsError(error)
     }
-    return entries
-      .filter((entry) => entry.kind === 'file' || entry.kind === 'directory')
-      .map((entry) => ({
-        name: entry.name,
-        path: rel === '' ? entry.name : `${rel}/${entry.name}`,
-        kind: entry.kind as 'file' | 'directory',
-      }))
+  }
+
+  /**
+   * The names in a directory that are regular files, or whose kind the storage does not say. Network
+   * storage can leave the kind of nearly every entry unsaid, and `list` then looks at each of those: one
+   * look per entry, for a directory of tens of thousands. This asks for none. It is for a caller that
+   * looks at each file it takes in anyway, and so loses nothing by a name that turns out to be a link or
+   * a directory. A name whose kind the storage did say is here only when it is a regular file.
+   */
+  async listPossibleFileNames(dir: string): Promise<string[]> {
+    const beneath = await this.beneath()
+    if (!beneath) return (await this.list(dir)).filter((entry) => entry.kind === 'file').map((entry) => entry.name)
+    return (await this.folderEntries(beneath, dir, false))
+      .filter((entry) => entry.kind === 'file' || entry.kind === 'unknown')
+      .map((entry) => entry.name)
   }
 
   async stat(workspacePath: string): Promise<FileStat | null> {
@@ -1022,6 +1075,8 @@ export class LocalFileOps implements StoreFileOps {
       const { calls } = beneath
       // Non-blocking, so a named pipe at the name with nobody reading it is refused instead of waited on.
       const flags = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | fs.constants.O_NONBLOCK
+      // False once bytes are on their way: an append made again would be there twice.
+      let appending = false
       await appendSerialized(abs, () =>
         this.inRootForWrite(root, async (held) => {
           let fd: number
@@ -1036,11 +1091,12 @@ export class LocalFileOps implements StoreFileOps {
           try {
             // Appended to a file only: never to a pipe or a device node the agent left at the name.
             if (!(await fstatOf(fd)).isFile()) throw new WorkspaceFileError('not-a-file')
+            appending = true
             await writeBuffer(fd, data)
           } finally {
             await calls.close(fd)
           }
-        }),
+        }, () => !appending),
       ).catch(fromConfinedWriteError)
       return
     }

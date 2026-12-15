@@ -7,6 +7,7 @@ import { maxBoundParameters } from '@shared/lib/db/bound-parameters'
 import { serializeByKey } from '@shared/lib/utils/keyed-queue'
 import { userSettings } from '@shared/lib/db/schema'
 import { getSettings } from '@shared/lib/config/settings'
+import { personalVoicesSchema, voiceRouting, type VoiceSettings } from '@shared/lib/voice/routing'
 import { ttsSpeedSchema } from '@shared/lib/voice/tts-preferences'
 import { experimentEnabled, isKnownExperiment, type ExperimentId } from '@shared/lib/experiments'
 
@@ -124,7 +125,8 @@ export const agentFolderSettingsWriteSchema = z.object({
  */
 const userVoiceSettingsSchema = z
   .object({
-    ttsVoice: z.string().min(1).optional().catch(undefined),
+    // One pick per connection: the voice a person hears is the one for the connection reading aloud.
+    ttsVoices: personalVoicesSchema.optional().catch(undefined),
     ttsSpeed: ttsSpeedSchema.optional().catch(undefined),
     holdSound: z.boolean().optional().catch(undefined),
     userMusic: z.boolean().optional().catch(undefined),
@@ -148,6 +150,7 @@ export type UserVoiceSettingsWrite = NonNullable<z.infer<typeof userVoiceSetting
 
 export const userSettingsSchema = z.object({
   theme: z.enum(['system', 'light', 'dark']).default('system'),
+  avatarAddonsEnabled: z.boolean().default(true),
   notifications: notificationSettingsSchema.default({
     enabled: true,
     sessionComplete: true,
@@ -240,6 +243,15 @@ export const userSettingsSchema = z.object({
 })
 
 export type UserSettingsData = z.infer<typeof userSettingsSchema>
+
+/**
+ * What `GET`/`PUT /api/user-settings` answer: the person's voice on the
+ * connection that reads aloud now (`ttsVoice`), in place of the stored
+ * per-connection picks. The renderer and the iOS app read this shape.
+ */
+export type UserSettingsResponse = Omit<UserSettingsData, 'voice'> & {
+  voice?: Omit<NonNullable<UserSettingsData['voice']>, 'ttsVoices'> & { ttsVoice?: string }
+}
 /** What a write may carry: the stored shape, except the voice may be unset with null. */
 export type UserSettingsWrite = Omit<Partial<UserSettingsData>, 'voice'> & { voice?: Partial<UserVoiceSettingsWrite> }
 
@@ -374,23 +386,29 @@ async function initialUserSettings(userId: string): Promise<UserSettingsData> {
 function mergeVoice(
   current: UserSettingsData['voice'],
   patch: Partial<UserVoiceSettingsWrite>,
+  voice?: VoiceSettings,
 ): UserSettingsData['voice'] {
   const { ttsVoice, ...rest } = patch
   const merged = { ...current, ...rest }
-  if (ttsVoice === null) delete merged.ttsVoice
-  else if (ttsVoice !== undefined) merged.ttsVoice = ttsVoice
+  if (ttsVoice !== undefined) {
+    const { tts } = voiceRouting(voice)
+    const picks = { ...current?.ttsVoices }
+    if (tts && ttsVoice === null) delete picks[tts]
+    else if (tts && ttsVoice) picks[tts] = ttsVoice
+    merged.ttsVoices = picks
+  }
   return merged
 }
 
 /** Deep merge the nested groups if provided. */
-function mergeSettings(current: UserSettingsData, partial: UserSettingsWrite): UserSettingsData {
+function mergeSettings(current: UserSettingsData, partial: UserSettingsWrite, voice?: VoiceSettings): UserSettingsData {
   return userSettingsSchema.parse({
     ...current,
     ...partial,
     notifications: partial.notifications
       ? { ...current.notifications, ...partial.notifications }
       : current.notifications,
-    voice: partial.voice ? mergeVoice(current.voice, partial.voice) : current.voice,
+    voice: partial.voice ? mergeVoice(current.voice, partial.voice, voice) : current.voice,
     experiments: partial.experiments
       ? { ...current.experiments, ...partial.experiments }
       : current.experiments,
@@ -423,6 +441,7 @@ async function compareAndSetUserSettings(
   userId: string,
   partial: UserSettingsWrite
 ): Promise<UserSettingsData> {
+  const voice = partial.voice?.ttsVoice !== undefined ? (await getSettings()).voice : undefined
   for (let attempt = 0; attempt < MAX_UPDATE_ATTEMPTS; attempt++) {
     const row = await db
       .select({ settings: userSettings.settings })
@@ -430,7 +449,7 @@ async function compareAndSetUserSettings(
       .where(eq(userSettings.userId, userId))
       .get()
     const current = (row && parseStoredSettings(row.settings)) ?? (await initialUserSettings(userId))
-    const validated = mergeSettings(current, partial)
+    const validated = mergeSettings(current, partial, voice)
     const json = JSON.stringify(validated)
     const now = new Date()
     const result = row

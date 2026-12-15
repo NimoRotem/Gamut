@@ -1,4 +1,5 @@
-import { useTurnAgentCalls } from '@renderer/hooks/use-turn-agent-calls'
+import { useAgentWaitActivity, useWaitedOnAgentCalls } from '@renderer/hooks/use-waited-on-agent-calls'
+import { useSession } from '@renderer/hooks/use-sessions'
 import { useSessionTray } from '@renderer/context/session-tray-context'
 import { useSessionSubagents } from '@renderer/hooks/use-session-subagents'
 
@@ -80,7 +81,10 @@ export function AgentActivityIndicator({ sessionId, agentSlug }: AgentActivityIn
     (pendingUserRequests ?? []).some((r) => r.blocking && !r.autoApproved)
   const { data: messages } = useMessages(sessionId, agentSlug)
 
-  const agentCalls = useTurnAgentCalls(messages, agentSlug, sessionId, isActive)
+  // The agents it waits on keep the card up, whichever turn invoked them: one row per session.
+  const { data: session } = useSession(sessionId, agentSlug)
+  const waitedOnCalls = useWaitedOnAgentCalls(messages, agentSlug, session?.waitingOn)
+  const shown = isActive || waitedOnCalls.length > 0
 
   // Use activeStartTime from SSE (set when session_active fires) as primary source.
   // Falls back to last persisted user message timestamp (for page refresh recovery).
@@ -98,6 +102,8 @@ export function AgentActivityIndicator({ sessionId, agentSlug }: AgentActivityIn
   }, [activeStartTime, messages])
 
   const elapsed = useElapsedTimer(isActive ? timerStartTime : null)
+  const activeTurn = isActive ? JSON.stringify([agentSlug, sessionId, timerStartTime?.getTime()]) : null
+  const agentCalls = useAgentWaitActivity(waitedOnCalls, activeTurn)
 
   const { data: subagents } = useSessionSubagents(agentSlug, sessionId)
   const subagentRows: ActivitySubagentItem[] = (subagents?.entries ?? []).filter(entry => entry.activeSubagent || entry.waitingForChildren).map(entry => ({
@@ -140,7 +146,7 @@ export function AgentActivityIndicator({ sessionId, agentSlug }: AgentActivityIn
   }
 
   // Don't render if not active
-  if (!isActive) {
+  if (!shown) {
     return null
   }
 
@@ -151,6 +157,7 @@ export function AgentActivityIndicator({ sessionId, agentSlug }: AgentActivityIn
     apiRetry,
     isThinking,
     activeForm: activeItem?.activeForm ?? null,
+    waitingFor: isActive ? undefined : waitedOnCalls.map((call) => call.name),
   })
 
   return (

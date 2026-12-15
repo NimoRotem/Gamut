@@ -21,6 +21,7 @@ import {
   user,
 } from '../db/schema'
 import { getSettings, mutateSettings, type AppSettings } from '../config/settings'
+import { captureException } from '../error-reporting'
 import { isAuthMode } from '../auth/mode'
 import {
   createLlmProvider,
@@ -307,7 +308,8 @@ export async function saveConnection(
   return mutateConnections(async () => {
     const { input, previous, config, catalog, modelOverrides, oauthLogin } = await prepareConnection(raw, viewer, id)
     const llmProviderId = id ?? randomUUID()
-    const root = await resolveGlobalSelection()
+    const settings = await getSettings()
+    const root = await resolveGlobalSelection(undefined, settings)
     const storedAuto = input.autoModels && autoModelsToStore(input.provider, storedAutoModelsSchema.parse(input.autoModels))
     const autoModels = input.autoModels ? (storedAuto ? JSON.stringify(storedAuto) : null) : previous?.autoModels ?? null
     if (
@@ -353,7 +355,33 @@ export async function saveConnection(
       throw error
     }
     if (claim) await consumeOAuthLogin(claim)
+    if (input.userId === null && !settings.llmDefault && !root) {
+      // The connection is already saved. If this write fails, keep it available
+      // for manual selection and avoid reporting a failed connection save.
+      await initializeGlobalDefault(llmProviderId, previous, settings).catch(error => {
+        captureException(error, { tags: { area: 'llm-connections', op: 'initialize-default' } })
+      })
+    }
     return llmProviderId
+  })
+}
+
+function initialDefaultForConnection(row: ConnectionRow, settings: AppSettings) {
+  const provider = providerForConnection(row)
+  // A first app default also has to cover summaries without a separate provider.
+  if (!provider.supportsDirectApi || !provider.apiKeyStatusFrom(settings).isConfigured) return null
+  return defaultSelectionForConnection(row, 'agent', settings, { provider })
+}
+
+async function initializeGlobalDefault(id: string, previous: ConnectionRow | null, settings: AppSettings): Promise<void> {
+  if (previous && initialDefaultForConnection(previous, settings)) return
+  const rows = await db.select().from(llmConnections).where(isNull(llmConnections.userId)).all()
+  const row = rows.find(connection => connection.id === id)
+  const selection = row && initialDefaultForConnection(row, settings)
+  if (!selection || rows.some(connection => connection.id !== id && initialDefaultForConnection(connection, settings))) return
+  await mutateSettings((draft) => {
+    if (draft.llmDefault) return false
+    draft.llmDefault = { llmProviderId: id, model: selection.model }
   })
 }
 

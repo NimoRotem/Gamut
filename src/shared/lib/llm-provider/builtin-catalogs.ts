@@ -781,13 +781,28 @@ const PLATFORM_EXTRA_MODELS: ModelDefinition[] = [
     label: 'GPT-6.2 Astra',
     blurb: 'OpenAI frontier, served via Platform',
     ...GPT_ASTRA,
-    isLatest: true,
     supportedEfforts: ALL_EFFORTS,
     // OpenAI has no Flex tier for GPT-6.2.
     supportedSpeeds: PRIORITY_ONLY_SPEEDS,
     ...PLATFORM_RESPONSES_WEB,
     pricing: pricingFor('gpt-6.2-astra'),
     // OpenAI API context window (developers.openai.com/api/docs/models/gpt-6.2-astra).
+    contextWindow: 1_050_000,
+    longContextPriceCliff: GPT_LONG_CONTEXT_CLIFF,
+    promptHints: GPT_TOOL_USE_PROMPT_HINTS,
+  },
+  {
+    id: 'gpt-6.3-astra',
+    label: 'GPT-6.3 Astra',
+    blurb: 'OpenAI frontier, served via Platform',
+    ...GPT_ASTRA,
+    isLatest: true,
+    supportedEfforts: ALL_EFFORTS,
+    // OpenAI has no Flex tier for GPT-6.3 Astra.
+    supportedSpeeds: PRIORITY_ONLY_SPEEDS,
+    ...PLATFORM_RESPONSES_WEB,
+    pricing: pricingFor('gpt-6.3-astra'),
+    // OpenAI API context window (developers.openai.com/api/docs/models/gpt-6.3-astra).
     contextWindow: 1_050_000,
     longContextPriceCliff: GPT_LONG_CONTEXT_CLIFF,
     promptHints: GPT_TOOL_USE_PROMPT_HINTS,

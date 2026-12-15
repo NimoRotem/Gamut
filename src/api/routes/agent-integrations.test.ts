@@ -33,7 +33,8 @@ vi.mock('@shared/lib/auth/config', () => ({ getCurrentUserId: () => 'owner' }))
 vi.mock('@shared/lib/services/audit-log-service', () => ({ logAuditEvent: vi.fn() }))
 vi.mock('@shared/lib/error-reporting', () => ({ captureException: vi.fn() }))
 const manager = vi.hoisted(() => ({ getConnector: vi.fn(), isIntegrationConnected: vi.fn(() => false), integrationTransport: () => null,
-  addIntegration: vi.fn(), pauseIntegration: vi.fn(), resumeIntegration: vi.fn(), removeIntegration: vi.fn(), clearSessionById: vi.fn(), integrationCreated: vi.fn() }))
+  addIntegration: vi.fn(), pauseIntegration: vi.fn(), resumeIntegration: vi.fn(), removeIntegration: vi.fn(), clearSessionById: vi.fn(), integrationCreated: vi.fn(),
+  finishWaitingSetup: vi.fn(), awaitSetup: vi.fn() }))
 vi.mock('@shared/lib/agent-integrations/agent-integration-manager', () => ({ agentIntegrationManager: manager }))
 const cleanup = vi.hoisted(() => vi.fn())
 vi.mock('@shared/lib/agent-integrations/registry', async importOriginal => {
@@ -235,7 +236,7 @@ describe('shared integration API', () => {
     expect(cleanup).toHaveBeenCalledWith(expect.objectContaining({ id, provider: 'linear' }))
     expect(await getAgentIntegration(id)).toBeNull()
   })
-  it('records denied OAuth and exposes reconnect needed in the shared detail and list APIs', async () => {
+  it('records denied OAuth on a first setup as unfinished in the list, with the failure kept for the dialog', async () => {
     const start = await app.request(`/api/agent-integrations/${id}/authorize`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
     expect(start.status).toBe(200)
     const { url } = await start.json()
@@ -243,9 +244,9 @@ describe('shared integration API', () => {
     const cancelled = await app.request(`/api/agent-integrations/linear/callback?state=${state}&error=access_denied`)
     expect(cancelled.status).toBe(400)
     const detail = await (await app.request(`/api/agent-integrations/${id}`)).json()
-    expect(detail).toMatchObject({ reconnectRequired: true, hasCredentials: false, linear: { authorizationState: 'reconnect_needed' } })
+    expect(detail).toMatchObject({ reconnectRequired: false, hasCredentials: false, linear: { authorizationState: 'reconnect_needed' } })
     const rows = await (await app.request('/api/agent-integrations/agents/agent')).json()
-    expect(rows[0].reconnectRequired).toBe(true)
+    expect(rows[0].reconnectRequired).toBe(false)
     const retry = await app.request(`/api/agent-integrations/${id}/authorize`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
     expect(retry.status).toBe(200)
     expect((await retry.json()).url).not.toBe(url)
@@ -282,6 +283,20 @@ describe('shared integration API', () => {
     expect(captureException).not.toHaveBeenCalled()
     expect(manager.resumeIntegration).not.toHaveBeenCalled()
     expect(fetch).toHaveBeenCalledTimes(failure === 'rejected-code' ? 1 : 0)
+  })
+
+  it('checks a waiting setup now for whoever manages it, without reporting a provider outage', async () => {
+    const check = () => app.request(`/api/agent-integrations/${id}/finish-setup`, { method: 'POST' })
+    auth.role = 'user'
+    expect((await check()).status).toBe(403)
+    auth.role = 'owner'
+    const response = await check()
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ id, provider: 'linear' })
+    expect(manager.finishWaitingSetup).toHaveBeenCalledWith(id)
+    manager.finishWaitingSetup.mockRejectedValueOnce(new Error('GitHub request failed (503)'))
+    expect((await check()).status).toBe(502)
+    expect(captureException).not.toHaveBeenCalled()
   })
 
   it('keeps successful authorization when the initial connection fails transiently', async () => {

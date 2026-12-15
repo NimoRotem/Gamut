@@ -32,6 +32,8 @@ import { useUnreadNotificationCount } from '@renderer/hooks/use-notifications'
 import { usePlatformUnreadCount } from '@renderer/hooks/use-platform-notifications'
 import { useUserSettings } from '@renderer/hooks/use-user-settings'
 import { WEBHOOK_RELAY_QUERY_KEY } from '@renderer/hooks/use-webhook-relay'
+import { VOICE_CONNECTIONS_QUERY_KEY } from '@renderer/hooks/use-voice-connections'
+import { VOICE_CONNECTIONS_CHANGED } from '@shared/lib/voice/connection-types'
 import {
   agentDetailQueryKeys,
   applyDashboardRuntimeStatus,
@@ -45,6 +47,8 @@ import {
   updateAgentRuntimeCache,
   type SessionStatusPatch,
 } from '@renderer/lib/agent-cache'
+import { agentPresenceQueryKey } from '@renderer/hooks/use-presence'
+import { PRESENCE_CHANGED_EVENT, presenceChangedEventSchema } from '@shared/lib/presence/presence-schema'
 import { createInvalidationCoalescer } from '@renderer/lib/invalidation-coalescer'
 import type { UserSettingsData } from '@shared/lib/services/user-settings-service'
 import {
@@ -335,6 +339,7 @@ export function GlobalNotificationHandler() {
                 query.queryKey.includes(change.agentSlug) || (!!activeSlug && activeId === change.agentSlug && query.queryKey.includes(activeSlug)) }
               void queryClient.cancelQueries(revokedQueries).then(() => queryClient.removeQueries(revokedQueries))
             } else {
+              queryClient.invalidateQueries({ queryKey: agentPresenceQueryKey(change.agentSlug) })
               queryClient.invalidateQueries({ queryKey: ['agent-members', change.agentSlug] })
               queryClient.invalidateQueries({ queryKey: ['agent-invite-candidates', change.agentSlug] })
               queryClient.invalidateQueries({ queryKey: ['inbound-x-agent', change.agentSlug] })
@@ -347,6 +352,14 @@ export function GlobalNotificationHandler() {
             break
           }
 
+          case PRESENCE_CHANGED_EVENT: {
+            // A hint, then a refetch, like agent_members_changed. Coalesced:
+            // several people arriving or leaving within the delay cost one read.
+            const parsed = presenceChangedEventSchema.safeParse(data)
+            if (parsed.success) confirmations.invalidate(agentPresenceQueryKey(parsed.data.agentSlug), { exact: true })
+            break
+          }
+
           case 'notifications_changed': {
             const parsed = notificationChangeSchema.safeParse(data)
             if (!parsed.success || parsed.data.sourceClientId === notificationClientId(queryClient)) break
@@ -356,6 +369,13 @@ export function GlobalNotificationHandler() {
 
           case 'session_mention_withdrawn': {
             invalidateNotificationCaches(queryClient, typeof data.agentSlug === 'string' ? data.agentSlug : undefined)
+            break
+          }
+
+          case VOICE_CONNECTIONS_CHANGED: {
+            // A voice model download moved on, or a model landed or went (`capabilities`).
+            queryClient.invalidateQueries({ queryKey: VOICE_CONNECTIONS_QUERY_KEY })
+            if (data.capabilities) queryClient.invalidateQueries({ queryKey: ['voice-configured'] })
             break
           }
 
@@ -729,8 +749,8 @@ export function GlobalNotificationHandler() {
           }
 
           case 'session_updated': {
-            // A pending wake can be created, cancelled or fired while viewing
-            // another session. Update the sidebar and any cached session detail.
+            // Wakes and waits can change while viewing another session.
+            // Update the sidebar and any cached session detail.
             const agentSlug = data.agentSlug as string | undefined
             const sessionId = data.sessionId as string | undefined
             if (agentSlug) {

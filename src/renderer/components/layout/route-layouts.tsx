@@ -4,6 +4,7 @@ import { DialogProvider } from '@renderer/context/dialog-context'
 import { ModelAvailabilityActionProvider } from '@renderer/context/model-availability-action-context'
 import { UpdateStatusProvider } from '@renderer/context/update-status-context'
 import { UpdateToastNotifier } from '@renderer/components/update-toast-notifier'
+import { AvatarAddonsProvider } from '@renderer/components/agents/agent-avatar/avatar-addons'
 import { AppSidebar } from '@renderer/components/layout/app-sidebar'
 import { WindowControls } from '@renderer/components/layout/window-controls'
 import { ContainerSetupHandler } from '@renderer/components/settings/container-setup-handler'
@@ -12,6 +13,8 @@ import { CmdHintProvider } from '@renderer/context/cmd-hint-context'
 import { MenuCommandHandler } from '@renderer/components/menu-command-handler'
 import { PackageImportHandler } from '@renderer/components/package-import-handler'
 import { HistoryNavigationHandler } from '@renderer/components/history-navigation-handler'
+import { PresenceHeartbeat } from '@renderer/hooks/use-presence'
+import { PresenceDetailsProvider } from '@renderer/hooks/use-presence-details'
 import { GlobalNotificationHandler } from '@renderer/components/notifications/global-notification-handler'
 import { AgentStatusPush } from '@renderer/components/notifications/agent-status-push'
 import { SignupHandoffConsumer } from '@renderer/components/signup-handoff-consumer'
@@ -166,41 +169,48 @@ function RootLayoutContent() {
       <ModelAvailabilityActionProvider>
         <UpdateStatusProvider>
           <OnboardingProvider>
-            {/* Real-time + native-nav handlers live HERE (root, above the
-                shell⇄settings switch) so they stay mounted while /settings is open.
-                The /settings route replaces the whole shell, so handlers mounted
-                inside the shell would unmount on open — dropping the notification
-                SSE + OS popups, the container-setup stream, and any native
-                menu/tray command fired while in settings. MenuCommandHandler also
-                drains the window-closed menu-command queue (SUP-264). All only need
-                useNavigate / useDialogs / useUser / useUserSettings — available at
-                the root route. */}
-            {/* A leaf, not a hook call up top: the title follows the current
-                agent, session and streaming flag, which change several times a
-                chat turn and would re-render this whole layout each time. */}
-            <DocumentTitle />
-            <MenuCommandHandler />
-            <PackageImportHandler />
-            <HistoryNavigationHandler />
-            <GlobalNotificationHandler />
-            <AgentStatusPush />
-            <ContainerSetupHandler />
-            <WindowControls />
-            <UpdateToastNotifier />
-            {/* Rendered here (inside the router) so it can use useNavigate. */}
-            <SearchDialogMount />
-            {/* Above the wizard ternary: the wizard replaces the outlet, so a
-                consumer inside the outlet may never commit an effect. */}
-            {/* Not on the consent page: an OAuth request carries `prompt=consent`,
-                which is not the signup handoff's `?prompt=` and must not be read as one. */}
-            {!standalone && <SignupHandoffConsumer />}
-            {wizardOpen && !standalone ? (
-              <Suspense fallback={null}>
-                <GettingStartedWizard agentOnly={wizardAgentOnly} onClose={() => setWizardOpen(false)} />
-              </Suspense>
-            ) : (
-              <Outlet />
-            )}
+            {/* Around both the heartbeat and the pages: a page adds details to its tab's report (docs/presence.md). */}
+            <PresenceDetailsProvider>
+              {/* Real-time + native-nav handlers live HERE (root, above the
+                  shell⇄settings switch) so they stay mounted while /settings is open.
+                  The /settings route replaces the whole shell, so handlers mounted
+                  inside the shell would unmount on open — dropping the notification
+                  SSE + OS popups, the container-setup stream, and any native
+                  menu/tray command fired while in settings. MenuCommandHandler also
+                  drains the window-closed menu-command queue (SUP-264). All only need
+                  useNavigate / useDialogs / useUser / useUserSettings — available at
+                  the root route. */}
+              {/* A leaf, not a hook call up top: the title follows the current
+                  agent, session and streaming flag, which change several times a
+                  chat turn and would re-render this whole layout each time. */}
+              <DocumentTitle />
+              <MenuCommandHandler />
+              <PackageImportHandler />
+              <HistoryNavigationHandler />
+              <GlobalNotificationHandler />
+              {/* Tells the server where in the app this tab is (docs/presence.md). */}
+              <PresenceHeartbeat />
+              <AgentStatusPush />
+              <ContainerSetupHandler />
+              <WindowControls />
+              <UpdateToastNotifier />
+              <AvatarAddonsProvider enabled={userSettings?.avatarAddonsEnabled}>
+                {/* Rendered here (inside the router) so it can use useNavigate. */}
+                <SearchDialogMount />
+                {/* Above the wizard ternary: the wizard replaces the outlet, so a
+                    consumer inside the outlet may never commit an effect. */}
+                {/* Not on the consent page: an OAuth request carries `prompt=consent`,
+                    which is not the signup handoff's `?prompt=` and must not be read as one. */}
+                {!standalone && <SignupHandoffConsumer />}
+                {wizardOpen && !standalone ? (
+                  <Suspense fallback={null}>
+                    <GettingStartedWizard agentOnly={wizardAgentOnly} onClose={() => setWizardOpen(false)} />
+                  </Suspense>
+                ) : (
+                  <Outlet />
+                )}
+              </AvatarAddonsProvider>
+            </PresenceDetailsProvider>
           </OnboardingProvider>
         </UpdateStatusProvider>
       </ModelAvailabilityActionProvider>

@@ -48,7 +48,7 @@ vi.mock('@renderer/components/agents/create-agent-form', () => ({
   },
 }))
 
-import { CreateAgentContinueButton, CreateAgentSkipButton, CreateAgentStep } from './create-agent-step'
+import { CreateAgentChrome, CreateAgentContinueButton, CreateAgentSkipButton, CreateAgentStep } from './create-agent-step'
 import { useCreateAgentFlow, type CreationOptions } from '@renderer/hooks/use-create-agent-flow'
 
 /** The step plus the corner's Skip and the bottom row's Continue, as the create screen and wizard lay them out. */
@@ -222,5 +222,46 @@ describe('CreateAgentStep', () => {
     expect(navigate).toHaveBeenCalledWith({ to: '/agents/$slug', params: { slug: 'scout-id' }, replace: true })
     expect(formSubmit).not.toHaveBeenCalled()
     expect(create).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('CreateAgentChrome: Esc', () => {
+  function renderChrome(onClose?: () => void) {
+    return render(
+      <CreateAgentChrome data-testid="chrome" footer={null} onClose={onClose}>
+        <input data-testid="name" />
+      </CreateAgentChrome>,
+    )
+  }
+
+  it('closes the screen, as the X does', async () => {
+    const onClose = vi.fn()
+    renderChrome(onClose)
+    await userEvent.keyboard('{Escape}')
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes from the name field too', async () => {
+    const onClose = vi.fn()
+    renderChrome(onClose)
+    await userEvent.type(screen.getByTestId('name'), 'Scout{Escape}')
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves Esc to an open dialog or menu', async () => {
+    const onClose = vi.fn()
+    renderChrome(onClose)
+    const menu = document.createElement('div')
+    menu.setAttribute('role', 'menu')
+    document.body.append(menu)
+    await userEvent.keyboard('{Escape}')
+    menu.remove()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('does nothing without an X (the onboarding wizard)', async () => {
+    renderChrome(undefined)
+    expect(screen.queryByTestId('create-agent-close')).toBeNull()
+    await userEvent.keyboard('{Escape}')
   })
 })

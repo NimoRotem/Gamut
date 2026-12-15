@@ -1,7 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import * as tar from 'tar'
 import pLimit from 'p-limit'
 import ignore from 'ignore'
 import { background } from '@shared/lib/background'
@@ -9,6 +8,7 @@ import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
 import { errnoCode } from '@shared/lib/agent-actor/local-file-ops'
 import { readJsonFileStrict, writeJsonFileAtomic } from '@shared/lib/utils/file-storage'
+import { extractGzipTar } from '@shared/lib/utils/archive-extraction'
 import { LocalMountableVolume } from './local-mountable-volume'
 import type { VolumeEntry, VolumeFile } from './base-mountable-volume'
 import type { VolumeAttention } from '@shared/lib/types/mount'
@@ -771,11 +771,9 @@ export class GithubSync {
       if (!response.body) throw new VolumeError('GitHub returned an empty archive.', 503)
       const root = this.volume.config.path
       const strip = 1 + (root ? root.split('/').length : 0)
-      await tar.extract({
-        input: response.body,
+      await extractGzipTar(response.body, {
         cwd: destination,
         strip,
-        strict: true,
         filter: (name, entry) => {
           if (this.removed) return false
           const repositoryPath = name.split('/').slice(1).join('/').replace(/\/$/, '')

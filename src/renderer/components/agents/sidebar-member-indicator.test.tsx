@@ -44,13 +44,13 @@ describe('SidebarMemberIndicator', () => {
     render(<SidebarMemberIndicator {...props} />)
     fireEvent.click(screen.getByRole('button', { name: '6 members of Shared Agent' }))
     if (canInvite) {
-      expect(screen.getByRole('button', { name: 'Invite' })).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Add Members' })).toBeVisible()
       expect(vi.mocked(AgentSharePopover).mock.calls[0]?.[0]).toEqual(expect.objectContaining({
         agentSlug: props.agentSlug,
         agentName: props.agentName,
       }))
     } else {
-      expect(screen.queryByRole('button', { name: 'Invite' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Add Members' })).toBeNull()
       expect(AgentSharePopover).not.toHaveBeenCalled()
     }
   })
@@ -58,8 +58,8 @@ describe('SidebarMemberIndicator', () => {
   it.each([
     { count: 3, faces: 3, overflow: null },
     { count: 4, faces: 4, overflow: null },
-    { count: 5, faces: 3, overflow: '5' },
-    { count: 6, faces: 3, overflow: '6' },
+    { count: 5, faces: 3, overflow: '+2' },
+    { count: 6, faces: 3, overflow: '+3' },
   ])('represents a $count-member team within four circles', ({ count, faces, overflow }) => {
     roster(members.slice(0, count))
     render(<SidebarMemberIndicator {...props} memberCount={count} />)
@@ -69,6 +69,7 @@ describe('SidebarMemberIndicator', () => {
     if (overflow) expect(total).toHaveTextContent(overflow)
     else expect(total).toBeNull()
     fireEvent.click(trigger)
+    expect(screen.getByTestId('sidebar-members-total-shared-agent')).toHaveTextContent(`${count} members`)
     expect(screen.getAllByRole('listitem')).toHaveLength(count)
     expect(screen.getByText(`person-${count - 1}@example.test`)).toBeInTheDocument()
     expect(within(screen.getByRole('dialog')).queryByRole('button')).toBeNull()
@@ -80,9 +81,17 @@ describe('SidebarMemberIndicator', () => {
     const faces = within(trigger).getAllByRole('img', { hidden: true })
     expect(faces).toHaveLength(4)
     expect(faces[0]).toHaveStyle({ width: '24px' })
-    expect(within(trigger).getByTestId('agent-members-count-shared-agent')).toHaveTextContent('6')
+    expect(within(trigger).getByTestId('agent-members-count-shared-agent')).toHaveTextContent('+2')
     fireEvent.click(trigger)
     expect(screen.getByTestId('agent-members-list-shared-agent')).toBeInTheDocument()
+  })
+
+  it('keeps a lone member out of the sidebar but shows it standalone', () => {
+    roster(members.slice(0, 1))
+    const { rerender } = render(<SidebarMemberIndicator {...props} memberCount={1} />)
+    expect(screen.queryByRole('button')).toBeNull()
+    rerender(<SidebarMemberIndicator {...props} memberCount={1} standalone />)
+    expect(within(screen.getByRole('button', { name: '1 member of Shared Agent' })).getAllByRole('img', { hidden: true })).toHaveLength(1)
   })
 
   it('keeps the first roster open when pressing Invite blurs the avatar trigger', () => {
@@ -90,7 +99,7 @@ describe('SidebarMemberIndicator', () => {
     render(<SidebarMemberIndicator {...props} />)
     const trigger = screen.getByRole('button', { name: '6 members of Shared Agent' })
     fireEvent.focus(trigger)
-    const invite = screen.getByRole('button', { name: 'Invite' })
+    const invite = screen.getByRole('button', { name: 'Add Members' })
     fireEvent.pointerDown(invite)
     fireEvent.blur(trigger, { relatedTarget: null })
     expect(screen.getByRole('dialog')).toBeVisible()
@@ -103,12 +112,24 @@ describe('SidebarMemberIndicator', () => {
     const { rerender } = render(<SidebarMemberIndicator {...props} maxFaces={1} />)
     const trigger = screen.getByRole('button', { name: '6 members of Shared Agent' })
     expect(within(trigger).queryAllByRole('img', { hidden: true })).toHaveLength(0)
-    expect(within(trigger).getByTestId('sidebar-members-count-shared-agent')).toHaveTextContent('6')
+    // No face is drawn, so the circle is the count itself, not "+6".
+    expect(within(trigger).getByTestId('sidebar-members-count-shared-agent')).toHaveTextContent(/^6$/)
     fireEvent.click(trigger)
     rerender(<SidebarMemberIndicator {...props} maxFaces={4} />)
     expect(within(trigger).getAllByRole('img', { hidden: true })).toHaveLength(3)
-    expect(within(trigger).getByTestId('sidebar-members-count-shared-agent')).toHaveTextContent('6')
+    expect(within(trigger).getByTestId('sidebar-members-count-shared-agent')).toHaveTextContent('+3')
     expect(screen.getAllByRole('listitem')).toHaveLength(6)
+  })
+
+  it.each([
+    { state: 'loading', isLoading: true, isError: false },
+    { state: 'failed', isLoading: false, isError: true },
+  ])('shows the bare member count, not "+N", while the members are $state', ({ isLoading, isError }) => {
+    roster(undefined, { isLoading, isError })
+    render(<SidebarMemberIndicator {...props} memberCount={3} />)
+    const count = screen.getByTestId('sidebar-members-count-shared-agent')
+    expect(count).toHaveTextContent(/^3$/)
+    expect(count).not.toHaveAttribute('title')
   })
 
   it('shows loading state and fills an already-open roster when members arrive', () => {

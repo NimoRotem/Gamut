@@ -1904,16 +1904,21 @@ describe('useMessageStream', () => {
     expect(result.current.browserActive).toBe(false)
   })
 
-  it('refreshes the open session when a wake is scheduled during its first detail read', async () => {
+  const wait = { waitId: 'wait-1', agentSlug: 'helper', sessionId: 'child', openedAt: '2026-12-07T22:33:00Z' }
+  it.each([
+    { change: 'a wake is scheduled', before: {}, after: { pendingWakeTaskId: 'wake-1', pendingWakeAt: '2026-12-07T22:33:00Z' } },
+    { change: 'a wait opens', before: { waitingOn: [] }, after: { waitingOn: [wait] } },
+    { change: 'a wait closes', before: { waitingOn: [wait] }, after: { waitingOn: [] } },
+  ])('refreshes the open session when $change during its first detail read', async ({ before, after }) => {
     const { useMessageStream } = await getHookModule()
     const wrapper = createWrapper()
     const lists = seedSessionLists(wrapper.queryClient, false)
-    const beforeWake = { id: 'session-1' }
-    const afterWake = { ...beforeWake, pendingWakeTaskId: 'wake-1', pendingWakeAt: '2026-12-07T22:33:00Z' }
-    let finishOldRead!: (session: typeof beforeWake) => void
+    const beforeChange = { id: 'session-1', ...before }
+    const afterChange = { id: 'session-1', ...after }
+    let finishOldRead!: (session: typeof beforeChange) => void
     const readDetail = vi.fn()
       .mockImplementationOnce(() => new Promise(resolve => { finishOldRead = resolve }))
-      .mockResolvedValue(afterWake)
+      .mockResolvedValue(afterChange)
     const detail = ['session', 'session-1', 'agent-1']
     renderHook(() => {
       useMessageStream('session-1', 'agent-1')
@@ -1924,9 +1929,9 @@ describe('useMessageStream', () => {
     await act(async () => {
       MockEventSource.instances[0].simulateMessage({ type: 'session_updated' })
     })
-    await act(async () => { finishOldRead(beforeWake) })
+    await act(async () => { finishOldRead(beforeChange) })
 
-    expect(wrapper.queryClient.getQueryData(detail)).toEqual(afterWake)
+    expect(wrapper.queryClient.getQueryData(detail)).toEqual(afterChange)
     expect(lists.invalidated(lists.own)).toBe(false)
     expect(lists.invalidated(lists.other)).toBe(false)
   })
@@ -2918,6 +2923,87 @@ describe('useMessageStream', () => {
       expect(result.current.peerUserMessages).toEqual([
         { uuid: 'peer-uuid-1', content: 'Hello from Alice', sender: { id: 'u2', name: 'Alice' }, queued: true, receivedAt: expect.any(Number) },
       ])
+    })
+
+    it('updates a known writer’s last message in place, including on a repeated echo', async () => {
+      const { useMessageStream } = await getHookModule()
+      const wrapper = createWrapper()
+      const detail = ['session', 'known-writer', 'agent-1']
+      const before = { id: 'known-writer', participants: [{ id: 'u1', name: 'Sam', lastMessageId: 'older', lastWroteAt: '2026-12-08T10:00:00.000Z' }, { id: 'u2' }] }
+      const readDetail = vi.fn().mockResolvedValue(before)
+      renderHook(() => {
+        useMessageStream('known-writer', 'agent-1')
+        return useQuery({ queryKey: detail, queryFn: readDetail })
+      }, { wrapper })
+      await vi.waitFor(() => expect(wrapper.queryClient.getQueryData(detail)).toEqual(before))
+      const es = MockEventSource.instances[MockEventSource.instances.length - 1]
+      const event = { type: 'user_message', uuid: 'newer', content: 'Hello', sender: { id: 'u1' }, wroteAt: '2026-12-08T10:01:00.000Z' }
+      act(() => es.simulateMessage(event))
+      const patched = wrapper.queryClient.getQueryData(detail)
+      expect(patched).toEqual({ ...before, participants: [
+        { ...before.participants[0], lastMessageId: 'newer', lastWroteAt: event.wroteAt }, before.participants[1],
+      ] })
+      act(() => es.simulateMessage(event))
+      // A delayed echo and a lower ID at the same millisecond both lose the SQL tie-break.
+      act(() => es.simulateMessage({ ...event, uuid: 'older', wroteAt: '2026-12-08T10:00:00.000Z' }))
+      act(() => es.simulateMessage({ ...event, uuid: 'lower' }))
+      expect(wrapper.queryClient.getQueryData(detail)).toBe(patched)
+      act(() => es.simulateMessage({ ...event, uuid: 'winner' }))
+      expect(wrapper.queryClient.getQueryData(detail)).toMatchObject({
+        participants: [{ lastMessageId: 'winner', lastWroteAt: event.wroteAt }, before.participants[1]],
+      })
+      expect(readDetail).toHaveBeenCalledTimes(1)
+
+      // An older server has no authoritative timestamp.
+      act(() => es.simulateMessage({ ...event, uuid: 'unknown', wroteAt: undefined }))
+      await vi.waitFor(() => expect(readDetail).toHaveBeenCalledTimes(2))
+    })
+
+    it('rereads the session when a teammate writes, so who took part and when is current', async () => {
+      const { useMessageStream } = await getHookModule()
+      const wrapper = createWrapper()
+      const before = { id: 'peer-roster', participants: [{ id: 'u1', lastWroteAt: '2026-12-08T10:00:00Z' }] }
+      const after = { id: 'peer-roster', participants: [{ id: 'u2', lastWroteAt: '2026-12-08T10:05:00Z' }, ...before.participants] }
+      const readDetail = vi.fn().mockResolvedValueOnce(before).mockResolvedValue(after)
+      const detail = ['session', 'peer-roster', 'agent-1']
+      renderHook(() => {
+        useMessageStream('peer-roster', 'agent-1')
+        return useQuery({ queryKey: detail, queryFn: readDetail })
+      }, { wrapper })
+      await vi.waitFor(() => expect(wrapper.queryClient.getQueryData(detail)).toEqual(before))
+      const es = MockEventSource.instances[MockEventSource.instances.length - 1]
+
+      await act(async () => {
+        es.simulateMessage({ type: 'connected', isActive: true })
+        es.simulateMessage({ type: 'user_message', uuid: 'peer-uuid-9', content: 'Hello', sender: { id: 'u2', name: 'Alice' } })
+      })
+
+      await vi.waitFor(() => expect(wrapper.queryClient.getQueryData(detail)).toEqual(after))
+    })
+
+    it('does not reread the session for a message no person sent (an integration, the host)', async () => {
+      const { useMessageStream } = await getHookModule()
+      const wrapper = createWrapper()
+      const readDetail = vi.fn().mockResolvedValue({ id: 'peer-no-sender' })
+      const readMessages = vi.fn().mockResolvedValue([])
+      const detail = ['session', 'peer-no-sender', 'agent-1']
+      renderHook(() => {
+        useMessageStream('peer-no-sender', 'agent-1')
+        useQuery({ queryKey: ['messages', 'peer-no-sender'], queryFn: readMessages })
+        return useQuery({ queryKey: detail, queryFn: readDetail })
+      }, { wrapper })
+      await vi.waitFor(() => expect(readDetail).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() => expect(readMessages).toHaveBeenCalledTimes(1))
+      const es = MockEventSource.instances[MockEventSource.instances.length - 1]
+
+      await act(async () => {
+        es.simulateMessage({ type: 'connected', isActive: true })
+        es.simulateMessage({ type: 'user_message', uuid: 'slack-uuid-1', content: 'From Slack' })
+      })
+
+      // The event was handled (the thread refetched), and the session read was left alone.
+      await vi.waitFor(() => expect(readMessages.mock.calls.length).toBeGreaterThan(1))
+      expect(readDetail).toHaveBeenCalledTimes(1)
     })
 
     it('accumulates multiple peer messages and dedupes by uuid', async () => {

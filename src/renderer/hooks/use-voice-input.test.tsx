@@ -98,7 +98,7 @@ const json = (body: unknown, ok = true) => ({ ok, status: ok ? 200 : 500, json: 
  * dictation protocol, as a host from before it did: the microphone then waits
  * for the token.
  */
-function arrange(adapter: FakeAdapter, status: Record<string, unknown> = { configured: true, supportsTts: false, voices: [] }) {
+function arrange(adapter: FakeAdapter, status: Record<string, unknown> = { capabilities: { stt: true, tts: false, conversation: null }, voices: [] }) {
   api.apiFetch.mockImplementation(async (url: string) => json(url === '/api/voice/configured' ? status : TOKEN))
   stt.acquireMicStream.mockResolvedValue(stream)
   stt.createSttAdapter.mockReturnValue(adapter)
@@ -269,7 +269,7 @@ describe('useVoiceInput error reports', () => {
     stt.acquireMicStream.mockRejectedValue(new DOMException('Permission denied', 'NotAllowedError'))
     await start(hook)
 
-    expect(hook.result.current.error).toBeTruthy()
+    expect(hook.result.current.error).toEqual({ kind: 'microphone-permission' })
     expect(hook.result.current.isRecording).toBe(false)
     expect(reporting.captureRendererException).not.toHaveBeenCalled()
     expect(reporting.addRendererBreadcrumb).toHaveBeenCalledWith('dictation', 'microphone permission refused', { stage: 'capture' })
@@ -304,7 +304,7 @@ describe('useVoiceInput onDictated', () => {
 })
 
 describe('useVoiceInput instant start', () => {
-  const KNOWN = { configured: true, supportsTts: false, voices: [], sttProvider: 'openai', sttProtocol: 'openai-realtime' }
+  const KNOWN = { capabilities: { stt: true, tts: false, conversation: null }, voices: [], sttProvider: 'openai', sttProtocol: 'openai-realtime' }
 
   /** A token round-trip the test finishes by hand. */
   function holdToken() {
@@ -506,14 +506,14 @@ describe('useVoiceConversationProblem', () => {
   }
 
   it('says nothing once an engine is available', async () => {
-    const hook = renderProblem({ ok: true, status: 200, body: { configured: true, supportsTts: true, voices: [], conversationEngine: 'openai-live' } })
+    const hook = renderProblem({ ok: true, status: 200, body: { capabilities: { stt: true, tts: true, conversation: 'openai-live' }, voices: [] } })
     expect(hook.result.current).toBeNull()
     await waitFor(() => expect(api.apiFetch).toHaveBeenCalledWith('/api/voice/configured'))
     expect(hook.result.current).toBeNull()
   })
 
   it('names a host without voice', async () => {
-    const hook = renderProblem({ ok: true, status: 200, body: { configured: false, supportsTts: false, voices: [] } })
+    const hook = renderProblem({ ok: true, status: 200, body: { capabilities: { stt: false, tts: false, conversation: null }, voices: [] } })
     await waitFor(() => expect(hook.result.current).toBe('Voice is not set up on this host (Settings → Voice).'))
   })
 

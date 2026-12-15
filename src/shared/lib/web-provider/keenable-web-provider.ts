@@ -1,4 +1,3 @@
-import type { ApiKeySettings } from '../config/settings'
 import { APP_VERSION } from '../config/version'
 import { NonRetryableError } from '../utils/retry'
 import { BaseWebProvider, TransientStatusError, type WebProviderSettings } from './base-web-provider'
@@ -151,8 +150,6 @@ function isPageError(err: unknown): err is KeenableError | KeenableRetryableErro
 export class KeenableWebProvider extends BaseWebProvider {
   readonly id: WebProviderId = 'keenable'
   readonly name = 'Keenable'
-  protected readonly settingsKeyField: keyof ApiKeySettings = 'keenableApiKey'
-  protected readonly envVarName = 'KEENABLE_API_KEY'
 
   private async request(path: 'search' | 'fetch', body: unknown, settings?: WebProviderSettings): Promise<unknown> {
     const apiKey = await this.apiKeyFor(settings)
