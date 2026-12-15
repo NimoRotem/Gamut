@@ -101,26 +101,26 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
     keywords: ['Slack', 'People', 'Mentions', 'Sharing', 'Agent apps', 'Slack apps'],
   },
   {
-    id: 'users', label: 'Users', icon: 'users', group: 'App Settings',
+    id: 'agents', label: 'Agent Directory', icon: 'agents', group: 'App Settings',
     shownTo: authAdmins,
-    keywords: [
-      'Members', 'Team members', 'Invite', 'Invitations', 'Roles', 'Pending approval',
-      'Ban user', 'Reset password',
-    ],
+    keywords: ['Agents', 'All agents', 'Agent members', 'Agent access', 'Owners', 'Delete agent'],
   },
   {
-    id: 'agents', label: 'Agents', icon: 'agents', group: 'App Settings',
+    id: 'users', label: 'Members', icon: 'users', group: 'App Settings',
     shownTo: authAdmins,
-    keywords: ['Agent members', 'Agent access', 'Owners', 'All agents'],
+    keywords: [
+      'Users', 'Team members', 'Invite', 'Invitations', 'Roles', 'Pending approval',
+      'Ban member', 'Ban user', 'Reset password',
+    ],
   },
   {
     id: 'auth', label: 'Auth', icon: 'shield', group: 'App Settings',
     shownTo: authAdmins,
     keywords: [
       'Authentication', 'Security', 'Sign-up', 'Who can sign up', 'Signup mode',
-      'Social sign-in', 'Social login', 'Email and password sign-in', 'Minimum password length',
+      'Email and password sign-in', 'Email login', 'Minimum password length',
       'Sign out after idle minutes', 'Longest session', 'Max concurrent sessions',
-      'Failed sign-ins before lockout', 'Role for new users',
+      'Failed sign-ins before lockout', 'Role for new members', 'Role for new users',
       'Password policy', 'Lockout', 'Session timeout', 'Trusted origins',
       'Allowed signup domains', 'Invitation only', 'Admin approval', 'Default user role',
     ],

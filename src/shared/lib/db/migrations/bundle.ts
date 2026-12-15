@@ -971,10 +971,32 @@ export const migrationBundle: readonly MigrationMeta[] = [
   },
   {
     "sql": [
+      "ALTER TABLE `remote_mcp_servers` ADD `oauth_token_auth_method` text;",
+      "\nALTER TABLE `remote_mcp_servers` ADD `oauth_revocation_endpoint` text;",
+      "\nALTER TABLE `remote_mcp_servers` ADD `oauth_revocation_auth_method` text;",
+      "\nALTER TABLE `remote_mcp_servers` ADD `oauth_issuer` text;",
+      "\nALTER TABLE `remote_mcp_servers` ADD `oauth_pending_flow_id` text;"
+    ],
+    "bps": true,
+    "folderMillis": 1797214955834,
+    "hash": "cef34247c03f42e5c55c5ab208715d39f65b986c548866430fe51ac56c0df1cd"
+  },
+  {
+    "sql": [
+      "ALTER TABLE `remote_mcp_servers` ADD `oauth_step_up_scope` text;",
+      "\nALTER TABLE `remote_mcp_servers` ADD `oauth_requested_scope` text;",
+      "\nALTER TABLE `remote_mcp_servers` ADD `oauth_granted_scope` text;"
+    ],
+    "bps": true,
+    "folderMillis": 1797271509600,
+    "hash": "f128fe33b3e489bdfd1a75909d0a51fc98389dd52c82168fee9dc4360fa687ec"
+  },
+  {
+    "sql": [
       "CREATE INDEX `message_author_writer_latest_idx` ON `message_author` (`agent_slug`,`session_id`,`user_id`,`author_agent_slug`,\"created_at\" desc,\"id\" desc);"
     ],
     "bps": true,
-    "folderMillis": 1797222997365,
+    "folderMillis": 1797303762570,
     "hash": "850de8ac056f068be4022cec8f70a82f7b6d56376c114c9851576c512acdd788"
   }
 ]

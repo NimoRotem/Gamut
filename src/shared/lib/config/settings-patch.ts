@@ -209,7 +209,6 @@ const authSettingsPatchSchema = z.object({
   requireAdminApproval: z.boolean(),
   defaultUserRole: z.enum(['member', 'admin']),
   allowLocalAuth: z.boolean(),
-  allowSocialAuth: z.boolean(),
   passwordMaxLength: z.number(),
   passwordRequireComplexity: z.boolean(),
   ...authNumberSettingsSchema.shape,

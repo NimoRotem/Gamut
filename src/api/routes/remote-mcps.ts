@@ -23,12 +23,24 @@ import { analyticsUrlOrigin } from '@shared/lib/analytics/url-origin'
 import { logAuditEvent } from '@shared/lib/services/audit-log-service'
 import { validateMcpDiscoveryUrl } from '@shared/lib/utils/url-safety'
 import { discoverTools, McpDiscoveryError } from '@shared/lib/mcp/discover-tools'
+import { withMcpAccessToken } from '@shared/lib/mcp/account-connection'
+import { revokeMcpTokens } from '@shared/lib/mcp/oauth-revocation'
+import { replaceOAuthGrant } from '@shared/lib/mcp/oauth-grant'
+import { background } from '@shared/lib/background'
 import {
   findAgentsAssignedRemoteMcp,
   resumeMcpReauthWaits,
   syncAgentsAssignedRemoteMcp,
   syncRemoteMcpAgents,
 } from '@shared/lib/services/connection-sync-service'
+
+const isUnauthorizedDiscovery = (error: unknown) => error instanceof McpDiscoveryError && error.status === 401
+
+async function deleteServerAndRevoke(id: string): Promise<void> {
+  // A refresh can replace the grant between a previous read and this delete.
+  const [deleted] = await db.delete(remoteMcpServers).where(eq(remoteMcpServers.id, id)).returning()
+  if (deleted) background(revokeMcpTokens(deleted), { name: 'remote-mcps.revoke-deleted-tokens' })
+}
 
 function safeParseTools(json: string | null): McpToolInfo[] {
   if (!json) return []
@@ -492,10 +504,25 @@ remoteMcps.get('/oauth-callback', async (c) => {
     // warning. The sync remains best-effort and logs failures server-side.
     if (assignedAgentSlugs) await syncRemoteMcpAgents(assignedAgentSlugs)
   } catch (err: any) {
-    // Tool discovery failed — delete the server so we don't leave a broken entry
-    await db.delete(remoteMcpServers).where(eq(remoteMcpServers.id, result.mcpId))
-    if (assignedAgentSlugs) await syncRemoteMcpAgents(assignedAgentSlugs)
     const errorMsg = err.message || 'Tool discovery failed'
+    if (!result.created) {
+      // A reconnect keeps the connection, its last good tool list, its
+      // assignments and its policies: the new tokens are saved, and only the
+      // tool listing needs another try.
+      return c.html(mcpOAuthCallbackBody(
+        {
+          type: 'mcp-oauth-callback',
+          state,
+          success: false,
+          error: `Reconnected, but listing tools failed: ${errorMsg}. The connection was kept; refresh its tools to try again.`,
+        },
+        'Reconnected, but tool discovery failed. The connection was kept; refresh its tools to try again. You can close this window.',
+        delivery,
+      ))
+    }
+    // A connection this sign-in created is removed rather than left broken.
+    await deleteServerAndRevoke(result.mcpId)
+    if (assignedAgentSlugs) await syncRemoteMcpAgents(assignedAgentSlugs)
     return c.html(mcpOAuthCallbackBody(
       {
         type: 'mcp-oauth-callback',
@@ -582,17 +609,22 @@ remoteMcps.patch('/:id', Or(UsersMcpServer(), IsAdmin()), async (c) => {
     }
   }
 
-  const updates: Record<string, unknown> = { updatedAt: new Date() }
+  const updates: Partial<typeof remoteMcpServers.$inferInsert> = { updatedAt: new Date() }
   if (body.name !== undefined) updates.name = body.name.trim()
   if (body.url !== undefined) updates.url = body.url.trim()
   if (body.authType !== undefined) updates.authType = body.authType
   if (body.accessToken !== undefined) updates.accessToken = body.accessToken
+  const changesTarget = updates.url !== undefined && updates.url !== existing.url
+  if (changesTarget && body.accessToken === undefined) updates.accessToken = null
   if (body.status !== undefined) updates.status = body.status
 
-  await db
-    .update(remoteMcpServers)
-    .set(updates)
-    .where(eq(remoteMcpServers.id, id))
+  const replacesGrant = existing.authType === 'oauth'
+    && (changesTarget || (body.authType !== undefined && body.authType !== 'oauth') || body.accessToken !== undefined)
+  if (replacesGrant) {
+    await replaceOAuthGrant(id, updates, existing)
+  } else {
+    await db.update(remoteMcpServers).set(updates).where(eq(remoteMcpServers.id, id))
+  }
 
   const [updated] = await db
     .select()
@@ -630,7 +662,7 @@ remoteMcps.delete('/:id', Or(UsersMcpServer(), IsAdmin()), async (c) => {
     console.warn(`Failed to resolve agents assigned MCP ${id} before delete:`, error)
   }
   const removedRules = await rulesAboutToBeRemoved({ kind: 'mcp', targetId: id })
-  await db.delete(remoteMcpServers).where(eq(remoteMcpServers.id, id))
+  await deleteServerAndRevoke(id)
   for (const rule of removedRules) await auditRuleChange('deleted', rule, { by: 'system', reason: 'mcp_deleted' }, getCurrentUserId(c))
   const liveRefresh = assignedAgentSlugs
     ? await syncRemoteMcpAgents(assignedAgentSlugs)
@@ -656,7 +688,7 @@ remoteMcps.post('/:id/discover-tools', Or(UsersMcpServer(), IsAdmin()), async (c
   }
 
   try {
-    const tools = await discoverTools(server.url, server.accessToken)
+    const tools = await withMcpAccessToken(server, token => discoverTools(server.url, token), isUnauthorizedDiscovery)
 
     const now = new Date()
     await db
@@ -707,7 +739,7 @@ remoteMcps.post('/:id/test-connection', Or(UsersMcpServer(), IsAdmin()), async (
     await validateMcpServerUrl(server.url)
 
     try {
-      await discoverTools(server.url, server.accessToken)
+      await withMcpAccessToken(server, token => discoverTools(server.url, token), isUnauthorizedDiscovery)
     } catch (error) {
       if (!(error instanceof McpDiscoveryError) || error.status !== 401) throw error
       await db

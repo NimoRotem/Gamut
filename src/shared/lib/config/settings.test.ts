@@ -310,6 +310,14 @@ describe('getSettings', () => {
       expect(result.webBlockedSites).toEqual(['evil.com'])
     })
 
+    it('keeps loading and saving auth settings stored with a key the app no longer has', async () => {
+      await storeSettings(JSON.stringify({ auth: { signupMode: 'open', allowLocalAuth: false, allowSocialAuth: true } }))
+
+      await mutateSettings((settings) => { settings.auth = { ...settings.auth, passwordMinLength: 14 } })
+
+      expect((await getSettings()).auth).toMatchObject({ signupMode: 'open', allowLocalAuth: false, passwordMinLength: 14 })
+    })
+
     it('merges auth settings with defaults', async () => {
       await storeSettings(
         JSON.stringify({
@@ -324,7 +332,6 @@ describe('getSettings', () => {
       // Remaining defaults should be preserved
       expect(result.auth?.requireAdminApproval).toBe(true)
       expect(result.auth?.allowLocalAuth).toBe(true)
-      expect(result.auth?.allowSocialAuth).toBe(false)
       expect(result.auth?.passwordMaxLength).toBe(128)
       expect(result.auth?.passwordRequireComplexity).toBe(true)
       expect(result.auth?.sessionMaxLifetimeHrs).toBe(24)
@@ -1507,7 +1514,6 @@ describe('DEFAULT_AUTH_SETTINGS', () => {
       requireAdminApproval: true,
       defaultUserRole: 'member',
       allowLocalAuth: true,
-      allowSocialAuth: false,
       passwordMinLength: 12,
       passwordMaxLength: 128,
       passwordRequireComplexity: true,

@@ -759,6 +759,85 @@ describe.skipIf(!supported)('LocalFileOps reads of a tampered workspace', () => 
           expect(listed.filter((entry) => entry.kind === 'directory')).toHaveLength(300)
           expect(listed.every((entry) => entry.path === `large/${entry.name}`)).toBe(true)
         })
+
+        it('looks at entries the storage left unsaid several at a time, and settles each one', async () => {
+          fs.mkdirSync(path.join(space.root, 'unsaid'))
+          for (let i = 0; i < 200; i++) {
+            if (i % 10 === 0) fs.mkdirSync(path.join(space.root, 'unsaid', `d${i}`))
+            else fs.writeFileSync(path.join(space.root, 'unsaid', `f${i}`), '')
+          }
+          fs.symlinkSync('f1', path.join(space.root, 'unsaid', 'link'))
+          const { calls } = await workspaceConfinement()
+          // Taken before spying: read after, they would be the spies themselves.
+          const listFolder = calls!.listFolder.bind(calls)
+          const openAt = calls!.openAt.bind(calls)
+          const statAt = calls!.statAt?.bind(calls)
+          // The folder is held before the looks are counted: opening it is not a look at an entry.
+          await files.list('unsaid')
+          let inFlight = 0
+          let most = 0
+          const counted = async <Result>(look: () => Promise<Result>): Promise<Result> => {
+            most = Math.max(most, ++inFlight)
+            try {
+              await settle()
+              return await look()
+            } finally {
+              inFlight--
+            }
+          }
+          const spies: { mockRestore: () => void }[] = [
+            vi.spyOn(calls!, 'listFolder').mockImplementation(async (fd) => (await listFolder(fd)).map((entry) => ({ ...entry, kind: 'unknown' as const }))),
+            vi.spyOn(calls!, 'openAt').mockImplementation((...args) => counted(() => openAt(...args))),
+          ]
+          // Present on macOS only, so typed as optional: spied on through a type that says it is there.
+          if (statAt) spies.push(vi.spyOn(calls as unknown as { statAt: typeof statAt }, 'statAt').mockImplementation((...args) => counted(() => statAt(...args))))
+          try {
+            const listed = await files.list('unsaid')
+            expect(listed).toHaveLength(200)
+            expect(listed.filter((entry) => entry.kind === 'directory')).toHaveLength(20)
+            expect(listed.some((entry) => entry.name === 'link')).toBe(false)
+            expect(most).toBeGreaterThan(1)
+            expect(most).toBeLessThanOrEqual(32)
+          } finally {
+            for (const spy of spies) spy.mockRestore()
+          }
+        })
+
+        describe('the names that may be files', () => {
+          beforeEach(() => {
+            fs.mkdirSync(path.join(space.root, 'mixed', 'folder'), { recursive: true })
+            fs.writeFileSync(path.join(space.root, 'mixed', 'a.jsonl'), '')
+            fs.symlinkSync('a.jsonl', path.join(space.root, 'mixed', 'link.jsonl'))
+          })
+
+          it('are the regular files alone on storage that says what each entry is', async () => {
+            expect(await files.listPossibleFileNames('mixed')).toEqual(['a.jsonl'])
+          })
+
+          it('include every entry the storage left unsaid, and none of them is looked at', async () => {
+            const { calls } = await workspaceConfinement()
+            const listFolder = calls!.listFolder.bind(calls)
+            const unsaid = vi.spyOn(calls!, 'listFolder').mockImplementation(async (fd) => (await listFolder(fd)).map((entry) => ({ ...entry, kind: 'unknown' as const })))
+            // The folder is held before the looks are watched for: opening it is not a look at an entry.
+            await files.list('mixed')
+            const looks: { mock: { calls: unknown[][] }; mockRestore: () => void }[] = [vi.spyOn(calls!, 'openAt'), vi.spyOn(calls!, 'openBeneathKernel')]
+            // Present on macOS only, so typed as optional: spied on through a type that says it is there.
+            if (calls!.statAt) looks.push(vi.spyOn(calls as unknown as { statAt: (...args: unknown[]) => Promise<unknown> }, 'statAt'))
+            try {
+              expect((await files.listPossibleFileNames('mixed')).sort()).toEqual(['a.jsonl', 'folder', 'link.jsonl'])
+              const lookedAt = looks.flatMap((look) => look.mock.calls.map((call) => call[1]))
+              expect(lookedAt.filter((name) => ['a.jsonl', 'folder', 'link.jsonl'].includes(String(name)))).toEqual([])
+              // A full listing still settles each one: the link is left out, the folder is a folder.
+              expect((await files.list('mixed')).map((entry) => `${entry.name}:${entry.kind}`).sort()).toEqual(['a.jsonl:file', 'folder:directory'])
+            } finally {
+              for (const spy of [unsaid, ...looks]) spy.mockRestore()
+            }
+          })
+
+          it('answer as a listing does for a folder that is not there', async () => {
+            expect(await outcome(files.listPossibleFileNames('nowhere'))).toBe('error:not-found')
+          })
+        })
       })
     })
   }

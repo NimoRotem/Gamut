@@ -34,7 +34,7 @@ Open the URL the deploy prints. The first request migrates the database, which t
 seconds; a request that arrives before it is done fails (the page shows "Internal server error"),
 so reload once. The first person who signs up becomes the admin, so sign up right after the first
 deploy, before you share the URL. After that, sign-up is by invitation: an admin adds people in
-Settings → Users, and each gets a temporary password to change at first sign-in.
+Settings → Members, and each gets a temporary password to change at first sign-in.
 
 Keep `SUPERAGENT_VAULT_KEY`: saved browser logins are sealed with it, and a Worker cannot make a new one.
 

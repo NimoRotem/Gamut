@@ -225,7 +225,7 @@ export class AgentIntegrationManager implements Service {
   // integration from being torn down by one pass while another is mid-connect.
   private reconcilingIds: Set<string> = new Set()
   // Setups waiting on someone outside Gamut with a provider check in flight: a stuck check holds up only its own setup.
-  private finishingIds: Set<string> = new Set()
+  private finishingIds: Map<string, Promise<void>> = new Map()
   // Setups whose last check failed: reported once until a check succeeds.
   private failedFinishIds: Set<string> = new Set()
   // Per-integration lifecycle generation. Every PUBLIC lifecycle mutation
@@ -381,6 +381,8 @@ export class AgentIntegrationManager implements Service {
     }
 
     await taskManager().ensureEvery(this.healthCheckTask.type, this.healthCheckTask.spec, { intervalMs: HEALTH_CHECK_INTERVAL_MS })
+    // An owner may have approved while the host was off; the pass's first tick is a full interval away.
+    background(this.finishWaitingSetups().catch(error => reportError(error, 'finish-setup')), { name: 'integration-manager.finish-setups-at-start' })
 
     // Positive start signal: startup.ts only logs start() FAILURES, so without
     // this a dead manager is indistinguishable from a healthy idle one.
@@ -1273,14 +1275,39 @@ export class AgentIntegrationManager implements Service {
       if (!this.isRunning) return
       const setup = this.registry.getDefinition(row.provider) ? this.registry.getProvider(row.provider).setup : undefined
       if (!setup?.finish || row.status === 'paused' || this.finishingIds.has(row.id)) continue
-      this.finishingIds.add(row.id)
-      background(this.finishSetup(row, setup.finish)
-        .then(() => this.failedFinishIds.delete(row.id), (error) => {
-          if (!this.failedFinishIds.has(row.id)) reportError(error, 'finish-setup', { integrationId: row.id, provider: row.provider })
-          this.failedFinishIds.add(row.id)
-        })
-        .finally(() => this.finishingIds.delete(row.id)), { name: 'integration-manager.finish-setup' })
+      // checkSetup reports the failure.
+      background(this.checkSetup(row, setup.finish).catch(() => {}), { name: 'integration-manager.finish-setup' })
     }
+  }
+
+  /** Asks the provider now whether one waiting setup can finish, joining a check already running for it. */
+  async finishWaitingSetup(id: string): Promise<void> {
+    const row = await getIntegration(id)
+    const setup = row && this.registry.getDefinition(row.provider) ? this.registry.getProvider(row.provider).setup : undefined
+    if (!row || !setup?.finish || row.status === 'paused') return
+    await this.checkSetup(row, setup.finish)
+  }
+
+  /** A reauthorization now waits on someone outside Gamut: the pause it took is lifted so the setup can finish. */
+  async awaitSetup(id: string): Promise<void> {
+    const generation = this.bumpGeneration(id)
+    this.pausedIds.delete(id)
+    await this.writeStatus(id, generation, 'disconnected')
+  }
+
+  private checkSetup(record: AgentIntegrationRecord, finish: NonNullable<IntegrationProviderSetup['finish']>): Promise<void> {
+    const running = this.finishingIds.get(record.id)
+    if (running) return running
+    // An outage is reported once, whichever check meets it first: the pass, the open setup's timer or a click.
+    const check = this.finishSetup(record, finish)
+      .then(() => { this.failedFinishIds.delete(record.id) }, error => {
+        if (!this.failedFinishIds.has(record.id)) reportError(error, 'finish-setup', { integrationId: record.id, provider: record.provider })
+        this.failedFinishIds.add(record.id)
+        throw error
+      })
+      .finally(() => this.finishingIds.delete(record.id))
+    this.finishingIds.set(record.id, check)
+    return check
   }
 
   private async finishSetup(record: AgentIntegrationRecord, finish: NonNullable<IntegrationProviderSetup['finish']>): Promise<void> {
