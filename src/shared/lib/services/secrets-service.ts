@@ -83,6 +83,9 @@ export function parseEnvFile(content: string): Map<string, { value: string; comm
   return result
 }
 
+/** Values a shell reads back unchanged without quotes. */
+const SHELL_SAFE_VALUE = /^[A-Za-z0-9_.\/:@%+,=-]*$/
+
 /**
  * Serialize secrets to .env format
  * Includes header comment and display names as inline comments
@@ -95,19 +98,18 @@ export function serializeEnvFile(secrets: AgentSecret[]): string {
   ]
 
   for (const secret of secrets) {
-    // Quote values that contain spaces, quotes, or special characters
     let value = secret.value
-    if (
-      value.includes(' ') ||
-      value.includes('"') ||
-      value.includes("'") ||
-      value.includes('#') ||
-      value.includes('\n')
-    ) {
-      // Escape backslashes first, then quotes and newlines, and wrap in double
-      // quotes — the exact inverse of parseEnvFile's unescape, so values
-      // round-trip byte-for-byte through repeated read-modify-write cycles.
-      value = `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n')}"`
+    if (!SHELL_SAFE_VALUE.test(value)) {
+      // Agents source this file in a shell. Single quotes keep every character
+      // literal there, and parseEnvFile reads them back unchanged.
+      if (!/['\r\n]/.test(value)) {
+        value = `'${value}'`
+      } else {
+        // Escape backslashes first, then quotes and newlines, and wrap in double
+        // quotes — the exact inverse of parseEnvFile's unescape, so values
+        // round-trip byte-for-byte through repeated read-modify-write cycles.
+        value = `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n')}"`
+      }
     }
 
     // Add inline comment with display name if different from env var

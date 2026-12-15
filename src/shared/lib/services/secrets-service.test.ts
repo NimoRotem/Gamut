@@ -169,6 +169,7 @@ describe('serialize → parse round trip', () => {
       'line1\nline2',
       'plain',
       'tricky \\" pre-escaped-looking',
+      'sh $chars `x` & ; | \\ ~ #end',
     ]
     let secrets = values.map((value, i) => ({ key: `K_${i}`, envVar: `K_${i}`, value }))
 
@@ -214,7 +215,7 @@ describe('serializeEnvFile', () => {
     ]
     const result = serializeEnvFile(secrets)
 
-    expect(result).toContain('KEY="value with spaces"')
+    expect(result).toContain("KEY='value with spaces'")
   })
 
   it('quotes values with special characters', () => {
@@ -224,8 +225,26 @@ describe('serializeEnvFile', () => {
     ]
     const result = serializeEnvFile(secrets)
 
-    expect(result).toContain('URL="https://example.com#anchor"')
-    expect(result).toContain('QUOTED="has \\"quotes\\""')
+    expect(result).toContain("URL='https://example.com#anchor'")
+    expect(result).toContain(`QUOTED='has "quotes"'`)
+  })
+
+  it('single-quotes values with shell characters so sourcing the file keeps them literal', () => {
+    const result = serializeEnvFile([{ key: 'Token', envVar: 'TOKEN', value: 'a$b`c`&d;e|f\\g~h' }])
+
+    expect(result).toContain("TOKEN='a$b`c`&d;e|f\\g~h'")
+  })
+
+  it('leaves plain values bare and double-quotes values with a single quote', () => {
+    const result = serializeEnvFile([
+      { key: 'Url', envVar: 'URL', value: 'https://x.supabase.co/a-b_c?' },
+      { key: 'Plain', envVar: 'PLAIN', value: 'sk-123_abc.DEF/+=' },
+      { key: 'Apos', envVar: 'APOS', value: "it's $HOME" },
+    ])
+
+    expect(result).toContain("URL='https://x.supabase.co/a-b_c?'")
+    expect(result).toContain('PLAIN=sk-123_abc.DEF/+=')
+    expect(result).toContain(`APOS="it's $HOME"`)
   })
 
   it('escapes newlines in values', () => {

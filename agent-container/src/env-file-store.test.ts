@@ -175,12 +175,12 @@ describe('upsertEnvContent', () => {
 
   it('appends a new key, preserving every existing line byte-for-byte', () => {
     const result = upsertEnvContent(hostWritten, 'APOLLO_API_KEY', 'tok-123');
-    expect(result).toBe(hostWritten + 'APOLLO_API_KEY="tok-123"\n');
+    expect(result).toBe(hostWritten + "APOLLO_API_KEY='tok-123'\n");
   });
 
   it('replaces an existing key in place, keeping its display-name comment', () => {
     const result = upsertEnvContent(hostWritten, 'SUPABASE_SERVICE_ROLE_KEY', 'newkey');
-    expect(result).toContain('SUPABASE_SERVICE_ROLE_KEY="newkey"  # Supabase Key');
+    expect(result).toContain("SUPABASE_SERVICE_ROLE_KEY='newkey'  # Supabase Key");
     // Everything else untouched.
     expect(result).toContain('# Superagent Secrets');
     expect(result).toContain('SUPABASE_URL=https://x.supabase.co');
@@ -189,20 +189,20 @@ describe('upsertEnvContent', () => {
 
   it('does not treat a # inside a quoted value as a comment', () => {
     const result = upsertEnvContent('K="a#b"\nOTHER=1\n', 'K', 'new');
-    expect(result).toBe('K="new"\nOTHER=1\n');
+    expect(result).toBe("K='new'\nOTHER=1\n");
   });
 
   it('drops duplicate definitions of the updated key, keeps everything else', () => {
     const result = upsertEnvContent('A=1\nB=2\nA=3\n', 'A', 'x');
-    expect(result).toBe('A="x"\nB=2\n');
+    expect(result).toBe("A='x'\nB=2\n");
   });
 
   it('handles empty content', () => {
-    expect(upsertEnvContent('', 'K', 'v')).toBe('K="v"\n');
+    expect(upsertEnvContent('', 'K', 'v')).toBe("K='v'\n");
   });
 
   it('adds a trailing newline when the source lacks one', () => {
-    expect(upsertEnvContent('A=1', 'B', 'v')).toBe('A=1\nB="v"\n');
+    expect(upsertEnvContent('A=1', 'B', 'v')).toBe("A=1\nB='v'\n");
   });
 
   it('escapes quotes and newlines so a value cannot break the line structure', () => {
@@ -210,14 +210,18 @@ describe('upsertEnvContent', () => {
     expect(result).toBe('K="say \\"hi\\"\\nline2"\n');
   });
 
-  it('escapes backslashes (matching the host serializer, so values round-trip)', () => {
-    const result = upsertEnvContent('', 'K', 'a\\b');
-    expect(result).toBe('K="a\\\\b"\n');
+  it('escapes backslashes when double-quoting (matching the host serializer, so values round-trip)', () => {
+    const result = upsertEnvContent('', 'K', "it's a\\b");
+    expect(result).toBe('K="it\'s a\\\\b"\n');
+  });
+
+  it('single-quotes values with shell characters so sourcing the file keeps them literal', () => {
+    expect(upsertEnvContent('', 'K', 'a$b`c`&d;e\\f')).toBe("K='a$b`c`&d;e\\f'\n");
   });
 
   it('does not match keys of which the target is a prefix/suffix', () => {
     const result = upsertEnvContent('MY_KEY=1\nKEY_2=2\n', 'KEY', 'v');
-    expect(result).toBe('MY_KEY=1\nKEY_2=2\nKEY="v"\n');
+    expect(result).toBe("MY_KEY=1\nKEY_2=2\nKEY='v'\n");
   });
 });
 
@@ -243,7 +247,7 @@ describe('updateEnvFileEntry', () => {
     await updateEnvFileEntry(envPath, 'APOLLO_API_KEY', 'tok-123');
 
     const after = fs.readFileSync(envPath, 'utf-8');
-    expect(after).toBe(before + 'APOLLO_API_KEY="tok-123"\n');
+    expect(after).toBe(before + "APOLLO_API_KEY='tok-123'\n");
   });
 
   it(
@@ -267,7 +271,7 @@ describe('updateEnvFileEntry', () => {
 
   it('creates a missing .env and works end-to-end', async () => {
     await updateEnvFileEntry(envPath, 'K', 'v');
-    expect(fs.readFileSync(envPath, 'utf-8')).toBe('K="v"\n');
+    expect(fs.readFileSync(envPath, 'utf-8')).toBe("K='v'\n");
   });
 
   it.runIf(process.platform !== 'win32')(
@@ -294,7 +298,7 @@ describe('updateEnvFileEntry', () => {
     );
     const content = fs.readFileSync(envPath, 'utf-8');
     expect(content).toContain('SEED=1');
-    for (let i = 0; i < 10; i++) expect(content).toContain(`KEY_${i}="v${i}"`);
+    for (let i = 0; i < 10; i++) expect(content).toContain(`KEY_${i}='v${i}'`);
   });
 });
 
