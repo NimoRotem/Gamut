@@ -101,17 +101,17 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
     keywords: ['Slack', 'People', 'Mentions', 'Sharing', 'Agent apps', 'Slack apps'],
   },
   {
+    id: 'agents', label: 'Agent Directory', icon: 'agents', group: 'App Settings',
+    shownTo: authAdmins,
+    keywords: ['Agents', 'All agents', 'Agent members', 'Agent access', 'Owners', 'Delete agent'],
+  },
+  {
     id: 'users', label: 'Users', icon: 'users', group: 'App Settings',
     shownTo: authAdmins,
     keywords: [
       'Members', 'Team members', 'Invite', 'Invitations', 'Roles', 'Pending approval',
       'Ban user', 'Reset password',
     ],
-  },
-  {
-    id: 'agents', label: 'Agents', icon: 'agents', group: 'App Settings',
-    shownTo: authAdmins,
-    keywords: ['Agent members', 'Agent access', 'Owners', 'All agents'],
   },
   {
     id: 'auth', label: 'Auth', icon: 'shield', group: 'App Settings',
