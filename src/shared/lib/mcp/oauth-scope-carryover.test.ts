@@ -42,6 +42,7 @@ vi.stubGlobal('fetch', vi.fn(async (input: string | URL): Promise<Response> => {
     case `${issuer}/.well-known/oauth-authorization-server`:
       return json({
         issuer,
+        code_challenge_methods_supported: ['S256'],
         authorization_endpoint: `${issuer}/authorize`,
         token_endpoint: `${issuer}/token`,
         registration_endpoint: `${issuer}/register`,

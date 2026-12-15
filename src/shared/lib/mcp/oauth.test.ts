@@ -25,11 +25,12 @@ vi.mock('@shared/lib/db', () => ({
 }))
 
 vi.mock('@shared/lib/db/schema', () => ({
-  remoteMcpServers: { id: 'id', oauthClientId: 'oauth_client_id' },
+  remoteMcpServers: { id: 'id', oauthClientId: 'oauth_client_id', oauthIssuer: 'oauth_issuer' },
 }))
 
 vi.mock('drizzle-orm', () => ({
   eq: (col: string, val: string) => ({ col, val }),
+  isNull: (col: string) => ({ col, val: null }),
   and: (...conditions: unknown[]) => ({ and: conditions }),
 }))
 
@@ -87,6 +88,8 @@ describe('oauth', () => {
       mockFetch.mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            issuer: 'https://auth.example.com',
+            code_challenge_methods_supported: ['S256'],
             authorization_endpoint: 'https://auth.example.com/authorize',
             token_endpoint: 'https://auth.example.com/token',
             registration_endpoint: 'https://auth.example.com/register',
@@ -157,6 +160,8 @@ describe('oauth', () => {
         authorization_servers: ['https://auth.example.com'],
       }), { status: 200 }))
       mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({
+        issuer: 'https://auth.example.com',
+        code_challenge_methods_supported: ['S256'],
         authorization_endpoint: 'https://auth.example.com/authorize',
         token_endpoint: 'https://auth.example.com/token',
       }), { status: 200 }))
@@ -205,6 +210,8 @@ describe('oauth', () => {
       mockFetch.mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            issuer: 'https://auth.example.com',
+            code_challenge_methods_supported: ['S256'],
             authorization_endpoint: 'https://auth.example.com/authorize',
             token_endpoint: 'https://auth.example.com/token',
           }),
@@ -238,6 +245,8 @@ describe('oauth', () => {
       mockFetch.mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            issuer: 'https://mcp.example.com',
+            code_challenge_methods_supported: ['S256'],
             authorization_endpoint: 'https://mcp.example.com/authorize',
             token_endpoint: 'https://mcp.example.com/token',
           }),
@@ -270,6 +279,8 @@ describe('oauth', () => {
       mockFetch.mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            issuer: 'https://mcp.example.com',
+            code_challenge_methods_supported: ['S256'],
             authorization_endpoint: 'https://mcp.example.com/oidc/auth',
             token_endpoint: 'https://mcp.example.com/oidc/token',
           }),
@@ -311,6 +322,8 @@ describe('oauth', () => {
         scopes_supported: ['tickets:read'],
       }), { status: 200 }))
       mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({
+        issuer: 'https://auth.example.com',
+        code_challenge_methods_supported: ['S256'],
         authorization_endpoint: 'https://auth.example.com/authorize',
         token_endpoint: 'https://auth.example.com/token',
         registration_endpoint: 'https://auth.example.com/register',
@@ -382,6 +395,8 @@ describe('oauth', () => {
       mockFetch.mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            issuer: 'https://mcp.example.com/ads',
+            code_challenge_methods_supported: ['S256'],
             authorization_endpoint: 'https://mcp.example.com/oauth/authorize',
             token_endpoint: 'https://mcp.example.com/oauth/token',
           }),
@@ -426,6 +441,8 @@ describe('oauth', () => {
       mockFetch.mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            issuer: 'https://mcp.example.com/srv',
+            code_challenge_methods_supported: ['S256'],
             authorization_endpoint: 'https://mcp.example.com/srv/authorize',
             token_endpoint: 'https://mcp.example.com/srv/token',
           }),
@@ -581,10 +598,11 @@ describe('oauth', () => {
       mockFetch.mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            code_challenge_methods_supported: ['S256'],
             authorization_endpoint: 'https://auth.example.com/authorize',
             token_endpoint: 'https://auth.example.com/token',
             scopes_supported: ['read', 'write'],
-            ...(options.issuer ? { issuer: options.issuer } : {}),
+            issuer: options.issuer ?? 'https://auth.example.com',
             ...(options.supportsIss === undefined
               ? {}
               : { authorization_response_iss_parameter_supported: options.supportsIss }),
@@ -596,15 +614,14 @@ describe('oauth', () => {
 
     it('constructs authorization URL with correct params using existing clientId', async () => {
       setupDiscoveryMocks()
+      mockSet.mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) })
 
       // DB: existing server has oauthClientId
       mockDbFrom.mockReturnValue({ where: mockWhere })
       mockWhere.mockReturnValue({ limit: mockLimit })
       mockLimit.mockResolvedValue([
-        { oauthClientId: 'existing-client-id', oauthClientSecret: null },
+        { oauthClientId: 'existing-client-id', oauthClientSecret: null, oauthIssuer: 'https://auth.example.com' },
       ])
-      // DB update
-      mockSet.mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) })
 
       const result = await initiateOAuthFlow(
         'mcp-1',
@@ -643,7 +660,7 @@ describe('oauth', () => {
       mockDbFrom.mockReturnValue({ where: mockWhere })
       mockWhere.mockReturnValue({ limit: mockLimit })
       mockLimit.mockResolvedValue([
-        { oauthClientId: 'existing-client-id', oauthClientSecret: null },
+        { oauthClientId: 'existing-client-id', oauthClientSecret: null, oauthIssuer: 'https://auth.example.com' },
       ])
       mockSet.mockReturnValue({
         where: vi.fn(() => Object.assign(Promise.resolve(undefined), { returning: vi.fn().mockResolvedValue([{ id: 'mcp-1' }]) })),
@@ -701,6 +718,8 @@ describe('oauth', () => {
       mockFetch.mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            issuer: 'https://auth.example.com',
+            code_challenge_methods_supported: ['S256'],
             authorization_endpoint: 'https://auth.example.com/authorize',
             token_endpoint: 'https://auth.example.com/token',
             registration_endpoint: 'https://auth.example.com/register',
@@ -761,6 +780,8 @@ describe('oauth', () => {
       mockFetch.mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            issuer: 'https://auth.example.com',
+            code_challenge_methods_supported: ['S256'],
             authorization_endpoint: 'https://auth.example.com/authorize',
             token_endpoint: 'https://auth.example.com/token',
           }),
@@ -771,7 +792,7 @@ describe('oauth', () => {
       // DB: existing server with a stored client id (no fresh registration)
       mockDbFrom.mockReturnValue({ where: mockWhere })
       mockWhere.mockReturnValue({ limit: mockLimit })
-      mockLimit.mockResolvedValue([{ oauthClientId: 'existing-client-id', oauthClientSecret: null }])
+      mockLimit.mockResolvedValue([{ oauthClientId: 'existing-client-id', oauthClientSecret: null, oauthIssuer: 'https://auth.example.com' }])
       mockSet.mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) })
 
       const result = await initiateOAuthFlow(
@@ -835,7 +856,7 @@ describe('oauth', () => {
       expect(Object.keys(mockSet.mock.calls[0][0])).toEqual(['oauthPendingFlowId'])
     })
 
-    it('returns null when S256 is not supported and methods are specified', async () => {
+    it('fails closed when the only authorization server offers plain PKCE alone', async () => {
       // Probe: 401
       mockFetch.mockResolvedValueOnce(
         new Response(null, {
@@ -850,6 +871,7 @@ describe('oauth', () => {
       mockFetch.mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            issuer: 'https://mcp.example.com',
             authorization_endpoint: 'https://auth.example.com/authorize',
             token_endpoint: 'https://auth.example.com/token',
             code_challenge_methods_supported: ['plain'],
@@ -871,7 +893,7 @@ describe('oauth', () => {
           'https://mcp.example.com/mcp',
           ['http://localhost:3000/callback']
         )
-      ).rejects.toThrow('does not support the required S256 PKCE method')
+      ).resolves.toBeNull()
     })
 
     it('throws a setup error when no client_id is available', async () => {
@@ -909,6 +931,8 @@ describe('oauth', () => {
       mockFetch.mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            issuer: 'https://mcp.example.com',
+            code_challenge_methods_supported: ['S256'],
             authorization_endpoint: 'https://auth.example.com/authorize',
             token_endpoint: 'https://auth.example.com/token',
             registration_endpoint: 'https://auth.example.com/register',
@@ -922,10 +946,10 @@ describe('oauth', () => {
       // DB: existing server has stored credentials from a prior registration
       mockDbFrom.mockReturnValue({ where: mockWhere })
       mockWhere.mockReturnValue({ limit: mockLimit })
+      // Saved before issuers were recorded: matched by its token endpoint.
       mockLimit.mockResolvedValue([
-        { oauthClientId: 'stored-client-id', oauthClientSecret: 'stored-secret' },
+        { oauthClientId: 'stored-client-id', oauthClientSecret: 'stored-secret', oauthIssuer: null, oauthTokenEndpoint: 'https://auth.example.com/token' },
       ])
-      mockSet.mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) })
 
       const result = await initiateOAuthFlow(
         'mcp-1',
@@ -1016,6 +1040,8 @@ describe('oauth', () => {
       mockFetch.mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            issuer: 'https://auth.example.com',
+            code_challenge_methods_supported: ['S256'],
             authorization_endpoint: 'https://auth.example.com/authorize',
             token_endpoint: 'https://auth.example.com/token',
             registration_endpoint: 'https://auth.example.com/register',
@@ -1076,6 +1102,8 @@ describe('oauth', () => {
       mockFetch.mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            issuer: 'https://auth.example.com',
+            code_challenge_methods_supported: ['S256'],
             authorization_endpoint: 'https://auth.example.com/authorize',
             token_endpoint: 'https://auth.example.com/token',
             registration_endpoint: 'https://auth.example.com/register',
@@ -1306,6 +1334,8 @@ describe('oauth', () => {
       mockFetch.mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            issuer: 'https://mcp.example.com',
+            code_challenge_methods_supported: ['S256'],
             authorization_endpoint: 'https://auth.example.com/authorize',
             token_endpoint: 'https://auth.example.com/token',
             registration_endpoint: 'https://auth.example.com/register',
@@ -1346,6 +1376,8 @@ describe('oauth', () => {
       mockFetch.mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            issuer: 'https://mcp.example.com',
+            code_challenge_methods_supported: ['S256'],
             authorization_endpoint: 'https://auth.example.com/authorize',
             token_endpoint: 'https://auth.example.com/token',
           }),
@@ -1382,6 +1414,8 @@ describe('oauth', () => {
       mockFetch.mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            issuer: 'https://mcp.example.com',
+            code_challenge_methods_supported: ['S256'],
             authorization_endpoint: 'https://auth.example.com/authorize',
             token_endpoint: 'https://auth.example.com/token',
             // no registration_endpoint
@@ -1433,10 +1467,11 @@ describe('oauth', () => {
       mockFetch.mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            code_challenge_methods_supported: ['S256'],
             authorization_endpoint: 'https://auth.example.com/authorize',
             token_endpoint: 'https://auth.example.com/token',
             registration_endpoint: 'https://auth.example.com/register',
-            ...(options.issuer ? { issuer: options.issuer } : {}),
+            issuer: options.issuer ?? 'https://auth.example.com',
             ...(options.supportsIss === undefined
               ? {}
               : { authorization_response_iss_parameter_supported: options.supportsIss }),
@@ -1521,6 +1556,8 @@ describe('oauth', () => {
       mockFetch.mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            issuer: 'https://auth.example.com',
+            code_challenge_methods_supported: ['S256'],
             authorization_endpoint: 'https://auth.example.com/authorize',
             token_endpoint: 'https://auth.example.com/token',
             registration_endpoint: 'https://auth.example.com/register',
@@ -1583,6 +1620,8 @@ describe('oauth', () => {
       mockFetch.mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            issuer: 'https://auth.example.com',
+            code_challenge_methods_supported: ['S256'],
             authorization_endpoint: 'https://auth.example.com/authorize',
             token_endpoint: 'https://auth.example.com/token',
             registration_endpoint: 'https://auth.example.com/register',

@@ -92,7 +92,7 @@ describe('token exchange client authentication (SUP-2027)', () => {
     mockInsertValues.mockResolvedValue(undefined)
   })
 
-  async function connectPreRegisteredClient(authServer: Record<string, unknown>) {
+  async function startPreRegisteredClient(authServer: Record<string, unknown>) {
     mockFetch.mockResolvedValueOnce(new Response(null, {
       status: 401,
       headers: { 'WWW-Authenticate': 'Bearer resource_metadata="https://mcp.example.com/.well-known/res"' },
@@ -102,13 +102,19 @@ describe('token exchange client authentication (SUP-2027)', () => {
     }))
     mockFetch.mockResolvedValueOnce(Response.json({
       authorization_endpoint: 'https://auth.example.com/authorize',
+      issuer: 'https://auth.example.com',
+      code_challenge_methods_supported: ['S256'],
       token_endpoint: 'https://auth.example.com/token',
       ...authServer,
     }))
-    const initiated = await initiateNewServerOAuth(
+    return initiateNewServerOAuth(
       'https://mcp.example.com/mcp', 'Test', ['http://localhost/callback'], false, 'user-1',
       undefined, 'static-client', 'static-secret',
     )
+  }
+
+  async function connectPreRegisteredClient(authServer: Record<string, unknown>) {
+    const initiated = await startPreRegisteredClient(authServer)
     mockFetch.mockResolvedValueOnce(Response.json({ access_token: 'access-1', refresh_token: 'refresh-1' }))
     expect(await completeOAuthFlow(initiated!.state, 'code-1')).toMatchObject({ success: true })
     const [, init] = mockFetch.mock.calls.at(-1)!
@@ -156,8 +162,12 @@ describe('token exchange client authentication (SUP-2027)', () => {
     expect(saved).toMatchObject({ oauthRevocationAuthMethod: 'client_secret_basic' })
   })
 
+  it('rejects a remote HTTP revocation endpoint before starting a flow', async () => {
+    expect(await startPreRegisteredClient({ revocation_endpoint: 'http://auth.example.com/revoke' })).toBeNull()
+    expect(mockInsertValues).not.toHaveBeenCalled()
+  })
+
   it.each([
-    ['http', 'http://auth.example.com/revoke'],
     ['localhost', 'https://localhost/revoke'],
     ['a private address', 'https://10.0.0.5/revoke'],
   ])('does not keep a revocation endpoint on %s', async (_name, endpoint) => {

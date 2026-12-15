@@ -61,6 +61,12 @@ export const mcpOAuthExchangeSchema = z.object({
       mcpId: z.string().min(1),
       /** Written on the server when the flow starts; a later start replaces it, and this flow may then no longer write. */
       flowId: z.string().min(1),
+      /**
+       * The row's issuer and client when the flow started. The credentials are
+       * written only if they are unchanged, so a stale grant never replaces a
+       * newer one. Absent on flows started before it was recorded.
+       */
+      binding: z.object({ issuer: z.string().nullable(), clientId: z.string().nullable() }).optional(),
     }),
     z.object({
       kind: z.literal('new'),

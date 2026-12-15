@@ -1,16 +1,16 @@
 import crypto from 'crypto'
 import { db } from '@shared/lib/db'
 import { remoteMcpServers, type RemoteMcpServer } from '@shared/lib/db/schema'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, isNull } from 'drizzle-orm'
 import { applyTokenClientAuth, chooseClientAuthMethod } from './oauth-client-auth'
 import { revokeMcpTokens, safeRevocationEndpoint } from './oauth-revocation'
 import { background } from '@shared/lib/background'
-import { computeScopeUnion } from '@modelcontextprotocol/client'
+import { checkResourceAllowed, computeScopeUnion } from '@modelcontextprotocol/client'
 import { mcpSafeFetch } from '@shared/lib/mcp/mcp-safe-fetch'
 import { statelessRequest } from '@shared/lib/mcp/discover-tools'
 import { validateMcpDiscoveryUrl } from '@shared/lib/utils/url-safety'
 import type { OAuthMetadata } from './types'
-import { protectedResourceMetadataSchema } from './oauth-metadata-schema'
+import { authorizationServerMetadataSchema, protectedResourceMetadataSchema } from './oauth-metadata-schema'
 import {
   mcpOAuthTokenResponseSchema,
   type McpOAuthDelivery,
@@ -104,21 +104,178 @@ function generatePKCE(): { codeVerifier: string; codeChallenge: string } {
 }
 
 /**
+ * Why discovery refused a document or an authorization server. Logs carry the
+ * code and a host, never a full URL or a raw error: paths and query strings
+ * can hold secrets.
+ */
+export type DiscoveryRejection =
+  | 'probe_failed'
+  | 'resource_metadata_unavailable'
+  | 'resource_metadata_invalid'
+  | 'resource_missing'
+  | 'resource_mismatch'
+  | 'auth_server_blocked'
+  | 'auth_server_metadata_unavailable'
+  | 'auth_server_metadata_invalid'
+  | 'issuer_missing'
+  | 'issuer_mismatch'
+  | 'endpoint_not_https'
+  | 'pkce_s256_unsupported'
+  | 'no_usable_auth_server'
+
+class DiscoveryRejected extends Error {
+  constructor(readonly reason: DiscoveryRejection, readonly url: string) {
+    super(reason)
+  }
+}
+
+/** The host of a URL, for logs; never its path, query or credentials. */
+export function logHost(url: string): string {
+  try {
+    return new URL(url).host || 'unknown-host'
+  } catch {
+    return 'invalid-url'
+  }
+}
+
+function logRejection(reason: DiscoveryRejection, url: string): void {
+  console.warn(`[mcp/oauth] Discovery skipped ${logHost(url)}: ${reason}`)
+}
+
+type ProtectedResourceMetadata = ReturnType<typeof protectedResourceMetadataSchema.parse>
+
+/**
+ * RFC 9728 §3.3: a protected resource metadata document is used only when its
+ * `resource` identifies the server being connected. The rule is the SDKs'
+ * `checkResourceAllowed`: same origin, and the declared path is a prefix of the
+ * server URL's path, which also covers the identifier a well-known URL was
+ * built from.
+ */
+export function checkProtectedResourceMetadata(
+  mcpUrl: string,
+  document: unknown,
+): { ok: true; metadata: ProtectedResourceMetadata } | { ok: false; reason: DiscoveryRejection } {
+  if (document && typeof document === 'object' && !('resource' in document)) {
+    return { ok: false, reason: 'resource_missing' }
+  }
+  const parsed = protectedResourceMetadataSchema.safeParse(document)
+  if (!parsed.success) return { ok: false, reason: 'resource_metadata_invalid' }
+  let allowed = false
+  try {
+    allowed = checkResourceAllowed({ requestedResource: mcpUrl, configuredResource: parsed.data.resource })
+  } catch { /* an unparseable resource is a mismatch */ }
+  if (!allowed) return { ok: false, reason: 'resource_mismatch' }
+  return { ok: true, metadata: parsed.data }
+}
+
+// RFC 9728 §7.3. Apply the transport policy to the probe and all metadata
+// requests so mcpSafeFetch also enforces it on each redirect.
+const DISCOVERY_POLICY = { requireHttpsForRemote: true }
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
+
+/**
+ * HTTPS, or plain http to a loopback host: a local server, which the SSRF guard
+ * allows only under its localhost exception (Electron, E2E mocks).
+ */
+function isSecureEndpoint(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    return parsed.protocol === 'https:' || (parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Checks one authorization server's metadata before it can be selected:
+ * - the RFC 8414 §2 shape;
+ * - RFC 8414 §3.3: `issuer` is exactly the URL the metadata was looked up for;
+ * - HTTPS (or loopback http) for the issuer and every endpoint Gamut calls or
+ *   sends the user to;
+ * - MCP authorization: PKCE with S256 is advertised.
+ */
+export function checkAuthServerMetadata(
+  authServerUrl: string,
+  document: unknown,
+): { ok: true; metadata: OAuthMetadata & { issuer: string } } | { ok: false; reason: DiscoveryRejection } {
+  const parsed = authorizationServerMetadataSchema.safeParse(document)
+  if (!parsed.success) return { ok: false, reason: 'auth_server_metadata_invalid' }
+  const metadata = parsed.data
+  if (!metadata.issuer) return { ok: false, reason: 'issuer_missing' }
+  if (metadata.issuer !== authServerUrl) return { ok: false, reason: 'issuer_mismatch' }
+  const endpoints = [
+    metadata.issuer,
+    metadata.authorization_endpoint,
+    metadata.token_endpoint,
+    metadata.registration_endpoint,
+    metadata.revocation_endpoint,
+  ].filter((url): url is string => url !== undefined)
+  if (!endpoints.every(isSecureEndpoint)) return { ok: false, reason: 'endpoint_not_https' }
+  if (!metadata.code_challenge_methods_supported?.includes('S256')) return { ok: false, reason: 'pkce_s256_unsupported' }
+  return { ok: true, metadata: { ...metadata, issuer: metadata.issuer } }
+}
+
+/**
+ * Fetches and checks one authorization server's metadata. Resolves to the
+ * metadata of the first well-known URL that answers with a valid document, or
+ * to the reason the server cannot be used.
+ */
+async function resolveAuthServer(
+  authServerUrl: string,
+): Promise<{ ok: true; metadata: OAuthMetadata & { issuer: string } } | { ok: false; reason: DiscoveryRejection }> {
+  // SSRF guard (SUP-235): auth server URLs are server-supplied. A private or
+  // loopback one is never fetched.
+  try {
+    await validateMcpDiscoveryUrl(authServerUrl, DISCOVERY_POLICY)
+  } catch {
+    return { ok: false, reason: 'auth_server_blocked' }
+  }
+  // RFC 8414 §3.1 inserts the well-known segment between origin and path; OpenID
+  // Connect Discovery appends it. Some servers (e.g. Meta's MCP) only expose the
+  // path-aware form. Each document is checked on its own; the server is
+  // rejected, with the last reason seen, when none passes.
+  let rejection: DiscoveryRejection = 'auth_server_metadata_unavailable'
+  for (const url of buildAuthServerMetadataUrls(authServerUrl)) {
+    let document: unknown
+    try {
+      const res = await mcpSafeFetch(url, undefined, DISCOVERY_POLICY)
+      if (!res.ok) continue
+      document = await res.json()
+    } catch {
+      continue
+    }
+    const checked = checkAuthServerMetadata(authServerUrl, document)
+    if (checked.ok) return checked
+    rejection = checked.reason
+  }
+  return { ok: false, reason: rejection }
+}
+
+export interface OAuthDiscovery {
+  /** Checked metadata of the selected authorization server. */
+  metadata: OAuthMetadata & { issuer: string }
+  /** The selected authorization server's issuer; stored credentials are bound to it. */
+  issuer: string
+  resource: string
+  scopesSupported?: string[]
+  challengeScope?: string
+}
+
+/**
  * Discover OAuth metadata from an MCP server.
  *
  * Flow:
  * 1. Make an unauthenticated initialize request to the MCP URL (a 2026-07-28
  *    tools/list if the server refuses initialize itself)
  * 2. Use WWW-Authenticate resource_metadata or the resource's well-known URLs
- * 3. Fetch Protected Resource Metadata (RFC 9728)
- * 4. Fetch Authorization Server Metadata (RFC 8414 / OpenID Connect Discovery)
+ * 3. Fetch Protected Resource Metadata (RFC 9728) and check its `resource`
+ * 4. Fetch each listed authorization server's metadata (RFC 8414 / OpenID
+ *    Connect Discovery) in order, and select the first that passes every check
+ *
+ * Fails closed: null when no checked authorization server remains.
  */
-export async function discoverOAuthMetadata(mcpUrl: string): Promise<{
-  metadata: OAuthMetadata
-  resource: string
-  scopesSupported?: string[]
-  challengeScope?: string
-} | null> {
+export async function discoverOAuthMetadata(mcpUrl: string): Promise<OAuthDiscovery | null> {
   try {
     // Step 1: Probe with the same valid initialize shape used by tool discovery.
     const probeHeaders = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }
@@ -132,7 +289,7 @@ export async function discoverOAuthMetadata(mcpUrl: string): Promise<{
           clientInfo: { name: 'Gamut', version: '1.0.0' },
         },
       }),
-    })
+    }, DISCOVERY_POLICY)
 
     // Discovery only needs status and headers. A valid initialize can return an
     // SSE stream that stays open; release it before fetching OAuth metadata.
@@ -142,7 +299,7 @@ export async function discoverOAuthMetadata(mcpUrl: string): Promise<{
     // shape (400: it lacks that era's headers), which says nothing about
     // credentials. Ask it in its own form, for what tool discovery asks.
     if (probeResponse.status === 400) {
-      probeResponse = await mcpSafeFetch(mcpUrl, statelessRequest('tools/list', 1, probeHeaders))
+      probeResponse = await mcpSafeFetch(mcpUrl, statelessRequest('tools/list', 1, probeHeaders), DISCOVERY_POLICY)
       await probeResponse.body?.cancel().catch(() => undefined)
     }
 
@@ -159,19 +316,27 @@ export async function discoverOAuthMetadata(mcpUrl: string): Promise<{
     const challengeScopeMatch = wwwAuth.match(/scope="([^"]+)"/)
     const challengeScope = challengeScopeMatch ? challengeScopeMatch[1] : undefined
 
-    let authServerUrl: string
-    let resource: string
-    // Scopes advertised by the Protected Resource Metadata (RFC 9728). Per the
-    // MCP auth spec's scope-selection strategy, when the 401 WWW-Authenticate
-    // carries no `scope`, the client requests all of the resource's
-    // scopes_supported. Captured here so the caller can put it on the auth URL.
-    let resourceScopes: string[] | undefined
-
-    // Some servers allow initialize before login; others omit WWW-Authenticate
-    // on their 401. RFC 9728 also permits discovering metadata directly at the
-    // resource's well-known location (Gorgias, Deel, Teamwork, Harness, Aiven).
-    let discoveredResourceMetadata: ReturnType<typeof protectedResourceMetadataSchema.parse> | undefined
-    if (!resourceMetadataMatch) {
+    let resourceMetadata: ProtectedResourceMetadata | undefined
+    if (resourceMetadataMatch) {
+      // RFC 9728 §5: the challenge names the document. SSRF: mcpSafeFetch
+      // rejects private/loopback (incl. DNS-rebind) before connecting.
+      const resourceMetadataUrl = resourceMetadataMatch[1]
+      let document: unknown
+      try {
+        const res = await mcpSafeFetch(resourceMetadataUrl, undefined, DISCOVERY_POLICY)
+        if (!res.ok) throw new DiscoveryRejected('resource_metadata_unavailable', resourceMetadataUrl)
+        document = await res.json()
+      } catch (error) {
+        if (error instanceof DiscoveryRejected) throw error
+        throw new DiscoveryRejected('resource_metadata_unavailable', resourceMetadataUrl)
+      }
+      const checked = checkProtectedResourceMetadata(mcpUrl, document)
+      if (!checked.ok) throw new DiscoveryRejected(checked.reason, resourceMetadataUrl)
+      resourceMetadata = checked.metadata
+    } else {
+      // Some servers allow initialize before login; others omit WWW-Authenticate
+      // on their 401. RFC 9728 §3 also places the document at the resource's
+      // well-known location (Gorgias, Deel, Teamwork, Harness, Aiven).
       const endpoint = new URL(mcpUrl)
       const path = endpoint.pathname.replace(/\/+$/, '')
       const metadataUrls = [...new Set([
@@ -179,92 +344,54 @@ export async function discoverOAuthMetadata(mcpUrl: string): Promise<{
         `${endpoint.origin}/.well-known/oauth-protected-resource`,
       ])]
       for (const metadataUrl of metadataUrls) {
+        let document: unknown
         try {
-          const res = await mcpSafeFetch(metadataUrl)
+          const res = await mcpSafeFetch(metadataUrl, undefined, DISCOVERY_POLICY)
           if (!res.ok) continue
-          const parsed = protectedResourceMetadataSchema.safeParse(await res.json())
-          if (parsed.success) {
-            discoveredResourceMetadata = parsed.data
-            break
-          }
+          document = await res.json()
         } catch {
           continue
         }
-      }
-      if (probeResponse.ok && !discoveredResourceMetadata) return null
-    }
-
-    if (discoveredResourceMetadata) {
-      resource = discoveredResourceMetadata.resource || mcpUrl
-      resourceScopes = discoveredResourceMetadata.scopes_supported
-      authServerUrl = discoveredResourceMetadata.authorization_servers[0]
-    } else if (resourceMetadataMatch) {
-      // RFC 9728: Fetch Protected Resource Metadata.
-      // SSRF: server-controlled WWW-Authenticate URL — mcpSafeFetch rejects
-      // private/loopback (incl. DNS-rebind) before connecting.
-      const resourceMetadataUrl = resourceMetadataMatch[1]
-      const resourceRes = await mcpSafeFetch(resourceMetadataUrl)
-      if (!resourceRes.ok) {
-        throw new Error(`Failed to fetch resource metadata: ${resourceRes.status}`)
-      }
-      const resourceMetadata = (await resourceRes.json()) as {
-        resource?: string
-        authorization_servers?: string[]
-        scopes_supported?: string[]
-      }
-      resource = resourceMetadata.resource || new URL(mcpUrl).origin
-      resourceScopes = resourceMetadata.scopes_supported
-      const authServers = resourceMetadata.authorization_servers || []
-      if (authServers.length === 0) {
-        throw new Error('No authorization servers found in resource metadata')
-      }
-      authServerUrl = authServers[0]
-    } else {
-      // Fallback: try .well-known on the MCP server's origin
-      const origin = new URL(mcpUrl).origin
-      resource = origin
-      authServerUrl = origin
-    }
-
-    // Step 3: Fetch Authorization Server Metadata.
-    // RFC 8414 §3.1 specifies that when the issuer URL has a path component,
-    // the well-known segment is inserted between origin and path (e.g.
-    // https://host/.well-known/oauth-authorization-server/path), not appended.
-    // Some servers (e.g. Meta's MCP) only expose the path-aware form.
-    // OpenID Connect Discovery 1.0 instead appends to the issuer.
-    // SSRF guard (SUP-235): authServerUrl is server-supplied (either from the
-    // protected-resource metadata's authorization_servers[0] or the MCP
-    // origin). Reject private/loopback auth servers before deriving and
-    // fetching any well-known URLs from them; throwing fails discovery closed.
-    await validateMcpDiscoveryUrl(authServerUrl)
-
-    const wellKnownUrls = buildAuthServerMetadataUrls(authServerUrl)
-
-    for (const url of wellKnownUrls) {
-      try {
-        // mcpSafeFetch rejects private/loopback; catch skips to the next candidate.
-        const res = await mcpSafeFetch(url)
-        if (res.ok) {
-          const metadata = (await res.json()) as OAuthMetadata
-          if (metadata.authorization_endpoint && metadata.token_endpoint) {
-            // Prefer the resource's advertised scopes; fall back to the
-            // authorization server's scopes_supported.
-            return {
-              metadata,
-              resource,
-              scopesSupported: resourceScopes ?? metadata.scopes_supported,
-              challengeScope,
-            }
-          }
+        const checked = checkProtectedResourceMetadata(mcpUrl, document)
+        if (checked.ok) {
+          resourceMetadata = checked.metadata
+          break
         }
-      } catch {
+        logRejection(checked.reason, metadataUrl)
+      }
+      if (probeResponse.ok && !resourceMetadata) return null
+    }
+
+    // Without a resource document, the 2025-03-26 fallback: the MCP server's
+    // origin is the authorization server.
+    const origin = new URL(mcpUrl).origin
+    const authServerUrls = resourceMetadata?.authorization_servers ?? [origin]
+    const resource = resourceMetadata?.resource ?? origin
+
+    // RFC 9728 lets a resource name several authorization servers. Each is
+    // checked in order and the first that passes is used; one that fails is
+    // skipped, never partly used.
+    for (const authServerUrl of authServerUrls) {
+      const resolved = await resolveAuthServer(authServerUrl)
+      if (!resolved.ok) {
+        logRejection(resolved.reason, authServerUrl)
         continue
       }
+      return {
+        metadata: resolved.metadata,
+        issuer: resolved.metadata.issuer,
+        resource,
+        // Prefer the resource's advertised scopes; fall back to the
+        // authorization server's scopes_supported.
+        scopesSupported: resourceMetadata?.scopes_supported ?? resolved.metadata.scopes_supported,
+        challengeScope,
+      }
     }
-
-    throw new Error('Could not discover OAuth metadata from authorization server')
+    throw new DiscoveryRejected('no_usable_auth_server', mcpUrl)
   } catch (error) {
-    console.error('[mcp/oauth] Discovery failed:', error)
+    const reason = error instanceof DiscoveryRejected ? error.reason : 'probe_failed'
+    const url = error instanceof DiscoveryRejected ? error.url : mcpUrl
+    console.error(`[mcp/oauth] Discovery failed for ${logHost(url)}: ${reason}`)
     return null
   }
 }
@@ -461,7 +588,7 @@ function desktopProtocolFromCandidates(redirectCandidates: string[]): string | u
  * token request.
  */
 function pendingFlowDescriptor(options: {
-  metadata: OAuthMetadata
+  metadata: OAuthMetadata & { issuer: string }
   redirectUri: string
   redirectCandidates: string[]
   electron: boolean
@@ -478,7 +605,7 @@ function pendingFlowDescriptor(options: {
   const revocationEndpoint = safeRevocationEndpoint(metadata.revocation_endpoint)
   return {
     issuer: {
-      expected: typeof metadata.issuer === 'string' && metadata.issuer ? metadata.issuer : undefined,
+      expected: metadata.issuer,
       required: metadata.authorization_response_iss_parameter_supported === true,
     },
     delivery: {
@@ -528,10 +655,6 @@ export async function validateAndConsumeOAuthErrorResponse(
   return { valid: true, ...deliveryFlags(validation.delivery) }
 }
 
-/**
- * Initiate an OAuth flow for a remote MCP server.
- * Returns the authorization URL to redirect the user to.
- */
 /**
  * The method a stored client registered with, kept on reconnect while the
  * issuer is the same. A client saved before methods were recorded sent its
@@ -595,6 +718,21 @@ export function withOfflineAccess(
   return { scope: `${scope} offline_access`, prompt: 'consent' }
 }
 
+/**
+ * MCP authorization server binding: stored client credentials are reused only
+ * with the authorization server they were issued by. Rows from before the
+ * issuer was recorded are matched by the token endpoint they were saved with.
+ */
+function storedClientBelongsTo(
+  row: { oauthClientId: string | null; oauthIssuer: string | null; oauthTokenEndpoint: string | null },
+  issuer: string,
+  metadata: OAuthMetadata,
+): boolean {
+  if (!row.oauthClientId) return false
+  if (row.oauthIssuer) return row.oauthIssuer === issuer
+  return row.oauthTokenEndpoint === metadata.token_endpoint
+}
+
 export async function initiateOAuthFlow(
   mcpId: string,
   mcpUrl: string,
@@ -611,16 +749,7 @@ export async function initiateOAuthFlow(
   const discovery = await discoverOAuthMetadata(mcpUrl)
   if (!discovery) return null
 
-  const { metadata, resource, scopesSupported, challengeScope } = discovery
-
-  // Verify S256 is supported
-  const supportedMethods = metadata.code_challenge_methods_supported || []
-  if (supportedMethods.length > 0 && !supportedMethods.includes('S256')) {
-    console.error('[mcp/oauth] Server does not support S256 PKCE')
-    throw new McpOAuthSetupError(
-      `The authorization server does not support the required S256 PKCE method (supports: ${supportedMethods.join(', ')})`,
-    )
-  }
+  const { metadata, issuer, resource, scopesSupported, challengeScope } = discovery
 
   // Resolve client credentials: explicit override > dynamic registration > stored.
   let clientId: string | undefined
@@ -664,19 +793,21 @@ export async function initiateOAuthFlow(
       redirectUri = registration.redirectUri
     } catch (error) {
       if (!(error instanceof McpOAuthSetupError)) throw error
-      if (existing?.oauthClientId) {
-        // Registration failed unexpectedly — fall back to the stored client.
-        clientId = existing.oauthClientId
-        clientSecret = existing.oauthClientSecret || undefined
-        registeredAuthMethod = storedClientAuthMethod(existing, metadata)
-      } else {
-        throw error
-      }
+      if (!existing || !storedClientBelongsTo(existing, issuer, metadata)) throw error
+      // Registration failed unexpectedly — fall back to the stored client of this issuer.
+      clientId = existing.oauthClientId ?? undefined
+      clientSecret = existing.oauthClientSecret || undefined
+      registeredAuthMethod = storedClientAuthMethod(existing, metadata)
     }
-  } else if (existing?.oauthClientId) {
-    clientId = existing.oauthClientId
+  } else if (existing && storedClientBelongsTo(existing, issuer, metadata)) {
+    clientId = existing.oauthClientId ?? undefined
     clientSecret = existing.oauthClientSecret || undefined
     registeredAuthMethod = storedClientAuthMethod(existing, metadata)
+  } else if (existing?.oauthClientId) {
+    console.error(`[mcp/oauth] Stored client belongs to another authorization server than ${logHost(issuer)}`)
+    throw new McpOAuthSetupError(
+      'The server now uses a different authorization server, which does not support automatic client registration — provide an OAuth Client ID for it in the advanced connection options',
+    )
   }
 
   if (!clientId) {
@@ -722,7 +853,12 @@ export async function initiateOAuthFlow(
     registeredAuthMethod,
     codeVerifier,
     requestedScope,
-    target: { kind: 'existing', mcpId, flowId },
+    target: {
+      kind: 'existing',
+      mcpId,
+      flowId,
+      binding: { issuer: existing?.oauthIssuer ?? null, clientId: existing?.oauthClientId ?? null },
+    },
   }))
 
   // Build authorization URL
@@ -778,14 +914,6 @@ export async function initiateNewServerOAuth(
   if (!discovery) return null
 
   const { metadata, resource, scopesSupported, challengeScope } = discovery
-
-  const supportedMethods = metadata.code_challenge_methods_supported || []
-  if (supportedMethods.length > 0 && !supportedMethods.includes('S256')) {
-    console.error('[mcp/oauth] Server does not support S256 PKCE')
-    throw new McpOAuthSetupError(
-      `The authorization server does not support the required S256 PKCE method (supports: ${supportedMethods.join(', ')})`,
-    )
-  }
 
   let clientId: string | undefined
   let clientSecret: string | undefined
@@ -951,8 +1079,8 @@ function grantedScopes(exchange: McpOAuthExchange, tokens: McpOAuthTokenResponse
 /**
  * Writes the flow's whole grant (client, endpoints, methods, issuer, tokens)
  * to the server row, creating it for a new server. An existing server is
- * written only while this is still its latest started flow; null when a later
- * start replaced it or the server was deleted, and the row is left as it was.
+ * written only while this is its latest flow and the issuer and client still
+ * match the registration the flow started with.
  */
 async function saveConnectionCredentials(
   flow: PendingMcpOAuthFlow,
@@ -995,12 +1123,20 @@ async function saveConnectionCredentials(
     return id
   }
 
+  const { mcpId, binding } = exchange.target
+  const unchanged = binding
+    ? [
+        binding.issuer === null ? isNull(remoteMcpServers.oauthIssuer) : eq(remoteMcpServers.oauthIssuer, binding.issuer),
+        binding.clientId === null ? isNull(remoteMcpServers.oauthClientId) : eq(remoteMcpServers.oauthClientId, binding.clientId),
+      ]
+    : []
   const [saved] = await db
     .update(remoteMcpServers)
     .set({ ...grant, errorMessage: null, oauthPendingFlowId: null })
     .where(and(
-      eq(remoteMcpServers.id, exchange.target.mcpId),
+      eq(remoteMcpServers.id, mcpId),
       eq(remoteMcpServers.oauthPendingFlowId, exchange.target.flowId),
+      ...unchanged,
     ))
     .returning({ id: remoteMcpServers.id })
   return saved?.id ?? null
@@ -1066,7 +1202,7 @@ export async function completeOAuthFlow(
       oauthClientSecret: exchange.clientSecret ?? null,
     }), { name: 'mcp-oauth.revoke-superseded-grant' })
     console.error('[mcp/oauth] A later sign-in replaced this one, or the server was deleted; the tokens are dropped')
-    return { success: false, error: 'A newer sign-in for this connection replaced this one. Finish that one, or start the connection again', ...delivery }
+    return { success: false, error: 'The connection changed while you were signing in. Finish the newer sign-in or start again.', ...delivery }
   } catch (error) {
     console.error('[mcp/oauth] Could not save the connection:', describeSaveError(error))
     return { success: false, error: 'Could not save the connection. Start the connection again', ...delivery }

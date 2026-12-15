@@ -38,9 +38,10 @@ vi.mock('@shared/lib/db', () => ({
     }),
   },
 }))
-vi.mock('@shared/lib/db/schema', () => ({ remoteMcpServers: { id: 'id', oauthPendingFlowId: 'oauth_pending_flow_id' } }))
+vi.mock('@shared/lib/db/schema', () => ({ remoteMcpServers: { id: 'id', oauthPendingFlowId: 'oauth_pending_flow_id', oauthIssuer: 'oauth_issuer', oauthClientId: 'oauth_client_id' } }))
 vi.mock('drizzle-orm', () => ({
   eq: (col: string, val: string) => ({ col, val }),
+  isNull: (col: string) => ({ col, val: null }),
   and: (...conditions: unknown[]) => ({ and: conditions }),
 }))
 
@@ -79,6 +80,7 @@ const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit): Promise
         authorization_endpoint: `${ISSUER}/authorize`,
         token_endpoint: `${ISSUER}/token`,
         registration_endpoint: `${ISSUER}/register`,
+        code_challenge_methods_supported: ['S256'],
       })
     case `${ISSUER}/register`:
       return json({ client_id: 'dyn-client', client_secret: CLIENT_SECRET }, 201)
@@ -198,7 +200,12 @@ describe('MCP OAuth flows across processes', () => {
 
     expect(result).toMatchObject({ success: true, mcpId: 'mcp-1' })
     expect(db.updateSet).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ accessToken: ACCESS_TOKEN, status: 'active' }))
-    expect(db.updateWhere).toHaveBeenLastCalledWith({ and: [{ col: 'id', val: 'mcp-1' }, { col: 'oauth_pending_flow_id', val: expect.any(String) }] })
+    expect(db.updateWhere).toHaveBeenLastCalledWith({ and: [
+      { col: 'id', val: 'mcp-1' },
+      { col: 'oauth_pending_flow_id', val: expect.any(String) },
+      { col: 'oauth_issuer', val: null },
+      { col: 'oauth_client_id', val: null },
+    ] })
     expect(db.insertValues).not.toHaveBeenCalled()
   })
 

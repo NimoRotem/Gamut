@@ -62,6 +62,8 @@ function mockDiscovery(options: {
   }))
   mockFetch.mockResolvedValueOnce(json({
     authorization_endpoint: 'https://auth.example.com/authorize',
+    issuer: 'https://auth.example.com',
+    code_challenge_methods_supported: ['S256'],
     token_endpoint: 'https://auth.example.com/token',
     registration_endpoint: 'https://auth.example.com/register',
     ...(options.authServerScopes ? { scopes_supported: options.authServerScopes } : {}),

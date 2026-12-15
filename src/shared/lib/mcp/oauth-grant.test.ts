@@ -93,6 +93,7 @@ beforeEach(async () => {
   authServer = {
     metadata: {
       issuer: ISSUER,
+      code_challenge_methods_supported: ['S256'],
       authorization_endpoint: `${ISSUER}/authorize`,
       token_endpoint: `${ISSUER}/token`,
       registration_endpoint: `${ISSUER}/register`,
@@ -172,17 +173,15 @@ describe('a stored client keeps its method on reconnect (SUP-2027)', () => {
 
   it('keeps sending the secret in the body for a client saved before methods were recorded', async () => {
     delete authServer.metadata.registration_endpoint
-    await setServer({ oauthIssuer: null, oauthTokenAuthMethod: null })
+    await setServer({ oauthIssuer: null, oauthTokenEndpoint: `${ISSUER}/token`, oauthTokenAuthMethod: null })
 
     expect((await reconnectWithStoredClient()).secretInBody).toBe('old-secret')
   })
 
-  it('chooses afresh when the stored client was saved for another issuer', async () => {
+  it('rejects a client saved for another issuer before sending its secret', async () => {
     delete authServer.metadata.registration_endpoint
-
-    const { secretInBody, basic } = await reconnectWithStoredClient()
-    expect(secretInBody).toBeNull()
-    expect(basic).toBe(`Basic ${Buffer.from('old-client:old-secret').toString('base64')}`)
+    await expect(reconnect()).rejects.toThrow('different authorization server')
+    expect(tokenRequests()).toHaveLength(0)
   })
 })
 
