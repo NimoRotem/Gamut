@@ -1,9 +1,6 @@
 import path from 'path'
 import fs from 'fs'
-import { Readable } from 'stream'
-import { pipeline } from 'stream/promises'
 import { execFileSync } from 'child_process'
-import * as tar from 'tar'
 import { getPlatformProxyBaseUrl } from '@shared/lib/platform-auth/config'
 import {
   getPlatformAccessToken,
@@ -17,6 +14,7 @@ import type {
   SkillsetProviderData,
 } from '@shared/lib/types/skillset'
 import { ensureDirectory } from '@shared/lib/utils/file-storage'
+import { extractGzipTar } from '@shared/lib/utils/archive-extraction'
 import { validateSafeCloneUrl } from '@shared/lib/utils/url-safety'
 import { withRetry, NonRetryableError } from '@shared/lib/utils/retry'
 import { captureException } from '@shared/lib/error-reporting'
@@ -230,29 +228,22 @@ export class PlatformSkillsetProvider extends BaseSkillsetProvider {
           `Failed to download platform skillset: ${response.status} ${response.statusText}`,
         )
       }
-      return Buffer.from(await response.arrayBuffer())
+      return response.arrayBuffer()
     }, 3, 1000)
 
     await ensureDirectory(cacheDir)
 
-    // tar.x with strict + filter rejects entries containing `..` and absolute
-    // paths so an attacker-controlled archive can't escape cacheDir.
-    await pipeline(
-      Readable.from(archiveBuffer),
-      tar.x({
-        cwd: cacheDir,
-        strict: true,
-        filter: (entryPath) => {
-          if (!entryPath) return false
-          if (entryPath.includes('..')) return false
-          if (path.isAbsolute(entryPath)) return false
-          // Strip macOS resource-fork noise if it ever shows up upstream;
-          // matches the public-provider behavior for symmetry.
-          if (entryPath.startsWith('__MACOSX/')) return false
-          return true
-        },
-      }),
-    )
+    await extractGzipTar(archiveBuffer, {
+      cwd: cacheDir,
+      filter: (entryPath) => {
+        if (!entryPath) return false
+        if (entryPath.includes('..')) return false
+        if (path.isAbsolute(entryPath)) return false
+        // Strip macOS resource-fork noise if it ever shows up upstream.
+        if (entryPath.startsWith('__MACOSX/')) return false
+        return true
+      },
+    })
 
     await fs.promises.writeFile(
       path.join(cacheDir, '.skillset-cache-meta.json'),

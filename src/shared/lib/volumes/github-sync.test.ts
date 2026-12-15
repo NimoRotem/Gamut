@@ -32,6 +32,18 @@ let sizes: Map<string, number>
 let commits: string[]
 const history: Buffer[] = []
 
+async function makeArchiveResponse(): Promise<Response> {
+  const fixture = path.join(dataDir, 'fixture')
+  await fs.rm(fixture, { recursive: true, force: true })
+  await fs.mkdir(path.join(fixture, 'team-project-abcdef'), { recursive: true })
+  for (const [name, bytes] of Object.entries(archiveFiles ?? remote)) {
+    const target = path.join(fixture, 'team-project-abcdef', name)
+    await fs.mkdir(path.dirname(target), { recursive: true })
+    await fs.writeFile(target, bytes, { mode: parseInt(modes.get(name) ?? '100644', 8) })
+  }
+  return new Response(tar.create({ cwd: fixture, gzip: true }, ['team-project-abcdef']))
+}
+
 beforeEach(async () => {
   vi.resetAllMocks()
   dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'github-sync-test-')))
@@ -50,17 +62,7 @@ beforeEach(async () => {
     commits.push(headline)
     return head = String(commits.length).padStart(40, 'c')
   })
-  client.githubTarball.mockImplementation(async () => {
-    const fixture = path.join(dataDir, 'fixture')
-    await fs.rm(fixture, { recursive: true, force: true })
-    await fs.mkdir(path.join(fixture, 'team-project-abcdef'), { recursive: true })
-    for (const [name, bytes] of Object.entries(archiveFiles ?? remote)) {
-      const target = path.join(fixture, 'team-project-abcdef', name)
-      await fs.mkdir(path.dirname(target), { recursive: true })
-      await fs.writeFile(target, bytes, { mode: parseInt(modes.get(name) ?? '100644', 8) })
-    }
-    return new Response(new Uint8Array(await tar.c({ cwd: fixture, gzip: true }, ['team-project-abcdef']).concat()))
-  })
+  client.githubTarball.mockImplementation(makeArchiveResponse)
 })
 afterEach(async () => {
   vi.restoreAllMocks()
@@ -92,6 +94,7 @@ it('copies the selected folder byte-exactly', async () => {
   for (const name of ['binary', 'nested/json']) expect(await read(name)).toEqual(remote[`selected/${name}`])
   expect((await fs.readdir(copy())).sort()).toEqual(['binary', 'nested'])
   expect(client.githubTarball).toHaveBeenCalledExactlyOnceWith(row.config, head)
+  expect(client.githubBlob).not.toHaveBeenCalled()
 })
 
 it('names both first-copy clashes, clears on a clean snapshot, and keeps serving through a pull clash', async () => {
@@ -466,6 +469,32 @@ it('pulls a small change file by file, and many files or large ones from the arc
   await sync.run()
   expect(client.githubTarball).toHaveBeenLastCalledWith(config, head)
   expect(await read('big')).toEqual(remote.big)
+})
+
+it.each([
+  ['the download stream errors', () => new Response(new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(Uint8Array.of(0x1f, 0x8b)) },
+    pull(controller) { controller.error(new Error('download interrupted')) },
+  }))],
+  ['the gzip trailer is missing', async () => {
+    const archive = await makeArchiveResponse()
+    const bytes = new Uint8Array(await archive.arrayBuffer())
+    return new Response(bytes.subarray(0, -8))
+  }],
+] as const)('keeps the last copy when %s and retries the same head', async (_problem, makeInvalidResponse) => {
+  const { sync, read, state } = await setup()
+  const previous = head
+  teammate({ 'notes.txt': 'updated' })
+  client.githubTarball.mockResolvedValueOnce(await makeInvalidResponse())
+
+  await sync.run()
+  expect(await read()).toEqual(Buffer.from('kept'))
+  expect((await state()).base).toBe(previous)
+  await expect(fs.stat(path.join(sync.folder, 'pull'))).rejects.toMatchObject({ code: 'ENOENT' })
+
+  await sync.run()
+  expect(await read()).toEqual(Buffer.from('updated'))
+  expect((await state()).base).toBe(head)
 })
 
 it('lets every blob fetch of a failed pull end before the next pull stages', async () => {
