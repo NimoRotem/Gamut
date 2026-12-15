@@ -84,7 +84,7 @@ export function parseEnvFile(content: string): Map<string, { value: string; comm
 }
 
 /** Values a shell reads back unchanged without quotes. */
-const SHELL_SAFE_VALUE = /^[A-Za-z0-9_.\/:@%+,=-]*$/
+const SHELL_SAFE_VALUE = /^[A-Za-z0-9_./:@%+,=-]*$/
 
 /**
  * Serialize secrets to .env format
