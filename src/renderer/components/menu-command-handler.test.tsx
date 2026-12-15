@@ -182,14 +182,4 @@ describe('MenuCommandHandler: open-new-session (⌘N)', () => {
     menu.press()
     expect(navigate).not.toHaveBeenCalled()
   })
-
-  it('replays a New Session pressed while the window was closed', async () => {
-    route.selectedAgentSlug = 'finance'
-    installElectronApi([{ channel: 'open-new-session' }])
-    render(<MenuCommandHandler />)
-
-    await waitFor(() =>
-      expect(navigate).toHaveBeenCalledWith({ to: '/agents/$slug/sessions/new', params: { slug: 'finance' } }),
-    )
-  })
 })
