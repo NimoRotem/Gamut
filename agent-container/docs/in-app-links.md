@@ -69,7 +69,7 @@ page: "If you don't see it, scroll down."
 
 | Path | Page | Main controls |
 |---|---|---|
-| `/agents/<slug>` | Agent home | "Recent Sessions", "Bookmarks", "Triggers", "Connections", "Skills", "External Integrations", "Volumes" ("New Volume", "Saved volumes", "Mounted"), "Agent Default Model", "Session Auto-Delete", "API Log Auto-Delete", "Subagents" and "Workflows" launch policies (owners only), "System Prompt", "Agent Directory", "Hooks" |
+| `/agents/<slug>` | Agent home | "Recent Sessions", "Bookmarks", "Triggers", "Connections", "Skills", "External Integrations", "Volumes" ("New Volume", "Saved volumes", "Mounted"), "Agent Default Model", "Session Auto-Delete", "API Log Auto-Delete", "Resources" (owners only), "Subagents" and "Workflows" launch policies (owners only), "System Prompt", "Agent Directory", "Hooks" |
 | `/agents/<slug>/secrets` | Agent Secrets | Add or edit the API keys and tokens this agent reads as env vars (agent owner only) |
 | `/agents/<slug>/connections` | Agent Connections | Connected accounts and remote MCP servers for this agent |
 | `/agents/<slug>/memories` | Memories | "Search memories…", view and edit memory files |

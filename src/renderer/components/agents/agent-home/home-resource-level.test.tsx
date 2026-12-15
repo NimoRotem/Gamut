@@ -98,6 +98,14 @@ describe('HomeResourceLevel', () => {
     expect(mocks.mutate).toHaveBeenCalledWith('4c-8g')
   })
 
+  it('does not save again when the level in effect is clicked', async () => {
+    render(<HomeResourceLevel agentSlug="sales" />)
+
+    await userEvent.click(screen.getByTestId('home-resource-level-option-default'))
+
+    expect(mocks.mutate).not.toHaveBeenCalled()
+  })
+
   it('is left out when the runtime lists only its default level', () => {
     mocks.useLevel.mockReturnValue({ data: { levelId: 'default', levels: levels.slice(0, 1) } })
     render(<HomeResourceLevel agentSlug="sales" />)

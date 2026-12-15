@@ -82,11 +82,6 @@ export function useHasRunningAgents() {
   })
 }
 
-/**
- * The global guidance appended to every agent's system prompt. Readable by
- * every signed-in user (unlike `useSettings()`); admins write it through
- * `useUpdateSettings()`, whose `['settings']` invalidation refreshes this.
- */
 /** The resource levels a container runner offers an agent: its default level, then its sizes. */
 export function useResourceLevels(runner: string) {
   return useQuery<ResourceLevelsResponse>({
@@ -100,6 +95,11 @@ export function useResourceLevels(runner: string) {
   })
 }
 
+/**
+ * The global guidance appended to every agent's system prompt. Readable by
+ * every signed-in user (unlike `useSettings()`); admins write it through
+ * `useUpdateSettings()`, whose `['settings']` invalidation refreshes this.
+ */
 export function useGlobalInstructions() {
   return useQuery<{ globalInstructions: string }>({
     queryKey: ['settings', 'global-instructions'],

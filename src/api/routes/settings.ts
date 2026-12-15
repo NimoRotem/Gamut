@@ -581,7 +581,6 @@ settings.put(
   },
 )
 
-// POST /api/settings/start-runner - Start a container runtime
 // The resource levels of a runner (the configured one unless named), for the picker of the default level.
 settings.get('/resource-levels', async (c) => {
   const current = await getSettings()
@@ -597,6 +596,7 @@ settings.get('/resource-levels', async (c) => {
   return c.json(response)
 })
 
+// POST /api/settings/start-runner - Start a container runtime
 settings.post('/start-runner', async (c) => {
   try {
     const body = await c.req.json()

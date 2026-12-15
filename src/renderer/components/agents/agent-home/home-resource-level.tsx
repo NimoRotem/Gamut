@@ -67,7 +67,7 @@ export function HomeResourceLevel({ agentSlug }: { agentSlug: string }) {
                   type="button"
                   role="option"
                   aria-selected={isSelected}
-                  onClick={() => update.mutate(level.id)}
+                  onClick={() => { if (!isSelected) update.mutate(level.id) }}
                   data-testid={`${TEST_ID}-option-${level.id}`}
                   className={cn(
                     'flex flex-col gap-0.5 rounded-item px-2 py-1.5 text-left text-xs hover:bg-accent hover:text-accent-foreground',
