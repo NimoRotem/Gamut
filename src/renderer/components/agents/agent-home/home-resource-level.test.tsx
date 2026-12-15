@@ -1,0 +1,87 @@
+// @vitest-environment jsdom
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { render, screen, cleanup } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+
+const mocks = vi.hoisted(() => ({
+  useLevel: vi.fn(),
+  mutate: vi.fn(),
+  canAdminAgent: vi.fn(),
+}))
+
+vi.mock('@renderer/hooks/use-agent-resource-level', () => ({
+  useAgentResourceLevel: (...args: unknown[]) => mocks.useLevel(...args),
+  useUpdateAgentResourceLevel: () => ({ mutate: mocks.mutate, isPending: false }),
+}))
+
+vi.mock('@renderer/context/user-context', () => ({
+  useUser: () => ({ canAdminAgent: mocks.canAdminAgent }),
+}))
+
+// Radix popovers portal their content and need pointer plumbing jsdom lacks;
+// render trigger and content inline so the options are reachable.
+vi.mock('@renderer/components/ui/popover', () => ({
+  Popover: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+  PopoverTrigger: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
+  PopoverContent: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+}))
+
+import { HomeResourceLevel } from './home-resource-level'
+
+const levels = [
+  { id: 'default', label: 'Default', cpu: 2, memory: '4g' },
+  { id: 'small', label: 'Small', cpu: 1, memory: '2g' },
+  { id: 'large', label: 'Large', cpu: 4, memory: '8g', warning: "More than the built-in runtime's VM has: 4 GB of memory, 4 CPUs." },
+]
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  mocks.canAdminAgent.mockReturnValue(true)
+  mocks.useLevel.mockReturnValue({ data: { levelId: 'default', levels } })
+})
+
+afterEach(() => cleanup())
+
+describe('HomeResourceLevel', () => {
+  it('shows the level in effect on the trigger and marks it in the list', () => {
+    render(<HomeResourceLevel agentSlug="sales" />)
+
+    expect(screen.getByTestId('home-resource-level-trigger')).toHaveTextContent('Default')
+    expect(screen.getByTestId('home-resource-level-option-default')).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('home-resource-level-option-small')).toHaveAttribute('aria-selected', 'false')
+  })
+
+  it('lists every level the host app sends, with its CPU and memory', () => {
+    render(<HomeResourceLevel agentSlug="sales" />)
+
+    expect(screen.getByTestId('home-resource-level-option-default')).toHaveTextContent('2 CPUs · 4 GB')
+    expect(screen.getByTestId('home-resource-level-option-small')).toHaveTextContent('1 CPU · 2 GB')
+    expect(screen.getByTestId('home-resource-level-option-large')).toHaveTextContent('4 CPUs · 8 GB')
+  })
+
+  it('shows the warning the host app gives for a level, and still lets it be picked', async () => {
+    render(<HomeResourceLevel agentSlug="sales" />)
+
+    expect(screen.getByTestId('home-resource-level-warning-large')).toHaveTextContent("More than the built-in runtime's VM has")
+    expect(screen.queryByTestId('home-resource-level-warning-small')).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByTestId('home-resource-level-option-large'))
+
+    expect(mocks.mutate).toHaveBeenCalledWith('large')
+  })
+
+  it('is left out when the runtime lists only its default level', () => {
+    mocks.useLevel.mockReturnValue({ data: { levelId: 'default', levels: levels.slice(0, 1) } })
+    render(<HomeResourceLevel agentSlug="sales" />)
+
+    expect(screen.queryByTestId('home-resource-level-card')).not.toBeInTheDocument()
+  })
+
+  it('is shown only to the agent’s owners, and does not ask for the levels otherwise', () => {
+    mocks.canAdminAgent.mockReturnValue(false)
+    render(<HomeResourceLevel agentSlug="sales" />)
+
+    expect(screen.queryByTestId('home-resource-level-card')).not.toBeInTheDocument()
+    expect(mocks.useLevel).toHaveBeenCalledWith('sales', false)
+  })
+})

@@ -6,6 +6,7 @@ import { useFilePreview } from '@renderer/context/file-preview-context'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@renderer/components/ui/collapsible'
 import { HomeDefaultModel } from './home-default-model'
 import { HomeRetention } from './home-retention'
+import { HomeResourceLevel } from './home-resource-level'
 import { HomeLaunchPolicies } from './home-launch-policies'
 import { HOME_SECTION_HEADER_CLASS, useHomeCardLook } from './home-collapsible'
 
@@ -34,6 +35,7 @@ export function HomeExtras({ agentSlug, onOpenSettings, className }: HomeExtrasP
         <div className="divide-y divide-border/50">
           <HomeDefaultModel agentSlug={agentSlug} />
           <HomeRetention agentSlug={agentSlug} />
+          <HomeResourceLevel agentSlug={agentSlug} />
           <HomeLaunchPolicies agentSlug={agentSlug} />
         </div>
       </div>
