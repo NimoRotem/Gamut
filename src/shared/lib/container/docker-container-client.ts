@@ -1,12 +1,48 @@
 import os from 'os'
 import { BaseContainerClient, FUSE_RUN_FLAGS, checkCommandAvailable, execWithPath } from './base-container-client'
 import type { ContainerConfig } from './types'
+import type { AppSettings } from '@shared/lib/config/settings'
+import { GIB, buildResourceLevels, overCapacityWarning, type ResourceCapacity, type ResourceLevel, type ResourceLevelSize } from './resource-levels'
+
+const DOCKER_LEVEL_SIZES: readonly ResourceLevelSize[] = [
+  { id: 'small', label: 'Small', cpu: 1, memoryGiB: 2 },
+  { id: 'medium', label: 'Medium', cpu: 2, memoryGiB: 4 },
+  { id: 'large', label: 'Large', cpu: 4, memoryGiB: 8 },
+  { id: 'xlarge', label: 'Extra large', cpu: 8, memoryGiB: 16 },
+]
+
+const DOCKER_INFO_TIMEOUT_MS = 10_000
+
+/**
+ * What the Docker daemon has for all its containers: Docker Desktop's VM, or
+ * the machine on native Linux. Null when the daemon does not answer.
+ */
+async function readDockerCapacity(): Promise<ResourceCapacity | null> {
+  try {
+    const { stdout } = await execWithPath('docker info --format "{{.NCPU}} {{.MemTotal}}"', { timeoutMs: DOCKER_INFO_TIMEOUT_MS })
+    const [cpu, memoryBytes] = stdout.trim().split(/\s+/).map(Number)
+    if (!(cpu > 0) || !(memoryBytes > 0)) return null
+    // The kernel keeps part of the VM's memory, so an 8 GB VM reports about 7.75 GiB.
+    return { cpu, memoryBytes: Math.ceil(memoryBytes / GIB) * GIB }
+  } catch {
+    return null
+  }
+}
 
 /**
  * Docker implementation of ContainerClient.
  */
 export class DockerContainerClient extends BaseContainerClient {
   static readonly runnerName = 'docker'
+
+  static resourceLevels(settings: AppSettings): ResourceLevel[] {
+    return buildResourceLevels(settings, DOCKER_LEVEL_SIZES)
+  }
+
+  static async describeResourceLevels(settings: AppSettings): Promise<ResourceLevel[]> {
+    const capacity = await readDockerCapacity()
+    return buildResourceLevels(settings, DOCKER_LEVEL_SIZES, (size) => capacity ? overCapacityWarning(size, capacity, 'Docker') : undefined)
+  }
 
   constructor(config: ContainerConfig) {
     super(config)

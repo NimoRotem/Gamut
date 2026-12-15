@@ -53,6 +53,7 @@ import { getServerFacts } from '../facts/server-facts'
 import { contextBreakdownResponseSchema, type RuntimeContext } from './context-breakdown-schema'
 import { dockerStoppedInspectSchema } from './container-stop-schema'
 import { containerSessionOwner, type ContainerSessionOwner } from './agent-sessions-access'
+import { buildResourceLevels, resolveResourceLevel, type ResourceLevel } from './resource-levels'
 
 /**
  * The integration families whose providers this host can run, by the same
@@ -368,6 +369,19 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
 
   /** Whether settings.container.agentImage is honored by this runtime. */
   static readonly supportsCustomAgentImage: boolean = true
+
+  /**
+   * The resource levels an agent on this runtime can pick, the default first.
+   * A runtime that lists only the default gives every agent the app-wide limit.
+   */
+  static resourceLevels(settings: AppSettings): ResourceLevel[] {
+    return buildResourceLevels(settings, [])
+  }
+
+  /** The same levels as shown to a person: each with a warning when it does not fit this runtime as it is now. */
+  static async describeResourceLevels(settings: AppSettings): Promise<ResourceLevel[]> {
+    return this.resourceLevels(settings)
+  }
 
   /** The CLI the Debug tab lists containers and reads logs with, or null when this runner's containers are not on this machine. */
   static debugCliCommand(): string | null {
@@ -831,7 +845,8 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
       settings = startSettings
       const runner = this.getRunnerShellCommand()
       const image = startSettings.container.agentImage
-      const { cpu, memory } = startSettings.container.resourceLimits
+      const levels = (this.constructor as typeof BaseContainerClient).resourceLevels(startSettings)
+      const { cpu, memory } = resolveResourceLevel(levels, options?.resourceLevel)
 
       // Ensure image exists (build if not), self-healing the runtime if the
       // build fails because the VM is dirty/unreachable (SUP-291).

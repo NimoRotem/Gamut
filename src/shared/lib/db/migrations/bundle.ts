@@ -968,5 +968,13 @@ export const migrationBundle: readonly MigrationMeta[] = [
     "bps": true,
     "folderMillis": 1796938863684,
     "hash": "b98b2248649a5b99f6557a80cc3682db29b8362482c59b490457a0da2b7d3641"
+  },
+  {
+    "sql": [
+      "ALTER TABLE `agents` ADD `resource_level` text;"
+    ],
+    "bps": true,
+    "folderMillis": 1797300502666,
+    "hash": "e4fadad35c864c767bdc500e0ce3cda9955534684f46f91362f9dc68b27b2f93"
   }
 ]

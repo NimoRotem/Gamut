@@ -6,6 +6,8 @@ import { BaseContainerClient, checkCommandAvailable, execWithPath, shellEscape, 
 import { getDataDir } from '@shared/lib/config/data-dir'
 import { getSettings, type AppSettings } from '@shared/lib/config/settings'
 import { DEFAULT_LIMA_VM_MEMORY } from './types'
+import { buildResourceLevels, overCapacityWarning, type ResourceLevel, type ResourceLevelSize } from './resource-levels'
+import { parseVmMemoryBytes } from './vm-memory'
 import type { ContainerConfig } from './types'
 import limaPackages from './lima-packages.json'
 import os from 'os'
@@ -489,6 +491,17 @@ async function verifyDataDirVisibleInVmOnce(): Promise<void> {
   }
 }
 
+/** The CPUs the VM is created with; every agent's container shares them. */
+const LIMA_VM_CPUS = 4
+
+// No level asks for more CPUs than the VM has.
+const LIMA_LEVEL_SIZES: readonly ResourceLevelSize[] = [
+  { id: 'small', label: 'Small', cpu: 1, memoryGiB: 2 },
+  { id: 'medium', label: 'Medium', cpu: 2, memoryGiB: 4 },
+  { id: 'large', label: 'Large', cpu: LIMA_VM_CPUS, memoryGiB: 8 },
+  { id: 'xlarge', label: 'Extra large', cpu: LIMA_VM_CPUS, memoryGiB: 16 },
+]
+
 /**
  * Lima + nerdctl implementation of ContainerClient.
  * Uses a Lima VM with Apple's Virtualization.framework to run containers
@@ -499,6 +512,17 @@ async function verifyDataDirVisibleInVmOnce(): Promise<void> {
  */
 export class LimaContainerClient extends BaseContainerClient {
   static readonly runnerName = 'lima'
+
+  static resourceLevels(settings: AppSettings): ResourceLevel[] {
+    return buildResourceLevels(settings, LIMA_LEVEL_SIZES)
+  }
+
+  /** Every agent's container shares the one VM, so a level larger than the VM cannot be had. */
+  static async describeResourceLevels(settings: AppSettings): Promise<ResourceLevel[]> {
+    const memoryBytes = parseVmMemoryBytes(settings.container.runtimeSettings?.lima?.vmMemory || DEFAULT_LIMA_VM_MEMORY)
+    return buildResourceLevels(settings, LIMA_LEVEL_SIZES, (size) =>
+      memoryBytes === null ? undefined : overCapacityWarning(size, { cpu: LIMA_VM_CPUS, memoryBytes }, "the built-in runtime's VM"))
+  }
 
   constructor(config: ContainerConfig) {
     super(config)
@@ -1333,7 +1357,7 @@ async function createLimaVm(): Promise<void> {
     // agent containers mount is under it.
     `  - location: "${runsInAppSandbox(getServerFacts()) ? getDataDir() : '~'}"`,
     '    writable: true',
-    'cpus: 4',
+    `cpus: ${LIMA_VM_CPUS}`,
     `memory: ${vmMemory}`,
     'disk: 60GiB',
     '',

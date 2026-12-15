@@ -281,6 +281,13 @@ export interface AgentCatalog {
   insert(record: { slug: AgentSlug; name: string; description?: string; avatar?: AgentAvatar; createdAt: Date }, request?: { receiptKey: string; ownerId?: string }): Promise<AgentReference>
   /** Change an agent's identity or appearance; null when there is no such agent. */
   update(slug: AgentSlug, changes: AgentIdentityChanges): Promise<AgentReference | null>
+  /**
+   * The id of the resource level picked for the agent, from its container
+   * runtime's list; null when none was picked or there is no such agent.
+   */
+  resourceLevel(slug: AgentSlug): Promise<string | null>
+  /** Pick a resource level for the agent's next container start; null goes back to the runtime's default. */
+  setResourceLevel(slug: AgentSlug, levelId: string | null): Promise<void>
   /** The agent slug for a display slug or a slug, or null when there is no such agent. */
   resolve(input: string): Promise<AgentSlug | null>
   /** The agent for a display slug or a slug, or null when there is no such agent. */
