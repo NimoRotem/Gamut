@@ -371,16 +371,30 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
   static readonly supportsCustomAgentImage: boolean = true
 
   /**
-   * The resource levels an agent on this runtime can pick, the default first.
-   * A runtime that lists only the default gives every agent the app-wide limit.
+   * The resource levels an agent on this runtime can pick, the default first:
+   * the deployment's catalog when it sets one, else the runtime's own list.
    */
   static resourceLevels(settings: AppSettings): ResourceLevel[] {
-    return buildResourceLevels(settings, [])
+    return this.deploymentResourceLevels() ?? this.runtimeResourceLevels(settings)
   }
 
   /** The same levels as shown to a person: each with a warning when it does not fit this runtime as it is now. */
   static async describeResourceLevels(settings: AppSettings): Promise<ResourceLevel[]> {
-    return this.resourceLevels(settings)
+    return this.deploymentResourceLevels() ?? this.describeRuntimeResourceLevels(settings)
+  }
+
+  /** The catalog the deployment sets for this runtime, if any. */
+  protected static deploymentResourceLevels(): ResourceLevel[] | undefined {
+    return undefined
+  }
+
+  /** The runtime's own levels. One that lists only the default gives every agent the app-wide limit. */
+  protected static runtimeResourceLevels(settings: AppSettings): ResourceLevel[] {
+    return buildResourceLevels(settings, [])
+  }
+
+  protected static async describeRuntimeResourceLevels(settings: AppSettings): Promise<ResourceLevel[]> {
+    return this.runtimeResourceLevels(settings)
   }
 
   /** What all this runtime's containers share, when a person sets it outside this app. Null when there is no such thing to show. */
