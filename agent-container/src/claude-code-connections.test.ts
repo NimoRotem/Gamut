@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Options, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 
-type MockQueryCall = { options: Record<string, unknown> }
+type MockQueryCall = { options: Record<string, unknown>; prompt: AsyncIterable<SDKUserMessage> }
 type MockMcpStatus = { name: string; status: string }
 type MockSetServersResult = { added: string[]; removed: string[]; errors: Record<string, string> }
 const calls: MockQueryCall[] = []
@@ -85,8 +86,8 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => {
   }
 
   return {
-    query: vi.fn((args: { options: Record<string, unknown> }) => {
-      calls.push({ options: args.options })
+    query: vi.fn((args: MockQueryCall) => {
+      calls.push(args)
       return makeQuery(args)
     }),
   }
@@ -440,30 +441,54 @@ describe('ClaudeCodeProcess runtime connection handling', () => {
     expect(mcpServerStatusCalls).toBe(1)
   })
 
-  it('rebuilds a live query when Agent Settings changes connected accounts', async () => {
+  it('queues silent and regular messages without restarting, then refreshes the account list at turn start', async () => {
     const claude = await startProcess('test-runtime-connection-refresh')
-    expect(calls).toHaveLength(1)
+    const firstQuery = calls[0]
+    const input = firstQuery.prompt[Symbol.asyncIterator]()
+    const hook = (firstQuery.options.hooks as Options['hooks'])!.UserPromptSubmit![0].hooks[0]
+    const submitPrompt = (prompt: string, prompt_id: string) => hook({
+      hook_event_name: 'UserPromptSubmit',
+      prompt_id,
+      session_id: 'test-runtime-connection-refresh',
+      transcript_path: '/tmp/transcript.jsonl',
+      cwd: '/tmp',
+      prompt,
+    }, undefined, { signal: new AbortController().signal })
+    const signal = (firstQuery.options.abortController as AbortController).signal
 
+    await claude.sendMessage('Check for follow-ups')
+    expect(await submitPrompt('Check for follow-ups', 'first')).toEqual({})
+
+    process.env.CONNECTED_ACCOUNTS = JSON.stringify({
+      gmail: [{ name: 'Work Gmail', id: 'account-gmail', status: 'active' }],
+    })
+    await claude.sendMessage('@Teammate connected', undefined, { shouldQuery: false, globalInstructions: 'A pending runtime change' })
+    await claude.sendMessage('Check the connected Gmail account')
+
+    expect(calls).toHaveLength(1)
+    expect(signal.aborted).toBe(false)
+    await input.next()
+    expect((await input.next()).value).toMatchObject({
+      shouldQuery: false,
+      message: { content: [{ text: '@Teammate connected' }] },
+    })
+    expect((await input.next()).value).toMatchObject({
+      message: { content: [{ text: 'Check the connected Gmail account' }] },
+    })
+    expect(await submitPrompt('Check the connected Gmail account', 'first')).toEqual({})
+
+    // Use the account state when the queued turn actually starts.
     process.env.CONNECTED_ACCOUNTS = JSON.stringify({
       gmail: [{ name: 'Work Gmail', id: 'account-gmail', status: 'expired' }],
     })
-    await claude.sendMessage('Check the connected Gmail account')
-
-    // Connected accounts reach the model through the prompt alone, and the
-    // prompt is baked at query creation — so this one is still a re-query.
-    expect(calls).toHaveLength(2)
-    expect(setMcpServersCalls).toHaveLength(0)
-    expect(calls[1].options.systemPrompt.prompt).toContain('Work Gmail')
-    expect(calls[1].options.systemPrompt.prompt).toContain('account-gmail')
-    expect(calls[1].options.systemPrompt.prompt).toContain('status: `expired`')
-    expect(calls[1].options.systemPrompt.prompt).toContain('Make the intended proxy call')
-    expect(calls[1].options.systemPrompt.prompt).toContain('Do NOT report them as missing')
-
+    expect(await submitPrompt('Check the connected Gmail account', 'second')).toMatchObject({
+      hookSpecificOutput: { additionalContext: expect.stringContaining('"Work Gmail" (ID: "account-gmail", status: expired)') },
+    })
     process.env.CONNECTED_ACCOUNTS = '{}'
-    await claude.sendMessage('Continue without Gmail')
-
-    expect(calls).toHaveLength(3)
-    expect(calls[2].options.systemPrompt.prompt).not.toContain('Work Gmail')
+    expect(await submitPrompt('Continue without Gmail', 'third')).toMatchObject({
+      hookSpecificOutput: { additionalContext: expect.stringContaining('No personal OAuth accounts are assigned.') },
+    })
+    expect(await submitPrompt('Continue', 'fourth')).toEqual({})
   })
 
   it('treats unset and serialized empty projections as equivalent', async () => {
@@ -698,15 +723,12 @@ describe('ClaudeCodeProcess remote MCP handshake gate', () => {
     expect(calls).toHaveLength(2)
   })
 
-  it('skips the probe entirely when the change left no remote MCPs configured', async () => {
-    const claude = await startProcess('test-handshake-gate-accounts-only')
+  it('skips the probe entirely when a re-query removes the last remote MCP', async () => {
+    process.env.REMOTE_MCPS = CALENDAR
+    const claude = await startProcess('test-handshake-gate-no-servers')
 
-    // A connected-account-only change still re-queries, but there is no remote
-    // MCP handshake to wait on.
-    process.env.CONNECTED_ACCOUNTS = JSON.stringify({
-      gmail: [{ name: 'Work Gmail', id: 'account-gmail' }],
-    })
-    await claude.sendMessage('Check the connected Gmail account')
+    process.env.REMOTE_MCPS = '[]'
+    await claude.sendMessage('Think harder', undefined, { effort: 'max' })
 
     expect(calls).toHaveLength(2)
     expect(mcpServerStatusCalls).toBe(0)
