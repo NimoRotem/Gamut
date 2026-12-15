@@ -3,31 +3,29 @@ import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
 import { AgentAdmin, AgentRead, getAgentId, getResolvedAgent } from '../middleware/auth'
 import { getCurrentUserId } from '@shared/lib/auth/config'
-import { agents } from '@shared/lib/agent-actor'
-import { getSettings, type AppSettings } from '@shared/lib/config/settings'
-import { getContainerClientClass, type ContainerRunner } from '@shared/lib/container/client-factory'
-import { DEFAULT_RESOURCE_LEVEL_ID, resolveResourceLevel, type AgentResourceLevelResponse } from '@shared/lib/container/resource-levels'
+import { agents, containerHost } from '@shared/lib/agent-actor'
+import { getSettings } from '@shared/lib/config/settings'
+import { DEFAULT_RESOURCE_LEVEL_ID, resolveResourceLevel, type AgentResourceLevelResponse, type ResourceLevel } from '@shared/lib/container/resource-levels'
 import { logAuditEvent } from '@shared/lib/services/audit-log-service'
 
-/** The configured container runtime: it owns the list of levels. */
-function runtimeClass(settings: AppSettings) {
-  return getContainerClientClass(settings.container.containerRunner as ContainerRunner)
+/** The levels of the configured container runtime: it owns the list. */
+async function runtimeLevels(): Promise<ResourceLevel[]> {
+  return containerHost.resourceLevels(await getSettings())
 }
 
-async function resourceLevelResponse(slug: string, settings: AppSettings): Promise<AgentResourceLevelResponse> {
-  const levels = await runtimeClass(settings).describeResourceLevels(settings)
+async function resourceLevelResponse(slug: string, levels: ResourceLevel[]): Promise<AgentResourceLevelResponse> {
   return { levelId: resolveResourceLevel(levels, await agents.resourceLevel(slug)).id, levels }
 }
 
 // Mounted after Authenticated() and ResolveAgent() in the agent router.
 const agentResourceLevel = new Hono()
-  .get('/', AgentRead(), async (c) => c.json(await resourceLevelResponse(getAgentId(c), await getSettings())))
+  .get('/', AgentRead(), async (c) => c.json(await resourceLevelResponse(getAgentId(c), await runtimeLevels())))
   .put('/', AgentAdmin(), zValidator('json', z.object({ levelId: z.string().min(1).max(64) })), async (c) => {
     const slug = getAgentId(c)
     const { levelId } = c.req.valid('json')
-    const settings = await getSettings()
+    const levels = await runtimeLevels()
     // Only a level the configured runtime lists can be picked.
-    if (!runtimeClass(settings).resourceLevels(settings).some((level) => level.id === levelId)) {
+    if (!levels.some((level) => level.id === levelId)) {
       return c.json({ error: 'Unknown resource level' }, 400)
     }
     const picked = levelId === DEFAULT_RESOURCE_LEVEL_ID ? null : levelId
@@ -37,7 +35,7 @@ const agentResourceLevel = new Hono()
       await getResolvedAgent(c).container.invalidate()
       await logAuditEvent({ userId: getCurrentUserId(c), object: 'agent', objectId: slug, action: 'updated', details: { fields: ['resourceLevel'] } })
     }
-    return c.json(await resourceLevelResponse(slug, settings))
+    return c.json(await resourceLevelResponse(slug, levels))
   })
 
 export default agentResourceLevel
