@@ -31,8 +31,14 @@ describe('RuleProposalRequestItem', () => {
   })
 
   it('shows the prompt and the code of a rule with both, and that the code picks what the model reads', () => {
-    renderCard({ code: '(req) => req.body.external', prompt: 'Emails with financial figures', judgedBy: 'Gamut decision model' })
-    expect(screen.getByTestId('rule-proposal-prompt').textContent).toBe('Emails with financial figures')
+    renderCard({
+      code: '(req) => req.body.external',
+      prompt: 'Emails with `financial figures`',
+      restatement: 'Only requests with `external` set are checked by the model.',
+      judgedBy: 'Gamut decision model',
+    })
+    expect(screen.getByTestId('rule-proposal-prompt').textContent).toBe('Emails with `financial figures`')
+    expect(screen.getByTestId('rule-proposal-restatement').querySelector('code')?.textContent).toBe('external')
     expect(screen.getByText('Show code')).toBeTruthy()
     expect(screen.getByText(/when the code returns true, unless a model finds that this doesn't cover them/)).toBeTruthy()
     expect(screen.getByTestId('rule-proposal-judge').textContent)
