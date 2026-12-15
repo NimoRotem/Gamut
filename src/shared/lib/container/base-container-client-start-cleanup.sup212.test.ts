@@ -334,4 +334,17 @@ describe('start() resource level', () => {
     expect(await runWith(null)).toContain('--cpus=2 --memory=2g')
     expect(await runWith('from-another-runtime')).toContain('--cpus=2 --memory=2g')
   })
+
+  it('uses the deployment catalog in place of the runtime levels when the deployment sets one', async () => {
+    vi.stubEnv('AGENT_RESOURCE_CATALOG', JSON.stringify([
+      { id: 'default', cpu: 1, memoryMiB: 1024 },
+      { id: 'large', cpu: 8, memoryMiB: 16384 },
+    ]))
+    try {
+      expect(await runWith('large')).toContain('--cpus=8 --memory=16g')
+      expect(await runWith(null)).toContain('--cpus=1 --memory=1g')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
 })

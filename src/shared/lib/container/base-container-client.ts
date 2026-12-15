@@ -53,7 +53,7 @@ import { getServerFacts } from '../facts/server-facts'
 import { contextBreakdownResponseSchema, type RuntimeContext } from './context-breakdown-schema'
 import { dockerStoppedInspectSchema } from './container-stop-schema'
 import { containerSessionOwner, type ContainerSessionOwner } from './agent-sessions-access'
-import { buildResourceLevels, resolveResourceLevel, type ResourceLevel, type RuntimeCapacity } from './resource-levels'
+import { buildResourceLevels, deploymentCatalog, resolveResourceLevel, type ResourceLevel, type RuntimeCapacity } from './resource-levels'
 
 /**
  * The integration families whose providers this host can run, by the same
@@ -383,9 +383,9 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
     return this.deploymentResourceLevels() ?? this.describeRuntimeResourceLevels(settings)
   }
 
-  /** The catalog the deployment sets for this runtime, if any. */
+  /** The catalog the deployment sets in AGENT_RESOURCE_CATALOG, if any. */
   protected static deploymentResourceLevels(): ResourceLevel[] | undefined {
-    return undefined
+    return deploymentCatalog(process.env.AGENT_RESOURCE_CATALOG)
   }
 
   /** The runtime's own levels. One that lists only the default gives every agent the app-wide limit. */
