@@ -1,5 +1,5 @@
 import { useId, type ComponentProps, type ReactNode } from 'react'
-import { AlertCircle, CheckCircle, ChevronRight, HelpCircle, Loader2 } from 'lucide-react'
+import { AlertCircle, CheckCircle, ChevronRight, HelpCircle, Loader2, Clock3 } from 'lucide-react'
 import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
 import { cn } from '@shared/lib/utils/cn'
@@ -177,8 +177,8 @@ export function IntegrationSetupTextArea({ label, optional, id, hideLabel, ...pr
   </div>
 }
 
-export function IntegrationSetupFeedback({ state, children }: { state: 'error' | 'success' | 'pending'; children: ReactNode }) {
-  const Icon = state === 'error' ? AlertCircle : state === 'success' ? CheckCircle : Loader2
+export function IntegrationSetupFeedback({ state, children }: { state: 'error' | 'success' | 'pending' | 'waiting'; children: ReactNode }) {
+  const Icon = state === 'error' ? AlertCircle : state === 'success' ? CheckCircle : state === 'waiting' ? Clock3 : Loader2
   const colors = state === 'error' ? 'border-red-200 bg-red-50 text-red-600 dark:border-red-900 dark:bg-red-950 dark:text-red-400'
     : state === 'success' ? 'border-green-200 bg-green-50 text-green-600 dark:border-green-900 dark:bg-green-950 dark:text-green-400'
       : 'border-border bg-background text-muted-foreground'

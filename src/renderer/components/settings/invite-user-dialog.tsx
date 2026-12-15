@@ -89,14 +89,14 @@ export function InviteUserDialog({ open, onOpenChange, onInvited }: InviteUserDi
 
       if (!res.ok) {
         const err = await res.json()
-        setServerError(err.error || 'Failed to invite user')
+        setServerError(err.error || 'Failed to invite member')
         return
       }
 
       setTempPassword(password)
       onInvited()
     } catch {
-      setServerError('Failed to invite user')
+      setServerError('Failed to invite member')
     } finally {
       setIsSubmitting(false)
     }
@@ -114,11 +114,11 @@ export function InviteUserDialog({ open, onOpenChange, onInvited }: InviteUserDi
     <Dialog open={open} onOpenChange={handleClose}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{tempPassword ? 'User Invited' : 'Invite User'}</DialogTitle>
+          <DialogTitle>{tempPassword ? 'Member Invited' : 'Invite Member'}</DialogTitle>
           <DialogDescription>
             {tempPassword
-              ? 'Share the temporary password with the new user.'
-              : 'Create a new user account with a temporary password.'}
+              ? 'Share the temporary password with the new member.'
+              : 'Create an account with a temporary password.'}
           </DialogDescription>
         </DialogHeader>
 
@@ -133,7 +133,7 @@ export function InviteUserDialog({ open, onOpenChange, onInvited }: InviteUserDi
                 </Button>
               </div>
               <p className="text-xs text-muted-foreground">
-                The user will be prompted to change this password on first login.
+                They’ll need to change this password when they first sign in.
               </p>
             </div>
             <DialogFooter>
@@ -148,7 +148,7 @@ export function InviteUserDialog({ open, onOpenChange, onInvited }: InviteUserDi
                 id="invite-name"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="User's name"
+                placeholder="Full name"
                 className={fieldErrors.name ? 'border-destructive' : ''}
                 autoFocus
               />
@@ -164,7 +164,7 @@ export function InviteUserDialog({ open, onOpenChange, onInvited }: InviteUserDi
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="user@example.com"
+                placeholder="name@example.com"
                 className={fieldErrors.email ? 'border-destructive' : ''}
               />
               {fieldErrors.email && (
@@ -179,7 +179,7 @@ export function InviteUserDialog({ open, onOpenChange, onInvited }: InviteUserDi
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="user">User</SelectItem>
+                  <SelectItem value="user">Member</SelectItem>
                   <SelectItem value="admin">Admin</SelectItem>
                 </SelectContent>
               </Select>

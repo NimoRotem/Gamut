@@ -80,7 +80,7 @@ it('requires write permissions', async () => {
 })
 it('an install request waits for an owner, and the health check finishes it once approved', async () => {
   const { id, state } = await start(); await manifest(state)
-  expect(await githubSetup.callback!({ state, parameters: { setup_action: 'request' } })).toEqual({ waiting: true })
+  expect(await githubSetup.callback!({ state, parameters: { setup_action: 'request' } })).toEqual({ waiting: true, integrationId: id })
   const waiting = (await readGitHubIntegration(id)).config
   expect(waiting).toMatchObject({ app: appIdentity, installationRequested: true })
   expect([waiting.pending, waiting.authorizationError]).toEqual([undefined, undefined])
@@ -128,7 +128,7 @@ it('an install request after GitHub removed the installation never reads as conn
   // Made before connectedAt existed: the request keeps its connection history.
   await updateGitHubConfig(id, config => ({ ...config, connectedAt: undefined, authorizationError: 'GitHub access was removed or suspended. Reconnect this integration.' }))
   const { url } = await githubSetup.authorize!.run((await getAgentIntegration(id))!, {}, context)
-  expect(await githubSetup.callback!({ state: new URL(url).searchParams.get('state')!, parameters: { setup_action: 'request' } })).toEqual({ waiting: true })
+  expect(await githubSetup.callback!({ state: new URL(url).searchParams.get('state')!, parameters: { setup_action: 'request' } })).toEqual({ waiting: true, integrationId: id })
   expect(githubProvider.serialize!((await getAgentIntegration(id))!)).toMatchObject({ hasCredentials: false, reconnectRequired: true })
 })
 it('hides an attempt until GitHub creates its app, and deletes it at the next setup once its link expired', async () => {

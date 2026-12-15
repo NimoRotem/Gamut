@@ -49,7 +49,7 @@ function GlobalSetting({ volume }: { volume: VolumeDefinitionSummary }) {
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{current ? `Remove ${volume.name} from every agent that has it only as a global drive?` : `Add ${volume.name} to every agent as ${LEVEL_LABEL[level]}?`}</AlertDialogTitle>
-          <AlertDialogDescription>{current ? 'Agents that have it as their own drive keep it.' : 'Agents get it on their next start.'}</AlertDialogDescription>
+          <AlertDialogDescription>{current ? 'Agents that have it as their own drive keep it.' : 'Agents get it right away.'}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>

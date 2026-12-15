@@ -128,7 +128,7 @@ Do it yourself instead when the user asks you to, or your browser is already log
           if (latest.authorizationVersion !== config.authorizationVersion || latest.pending?.stateHash !== hash(state)) throw expired()
           return { ...latest, pending: undefined, installation: undefined, connectedAt: latest.connectedAt ?? (latest.installation ? Date.now() : undefined), installationRequested: true, mcp: undefined }
         })
-        return { waiting: true }
+        return { waiting: true, integrationId: row.id }
       }
       // Never trust the callback's installation ID: authenticate as this app and
       // require the private app's owning account. Reinstallation may get a new ID.

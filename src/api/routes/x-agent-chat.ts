@@ -202,7 +202,11 @@ xAgentChat.post('/complete-authorization', async (c) => {
     const result = await found.setup.callback({ state: query.state, code: query.code, error: query.error, parameters: query })
     // A further step in the provider (GitHub installs the app it just created).
     if (result.redirectUrl) return c.json({ status: 'continue', url: result.redirectUrl })
-    if (result.waiting) return c.json({ status: 'waiting' })
+    if (result.waiting) {
+      // As in the browser's callback: an approval that arrives later must be able to finish a paused reconnect.
+      await agentIntegrationManager.awaitSetup(found.integration.id)
+      return c.json({ status: 'waiting' })
+    }
     if (result.cancelled || !result.integrationId) return c.json({ error: 'Authorization was cancelled' }, 400)
     if (result.integrationId !== found.integration.id) return c.json({ error: 'This authorization belongs to another integration' }, 400)
     await agentIntegrationManager.resumeIntegration(result.integrationId)

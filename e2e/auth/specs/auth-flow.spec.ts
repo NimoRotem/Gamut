@@ -122,7 +122,7 @@ test.describe('Auth Flow', () => {
 
   // ── Admin User Management ──────────────────────────────────────────
 
-  test('admin user1 sees user2 in Users tab', async ({ user1Page }) => {
+  test('admin user1 sees user2 in Members tab', async ({ user1Page }) => {
     const settingsPage = new SettingsPage(user1Page)
 
     await settingsPage.open()
@@ -445,9 +445,11 @@ test.describe('Auth Flow', () => {
     // Find user2's row and change role to admin
     const user2Row = user1Page.locator(`[data-testid="user-row-${user2.email}"]`)
     await expect(user2Row).toBeVisible()
-    await user2Row.locator(`[data-testid="user-role-${user2.email}"]`).click()
-    await user1Page.getByRole('option', { name: 'admin' }).click()
-    await expect(user2Row.locator(`[data-testid="user-role-${user2.email}"]`)).toContainText('admin')
+    const role = user2Row.getByRole('combobox')
+    await expect(role).toHaveText('Member')
+    await role.click()
+    await user1Page.getByRole('option', { name: 'Admin' }).click()
+    await expect(role).toHaveText('Admin')
     await settingsPage.close()
   })
 

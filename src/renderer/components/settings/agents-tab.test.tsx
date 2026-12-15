@@ -16,11 +16,16 @@ const rosters: Record<string, unknown[]> = {
 }
 
 vi.mock('@renderer/hooks/use-agent-members', () => ({ useAgentMembers: (slug: string) => ({ data: rosters[slug], isError: slug === 'broken' }) }))
+vi.mock('@renderer/hooks/use-agent-member-agents', () => ({ useAgentMemberAgents: () => [], useAgentShareRoster: () => ({ data: undefined }) }))
+vi.mock('@renderer/components/agents/agent-share-rows', () => ({ AgentShareRows: () => null }))
+vi.mock('@renderer/hooks/use-mobile', () => ({ useIsMobile: () => false }))
+vi.mock('@renderer/lib/env', () => ({ getApiBaseUrl: () => '' }))
+vi.mock('@renderer/context/user-context', () => ({ useUser: () => ({ isAuthMode: true, isAdmin: true, canAdminAgent: () => false }) }))
 vi.mock('@renderer/components/agents/agent-avatar/agent-avatar', () => ({ AgentAvatar: () => null }))
+const { mockApiFetch, mockDeleteAgent, sharePopoverProps } = vi.hoisted(() => ({ mockApiFetch: vi.fn(), mockDeleteAgent: vi.fn(), sharePopoverProps: vi.fn() }))
 vi.mock('@renderer/components/agents/agent-share-popover', () => ({
-  AgentSharePopover: ({ trigger }: { trigger: ReactNode }) => trigger,
+  AgentSharePopover: ({ trigger, ...props }: { trigger: ReactNode }) => { sharePopoverProps(props); return trigger },
 }))
-const { mockApiFetch, mockDeleteAgent } = vi.hoisted(() => ({ mockApiFetch: vi.fn(), mockDeleteAgent: vi.fn() }))
 vi.mock('@renderer/lib/api', () => ({ apiFetch: mockApiFetch }))
 vi.mock('@renderer/hooks/use-agents', () => ({
   useDeleteAgent: () => ({ mutateAsync: mockDeleteAgent }),
@@ -51,19 +56,43 @@ const renderTab = () => render(
 )
 
 describe('AgentsTab', () => {
-  it('counts the joined members in each live roster', async () => {
+  it("shows each live roster's joined members as Agent Home's stack", async () => {
+    slugs.push('solo', 'crowd')
+    rosters.solo = [member('ola', 'owner')]
+    rosters.crowd = [...rosters.sales, member('zed', 'user')]
     renderTab()
-    expect(await screen.findByTestId('agent-members-sales')).toHaveTextContent('5 members')
+    const sales = await screen.findByTestId('agent-members-sales')
+    expect(sales).toHaveAccessibleName('5 members of sales')
+    expect(within(sales).getAllByRole('img', { hidden: true })).toHaveLength(5)
+    expect(sales).not.toHaveTextContent('members')
+    expect(within(screen.getByTestId('agent-members-solo')).getAllByRole('img', { hidden: true })).toHaveLength(1)
+    const crowd = screen.getByTestId('agent-members-crowd')
+    expect(crowd).toHaveAccessibleName('6 members of crowd')
+    expect(within(crowd).getAllByRole('img', { hidden: true })).toHaveLength(4)
+    expect(within(crowd).getByTestId('agent-members-count-crowd')).toHaveTextContent(/^\+2$/)
     expect(within(screen.getByTestId('agent-members-billing')).getByText('No members')).toBeInTheDocument()
     expect(within(screen.getByTestId('agent-members-legal')).getByText('Invited, not joined yet')).toBeInTheDocument()
-    expect(screen.getByTestId('agent-members-loading')).toBeEmptyDOMElement()
+    expect(screen.queryByTestId('agent-members-loading')).not.toBeInTheDocument()
     expect(within(screen.getByTestId('agent-members-broken')).getByText('Could not load members')).toBeInTheDocument()
   })
 
-  it('deletes an agent with no members from its row and drops it from the list', async () => {
+  it('opens a roster whose Invite manages members only', async () => {
+    renderTab()
+    fireEvent.click(await screen.findByTestId('agent-members-sales'))
+    expect(within(screen.getByTestId('agent-members-list-sales')).getAllByRole('listitem')).toHaveLength(5)
+    expect(screen.getByTestId('agent-members-invite-sales')).toBeVisible()
+    expect(sharePopoverProps).toHaveBeenCalledWith(expect.objectContaining({ agentSlug: 'sales', membersOnly: true }))
+  })
+
+  it("deletes an agent with no members from its row's menu and drops it from the list", async () => {
     mockDeleteAgent.mockImplementation(async (slug: string) => { slugs = slugs.filter(s => s !== slug) })
     renderTab()
-    fireEvent.click(await screen.findByTestId('agent-delete-billing'))
+    // Delete sits behind the row's three-dot menu, not on the row.
+    const menu = await screen.findByTestId('agent-menu-billing')
+    expect(menu).toHaveAccessibleName('Actions for billing')
+    expect(screen.queryByTestId('agent-delete-billing')).not.toBeInTheDocument()
+    fireEvent.click(menu)
+    fireEvent.click(screen.getByTestId('agent-delete-billing'))
     expect(screen.getByRole('heading', { name: 'Delete billing?' })).toBeInTheDocument()
 
     const handle = screen.getByTestId('confirm-delete-agent-button')

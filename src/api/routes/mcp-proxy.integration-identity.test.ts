@@ -191,12 +191,21 @@ it('does not forward or report an outage when paused during an upstream handshak
   expect(reportHealth).not.toHaveBeenCalled()
 })
 
-it.each([401, 503])('classifies handshake HTTP %i separately from cancellation and lifecycle rejection', async status => {
+it('classifies handshake HTTP 503 separately from cancellation and lifecycle rejection', async () => {
   const sessionId = await syntheticSession()
-  fetchMock.mockResolvedValue(new Response(null, { status }))
+  fetchMock.mockResolvedValue(new Response(null, { status: 503 }))
   expect((await call(undefined, undefined, sessionId)).status).toBe(502)
-  if (status === 503) expect(reportHealth).toHaveBeenCalledExactlyOnceWith(false)
-  else { expect(reportHealth).not.toHaveBeenCalled(); expect(authRequired).toHaveBeenCalledOnce() }
+  expect(reportHealth).toHaveBeenCalledExactlyOnceWith(false)
+})
+
+it('recovers a handshake HTTP 401 like a 401 to the call: the integration asks for its own reconnect', async () => {
+  const sessionId = await syntheticSession()
+  fetchMock.mockResolvedValue(new Response(null, { status: 401 }))
+  const response = await call(undefined, undefined, sessionId)
+  expect(response.status).toBe(409)
+  expect(await response.json()).toMatchObject({ error: 'integration_reconnect_required' })
+  expect(reportHealth).not.toHaveBeenCalled()
+  expect(authRequired).toHaveBeenCalledOnce()
 })
 
 

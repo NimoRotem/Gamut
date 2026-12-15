@@ -77,12 +77,14 @@ const mockGetConnectorClass = vi.fn()
 
 const mockPauseIntegration = vi.fn()
 const mockResumeIntegration = vi.fn()
+const mockAwaitSetup = vi.fn()
 
 vi.mock('@shared/lib/agent-integrations/agent-integration-manager', () => ({
   agentIntegrationManager: {
     addIntegration: (...args: unknown[]) => mockAddIntegration(...args),
     pauseIntegration: (...args: unknown[]) => mockPauseIntegration(...args),
     resumeIntegration: (...args: unknown[]) => mockResumeIntegration(...args),
+    awaitSetup: (...args: unknown[]) => mockAwaitSetup(...args),
     getConnector: (...args: unknown[]) => {
       const transport = mockGetConnector(...args)
       return transport ? mockChatIntegration(transport) : undefined
@@ -389,6 +391,7 @@ describe('x-agent chat route', () => {
 
       expect(await response.json()).toEqual({ status: 'waiting' })
       expect(mockResumeIntegration).not.toHaveBeenCalled()
+      expect(mockAwaitSetup).toHaveBeenCalledWith('oauth-1')
     })
 
     it('passes a further provider step back to the agent', async () => {

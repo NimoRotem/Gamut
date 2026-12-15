@@ -716,7 +716,7 @@ function SettingsPanel({ agent, placement, open, onClose, onClosed, views, recor
             <AlertDialogTitle>Turn off Team Brain?</AlertDialogTitle>
             <AlertDialogDescription>
               This deletes the Team Brain agent, so nothing syncs and agents can no longer message it. Its drive and files stay where they
-              are, but other agents lose it from their next start. You can set Team Brain up again any time.
+              are, but other agents lose it right away. You can set Team Brain up again any time.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

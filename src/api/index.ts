@@ -209,7 +209,6 @@ if (isAuthMode()) {
     return c.json({
       signupMode: authSettings.signupMode,
       allowLocalAuth: authSettings.allowLocalAuth,
-      allowSocialAuth: authSettings.allowSocialAuth,
       providers: publicProviders,
       passwordMinLength: authSettings.passwordMinLength,
       passwordRequireComplexity: authSettings.passwordRequireComplexity,
