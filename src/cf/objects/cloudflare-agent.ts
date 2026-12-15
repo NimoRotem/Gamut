@@ -742,17 +742,17 @@ export class AgentDurableObject extends DurableObject<Env> {
     const snapshot = this.containerSnapshot()
     if (snapshot) {
       try {
-        await this.startFrom({ containerSnapshot: snapshot, entrypoint: snapshotStartCommand(WORKSPACE_SERVER) }, env)
+        await this.startFrom({ containerSnapshot: snapshot, entrypoint: snapshotStartCommand(WORKSPACE_SERVER) }, env, instance)
         console.log(`[AgentDurableObject ${this.agentName()}] container started from snapshot ${snapshot.name}`)
         return
       } catch (error) {
         await this.fallBackToImage(`starting from container snapshot ${snapshot.name} failed`, error, { snapshot: snapshot.name })
       }
     }
-    await this.startFrom({ image: this.container.images.agent, entrypoint: WORKSPACE_SERVER }, env)
+    await this.startFrom({ image: this.container.images.agent, entrypoint: WORKSPACE_SERVER }, env, instance)
   }
 
-  private async startFrom(source: { image: string; entrypoint: string[] } | { containerSnapshot: ContainerSnapshot; entrypoint: string[] }, env: Record<string, string>): Promise<void> {
+  private async startFrom(source: { image: string; entrypoint: string[] } | { containerSnapshot: ContainerSnapshot; entrypoint: string[] }, env: Record<string, string>, instance: string): Promise<void> {
     // Calls to the deploy's hosts are routed before each start, as the container may call them at once:
     // the routes of a container that was destroyed do not carry over to the next one.
     await this.routeContainerCalls()
