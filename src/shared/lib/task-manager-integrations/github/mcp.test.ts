@@ -77,3 +77,10 @@ it('lets replacement discovery proceed while old discovery finishes late', async
   expect(await pending).toBe(false)
   expect((await readGitHubIntegration(id)).config.mcp?.tools).toEqual(tools)
 })
+it('does not probe while the authorization needs attention', async () => {
+  await updateGitHubConfig(id, config => ({ ...config, authorizationError: 'Reconnect GitHub' }))
+  const before = (await readGitHubIntegration(id)).config.mcp
+  expect(await checkGitHubMcp(id)).toBe(false)
+  expect(discoverTools).not.toHaveBeenCalled()
+  expect((await readGitHubIntegration(id)).config.mcp).toEqual(before)
+})

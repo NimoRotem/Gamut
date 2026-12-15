@@ -5,7 +5,7 @@
  *
  * Each runtime class lists its own levels (`resourceLevels`) and adds a
  * warning to the ones that do not fit it as it is now
- * (`describeResourceLevels`). The first level is always the default. An agent
+ * (`describeResourceLevels`). The first level, if known, is the default. An agent
  * stores only a level id.
  */
 import { z } from 'zod'
@@ -20,7 +20,7 @@ export interface ResourceLevel {
   memory: string
   /** Why the level does not fit the runtime as it is now. It never blocks the choice. */
   warning?: string
-  managed?: boolean
+  instance?: string
   extraCost?: string
 }
 
@@ -35,6 +35,12 @@ export interface ResourceLevelSize {
 export interface ResourceCapacity {
   cpu: number
   memoryBytes: number
+}
+
+export interface ResourceLevelsResponse {
+  usesAppLimits: boolean
+  /** Empty when the deployment does not publish the size of its image. */
+  levels: ResourceLevel[]
 }
 
 /** GET and PUT /api/agents/:id/resource-level answer with this. */
@@ -68,7 +74,7 @@ export function deploymentCatalog(raw: string | undefined, requireInstance = fal
     throw new Error('Each Cloudflare resource needs an instance type')
   }
   return entries.map(({ id, cpu, memoryMiB, instance, extraCost }) => ({
-    id, cpu, instance, managed: true,
+    id, cpu, instance,
     ...(extraCost ? { extraCost } : {}),
     memory: memoryMiB % 1024 === 0 ? `${memoryMiB / 1024}g` : `${memoryMiB}m`,
   }))

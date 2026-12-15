@@ -920,6 +920,7 @@ export class ContainerRuntime {
     const canMount = listed.volumes.length > 0 && client.volumeRunFlags() !== null
     const notMounted = [...listed.notMounted, ...(canMount ? [] : notMountedAll(listed.volumes, 'not supported here'))]
     const volumes = canMount ? listed.volumes : []
+    const resourceLevel = (await this.agent.resourceLevel?.()) ?? null
     // Set at the drive read, so a health read during the container start updates it.
     this.assertCurrent(lifecycle)
     this.missingDrives = notMounted
@@ -931,7 +932,7 @@ export class ContainerRuntime {
       envVars,
       agentName,
       settings,
-      resourceLevel: (await this.agent.resourceLevel?.()) ?? null,
+      resourceLevel,
       volumes,
       onVolumesDropped: () => { volumesDropped = true },
       onAlreadyRunning: () => { alreadyRunning = true },

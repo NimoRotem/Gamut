@@ -53,7 +53,7 @@ import { getServerFacts } from '../facts/server-facts'
 import { contextBreakdownResponseSchema, type RuntimeContext } from './context-breakdown-schema'
 import { dockerStoppedInspectSchema } from './container-stop-schema'
 import { containerSessionOwner, type ContainerSessionOwner } from './agent-sessions-access'
-import { buildResourceLevels, deploymentCatalog, resolveResourceLevel, type ResourceLevel } from './resource-levels'
+import { buildResourceLevels, deploymentCatalog, resolveResourceLevel, type ResourceLevel, type ResourceLevelsResponse } from './resource-levels'
 
 /**
  * The integration families whose providers this host can run, by the same
@@ -369,6 +369,7 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
 
   /** Whether settings.container.agentImage is honored by this runtime. */
   static readonly supportsCustomAgentImage: boolean = true
+  static readonly supportsResourceLimits: boolean = true
 
   /**
    * The resource levels an agent on this runtime can pick, the default first:
@@ -379,8 +380,12 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
   }
 
   /** The same levels as shown to a person: each with a warning when it does not fit this runtime as it is now. */
-  static async describeResourceLevels(settings: AppSettings): Promise<ResourceLevel[]> {
-    return this.deploymentResourceLevels() ?? this.describeRuntimeResourceLevels(settings)
+  static async describeResourceLevels(settings: AppSettings): Promise<ResourceLevelsResponse> {
+    const catalog = this.deploymentResourceLevels()
+    return {
+      usesAppLimits: this.supportsResourceLimits && !catalog,
+      levels: catalog ?? await this.describeRuntimeResourceLevels(settings),
+    }
   }
 
   /** The catalog the deployment sets in AGENT_RESOURCE_CATALOG, if any. */
@@ -388,9 +393,8 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
     return deploymentCatalog(process.env.AGENT_RESOURCE_CATALOG)
   }
 
-  /** The runtime's own levels. One that lists only the default gives every agent the app-wide limit. */
   protected static runtimeResourceLevels(settings: AppSettings): ResourceLevel[] {
-    return buildResourceLevels(settings, [])
+    return this.supportsResourceLimits ? buildResourceLevels(settings, []) : []
   }
 
   protected static async describeRuntimeResourceLevels(settings: AppSettings): Promise<ResourceLevel[]> {

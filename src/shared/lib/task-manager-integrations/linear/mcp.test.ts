@@ -6,6 +6,7 @@ import { createAgentIntegration, updateAgentIntegrationStatus, getAgentIntegrati
 import { checkLinearMcp } from './mcp'
 import { getLinearConfig, updateLinearConfig } from './store'
 import { McpDiscoveryError } from '../../mcp/discover-tools'
+import { captureException } from '../../error-reporting'
 let handle: TestDatabase
 let testDb: AppDatabase
 let id: string
@@ -18,6 +19,7 @@ beforeEach(async () => {
   handle = await createTestDatabase(); testDb = handle.db
   mocks.discover.mockReset().mockResolvedValue([{ name: 'save_comment', inputSchema: { type: 'object' } }])
   mocks.sync.mockReset().mockResolvedValue(true)
+  vi.mocked(captureException).mockClear()
   id = await createAgentIntegration({ agentSlug: 'agent', provider: 'linear', config: {
     redirectUri: 'http://localhost/callback', clientId: 'client', clientSecret: 'secret', authorizationVersion: 'v1',
     identity: { workspaceId: 'workspace', workspaceName: 'Test', appUserId: 'app', appName: 'Agent' },
@@ -40,6 +42,12 @@ describe('Linear MCP discovery and recovery', () => {
     expect(await checkLinearMcp(id)).toBe(false)
     expect(await getLinearConfig(id)).toMatchObject({ tokens: { accessToken: 'access' }, mcp: { available: false } })
     expect(await checkLinearMcp(id)).toBe(true)
+  })
+  it('reports tools unavailable when the server lists none', async () => {
+    mocks.discover.mockResolvedValueOnce([])
+    expect(await checkLinearMcp(id)).toBe(false)
+    expect((await getLinearConfig(id)).mcp?.available).toBe(false)
+    expect(captureException).toHaveBeenCalledWith(expect.objectContaining({ message: 'Linear MCP did not return tools' }), { tags: { component: 'linear-integration', operation: 'mcp-discovery' } })
   })
   it('marks the parent as reconnect needed if its token is rejected', async () => {
     mocks.discover.mockRejectedValue(new McpDiscoveryError('unauthorized', 401))

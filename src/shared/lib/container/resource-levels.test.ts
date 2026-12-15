@@ -49,7 +49,7 @@ describe('deploymentCatalog', () => {
 
   it('uses deployment order and falls back to the default when a choice disappears', () => {
     const levels = deploymentCatalog(JSON.stringify([base, custom]))!
-    expect(resolveResourceLevel(levels, 'compute')).toMatchObject({ cpu: 3, memory: '6g', managed: true })
+    expect(resolveResourceLevel(levels, 'compute')).toMatchObject({ cpu: 3, memory: '6g' })
     expect(resolveResourceLevel(levels, 'removed')).toMatchObject({ id: 'default', cpu: 0.5, memory: '512m' })
     expect(deploymentCatalog(undefined)).toBeUndefined()
   })

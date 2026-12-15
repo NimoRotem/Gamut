@@ -8,6 +8,7 @@ import { loadTargetContext } from '@shared/lib/proxy/rules/service'
 import { requiresOneTimeXAgentReview, xAgentPickSchema, xAgentReviewNamesTarget, type XAgentPick, type XAgentReview } from '@shared/lib/proxy/x-agent-review'
 import { resolveSelection } from '@shared/lib/llm-provider/connection-schema'
 import agentMembers, { agentMembersBatch, agentShareStacks, agentShares } from './agent-members'
+import { agentPresenceBatch } from './presence'
 import agentResourceLevel from './agent-resource-level'
 import { notifySessionMentions, readSessionMentions } from './session-mentions'
 import { deleteMessageAuthorBestEffort, insertMessageAuthorBestEffort } from '@shared/lib/services/message-author'
@@ -21,7 +22,7 @@ import { getUserSummaries, toUserSender, userExists, type UserSenderSource } fro
 import { searchInviteCandidates } from '@shared/lib/team-directory/invite-candidates'
 import { DirectoryInviteError, inviteDirectoryPerson, notifyInvitedUser } from '@shared/lib/team-directory/invited-users'
 import { directoryRefSchema } from '@shared/lib/team-directory/candidate-schema'
-import { getSessionParticipants } from '@shared/lib/services/session-participants-service'
+import { getAgentsWaitingOnSessions, getSessionRosters } from '@shared/lib/services/session-participants-service'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { streamSSE } from 'hono/streaming'
@@ -1022,6 +1023,7 @@ agents.use('*', Authenticated())
 
 // Collection roster reads must be mounted before /:id/* resolution.
 agents.route('/members/batch', agentMembersBatch)
+agents.route('/presence/batch', agentPresenceBatch)
 agents.route('/member-agents', agentShareStacks)
 
 // ============================================================
@@ -2205,19 +2207,25 @@ agents.get('/:id/sessions', AgentRead(), async (c) => {
     ])
     const sessionList = withTotal && resultLimit !== undefined ? listedSessions.slice(0, resultLimit) : listedSessions
     const wakesBySession = new Map(pendingWakes.map((w) => [w.resumeSessionId!, w]))
-    const [live, participants] = await Promise.all([
+    const listedIds = sessionList.map((s) => s.id)
+    const [live, rosters, waiting] = await Promise.all([
       actor.live(),
-      isAuthMode() ? sessionParticipantsBestEffort(slug, sessionList.map((s) => s.id)) : undefined,
+      isAuthMode() ? sessionRostersBestEffort(slug, listedIds) : undefined,
+      isAuthMode() ? agentsWaitingOnSessionsBestEffort(slug, listedIds) : undefined,
     ])
     const sessionsWithStatus = withSessionStatus(sessionList, live).map((session) => {
       const wake = wakesBySession.get(session.id)
-      const people = participants?.get(session.id)
+      const roster = rosters?.get(session.id)
+      const agentsHere = waiting?.get(session.id)
       return {
         ...session,
         hasUnreadNotifications:
           unreadSessionIds.has(session.id) || markedUnreadSessionIds.has(session.id),
         hasUnreadMention: mentionedSessionIds.has(session.id),
-        ...(people ? { participants: people } : {}),
+        // Agent home draws each row's faces from these, with no request per row.
+        ...(roster ? { participants: roster.people, agentParticipants: roster.agents } : {}),
+        // The same waiting agents the session read gives its header, so a row and its header agree.
+        ...(agentsHere ? { agentsHere } : {}),
         ...(wake
           ? {
               pendingWakeAt: wake.nextExecutionAt.toISOString(),
@@ -2484,12 +2492,24 @@ async function attachProviderErrorPresentations(transformed: TransformedItem[], 
 }
 
 /** Rows authored by a person; an integration's rows carry its card instead (see annotateIntegrationMessages). */
-// The faces on a session row are decoration: a lookup failure leaves the list without them.
-async function sessionParticipantsBestEffort(agentSlug: string, sessionIds: string[]) {
+// Who took part is decoration on a session row and in the session header: a
+// lookup failure leaves the list, or the session, without it.
+async function sessionRostersBestEffort(agentSlug: string, sessionIds: string[]) {
   try {
-    return await getSessionParticipants(agentSlug, sessionIds)
+    return await getSessionRosters(agentSlug, sessionIds)
   } catch (error) {
-    captureException(error, { tags: { component: 'agents', operation: 'session-participants' }, level: 'warning' })
+    captureException(error, { tags: { component: 'agents', operation: 'session-rosters' }, level: 'warning' })
+    return undefined
+  }
+}
+
+// The agents waiting on a session are decoration, like who took part: a
+// failed read leaves the session's header, or the list's rows, without them.
+async function agentsWaitingOnSessionsBestEffort(agentSlug: string, sessionIds: string[]) {
+  try {
+    return await getAgentsWaitingOnSessions(agentSlug, sessionIds)
+  } catch (error) {
+    captureException(error, { tags: { component: 'agents', operation: 'session-agents-here' }, level: 'warning' })
     return undefined
   }
 }
@@ -2901,7 +2921,9 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
     const requireStoredProvider = shouldQuery !== false && await connectionNeedsAttachment(runtimeOptions.llmProviderId)
 
     const metadataUpdates: Partial<SessionMetadata> = {}
-    if (isAuthMode()) {
+    // Delivery can finish out of order. Give every viewer the same sort key as the roster.
+    const wroteAt = isAuthMode() ? new Date() : undefined
+    if (wroteAt) {
       // Alert claim: the device that spoke last in a session is the one
       // awaiting its outcome, so visible pushes follow it. A send with no
       // device identity (web/desktop) CLEARS the claim — the user moved to a
@@ -2912,7 +2934,7 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
       metadataUpdates.alertDeviceId = getRequestDeviceId(c)
       // The author row goes in before the message reaches anyone; the echo
       // carries the sender to the other members' windows.
-      await db.insert(messageAuthor).values({ id: messageUuid, sessionId, agentSlug, userId: getCurrentUserId(c) })
+      await db.insert(messageAuthor).values({ id: messageUuid, sessionId, agentSlug, userId: getCurrentUserId(c), createdAt: wroteAt })
     }
 
     // A message through this AgentUser route is human-originated: the
@@ -2936,7 +2958,11 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
         // starts a fresh turn.
         cancelAwaiting: true,
         coalesce: true,
-        ...(isAuthMode() ? { echo: { content: text, sender: toUserSender(c.get('user' as never) as UserSenderSource) } } : {}),
+        echo: wroteAt ? {
+          content: text,
+          wroteAt: wroteAt.toISOString(),
+          sender: toUserSender(c.get('user' as never) as UserSenderSource),
+        } : undefined,
       })
     } catch (error) {
       // A message that certainly never went (refused, or the session is
@@ -2984,7 +3010,18 @@ agents.delete('/:id/sessions/:sessionId/queued-messages/:uuid', AgentUser(), asy
       console.error('Failed to withdraw mentions:', error)
     })
     const cancelled = await actor.messages.cancelQueued(sessionId, uuidParam.data)
-    if (cancelled) await withdrawMentions()
+    if (cancelled) {
+      await withdrawMentions()
+      // Nor did its author write in the session: left behind, the row would
+      // list them as having taken part, with a "last wrote" that jumps to a
+      // message the thread does not have.
+      if (isAuthMode()) {
+        const agentSlug = getAgentId(c)
+        await deleteMessageAuthorBestEffort(agentSlug, sessionId, uuidParam.data)
+        // Both session lists and open headers can point at the withdrawn message.
+        globalFeed.publish({ type: 'session_updated', agentSlug, sessionId })
+      }
+    }
     return c.json({ cancelled })
   } catch (error) {
     console.error('Failed to cancel queued message:', error)
@@ -3043,14 +3080,18 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       }
     }
     // None of these reads needs another's answer, so none waits for another.
-    const [live, effective, pendingWake, invokingAgent, forkSource, heldWaits] = await Promise.all([
+    const [live, effective, pendingWake, invokingAgent, forkSource, rosters, heldWaits, agentsHere] = await Promise.all([
       actor.sessions.live(sessionId),
       displayDefaults(),
       getPendingWakeForSession(agentSlug, sessionId),
       // Only its name is used, which the catalog holds: its instructions are not read.
       metadata?.invokedByAgentSlug ? getAgentRecord(metadata.invokedByAgentSlug) : null,
       metadata?.forkedFromSessionId ? actor.sessions.metadata(metadata.forkedFromSessionId) : null,
+      // Authors are recorded in auth mode only.
+      isAuthMode() ? sessionRostersBestEffort(agentSlug, [sessionId]) : undefined,
       sessionWaits.heldBy({ type: 'session', agentSlug, sessionId }),
+      // Shown in the header's row, which is auth mode's only.
+      isAuthMode() ? agentsWaitingOnSessionsBestEffort(agentSlug, [sessionId]) : undefined,
     ])
     // A callee this session waits on may have been lost while nobody looked.
     if (heldWaits.length > 0) background(recheckWaiter(heldWaits), { name: 'agents.recheck-session-waits' })
@@ -3086,6 +3127,8 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       speed: metadata?.speed,
       model: effective?.model ?? metadata?.model,
       llmProviderId: effective?.llmProviderId ?? metadata?.llmProviderId,
+      ...(rosters ? { participants: rosters.get(sessionId)?.people ?? [], agentParticipants: rosters.get(sessionId)?.agents ?? [] } : {}),
+      ...(agentsHere ? { agentsHere: agentsHere.get(sessionId) ?? [] } : {}),
       ...(pendingWake
         ? {
             pendingWakeAt: pendingWake.nextExecutionAt.toISOString(),

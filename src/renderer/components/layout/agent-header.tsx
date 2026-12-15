@@ -29,6 +29,7 @@ import { ScrollAwareNavTitle } from './scroll-aware-title'
 import { HeaderTraySlot } from './content-shell'
 import { ForkedFromIndicator } from './forked-from-indicator'
 import { TodoSessionBack, TodoSessionControls } from '@renderer/components/todo/todo-session-chrome'
+import { DashboardPresenceRow, SessionPresenceRow } from '@renderer/components/presence/presence-row'
 
 interface AgentHeaderProps {
   slug: string
@@ -172,18 +173,20 @@ export function AgentHeader({ slug, isViewOnly, startAgent, stopAgent }: AgentHe
       {/* A session that is a Todo board item: back to the board. */}
       {sessionId && <TodoSessionBack agentSlug={slug} sessionId={sessionId} />}
       <div className="min-w-0 flex-1" data-testid="breadcrumb-drag-area">
-        {/* One 20px line (text-sm), the height of every crumb in it, so the
-            header's flex centring centres the crumbs. The icon crumbs are
-            20px boxes pinned to its top: `align-middle` would set them on the
-            baseline + half an x-height, which sits below the line's centre. */}
-        <HoverScrollText
-          className="w-fit max-w-full text-sm app-no-drag"
+        {/* The trail gives way in two steps when the header runs short of
+            room. The agent's name goes first, down to its avatar, which still
+            says whose page this is; only then is the rest cut at its end, where
+            the page's own name is. Cut as one line from the end, a header with
+            many controls (a dashboard's) lost the page's name before a letter
+            of the agent's. One 20px line (text-sm), the height of every crumb
+            in it, so the header's flex centring centres the crumbs. */}
+        <span
+          className="flex w-fit max-w-full min-w-0 items-center text-sm app-no-drag"
           data-testid="breadcrumb-trail"
         >
-        <ScrollAwareNavTitle className="items-center gap-2 align-top">
-          {/* Travels with the name when the page heading scrolls away; the
-              picker stays on the page heading, so this one is display-only. */}
-          {agent && <AgentAvatar agent={agent} state={agentAvatarState(agent, sessions)} />}
+        {/* Shrinks long before the crumbs after it, and no further than its
+            avatar (20px): it is down to that before they lose anything. */}
+        <ScrollAwareNavTitle className="min-w-5 shrink-[9999] items-center">
           {agent ? (
             <AgentContextMenu agent={agent}>
               <AppLink
@@ -191,12 +194,22 @@ export function AgentHeader({ slug, isViewOnly, startAgent, stopAgent }: AgentHe
                 params={{ slug }}
                 activeOptions={{ exact: true }}
                 noDrag
+                // The avatar is inside the link, and the link's floor is the
+                // avatar: with the name cut to nothing, what is left is still
+                // the way back to the agent and still opens its menu. Beside
+                // the link it was neither, and the link itself was 0px wide.
                 // Route-derived leaf styling: foreground only when this link is the
                 // exact active route (`data-status=active`), muted/clickable otherwise.
-                className="text-sm font-light transition-colors text-muted-foreground hover:text-foreground data-[status=active]:text-foreground cursor-context-menu"
+                className="flex min-w-5 items-center gap-2 text-sm font-light transition-colors text-muted-foreground hover:text-foreground data-[status=active]:text-foreground cursor-context-menu"
+                // A cut-off name can be read: the trail's hover pans only the crumbs after this one.
+                title={agent.name}
                 data-testid="agent-breadcrumb"
               >
-                {agent.name}
+                {/* Travels with the name when the page heading scrolls away; the
+                    picker stays on the page heading, so this one is display-only.
+                    It adds no text: the link's text is the agent's name alone. */}
+                <AgentAvatar agent={agent} state={agentAvatarState(agent, sessions)} />
+                <span className="min-w-0 truncate" data-testid="agent-breadcrumb-name">{agent.name}</span>
               </AppLink>
             </AgentContextMenu>
           ) : (
@@ -205,13 +218,18 @@ export function AgentHeader({ slug, isViewOnly, startAgent, stopAgent }: AgentHe
               params={{ slug }}
               activeOptions={{ exact: true }}
               noDrag
-              className="text-sm font-light transition-colors text-muted-foreground hover:text-foreground data-[status=active]:text-foreground"
+              className="min-w-0 truncate text-sm font-light transition-colors text-muted-foreground hover:text-foreground data-[status=active]:text-foreground"
               data-testid="agent-breadcrumb"
             >
               Loading...
             </AppLink>
           )}
         </ScrollAwareNavTitle>
+        {/* The crumbs after the agent's: ellipsized at the end, and hovering
+            the trail pans them to show what is cut. The icon crumbs are 20px
+            boxes pinned to the line's top: `align-middle` would set them on the
+            baseline + half an x-height, which sits below the line's centre. */}
+        <HoverScrollText hoverTarget="parent" data-testid="breadcrumb-trail-pages">
         {(() => {
           const taskCrumbId = scheduledTaskId ?? (sessionId ? session?.scheduledTaskId ?? null : null)
           const taskCrumbName = scheduledTask?.name ?? (sessionId ? session?.scheduledTaskName : null)
@@ -397,9 +415,14 @@ export function AgentHeader({ slug, isViewOnly, startAgent, stopAgent }: AgentHe
           />
         )}
         </HoverScrollText>
+        </span>
       </div>
       <div className="flex items-center gap-0 md:gap-2 shrink-0 app-no-drag">
         {/* …and the board's stepper and the item's action. */}
+        {/* Who is in this session now and who took part. Draws nothing for an agent only one person can open. */}
+        {sessionId && agent && <SessionPresenceRow agentSlug={agent.slug} agentName={agent.name} sessionId={sessionId} />}
+        {/* Who has this dashboard open now. */}
+        {dashboardSlug && agent && <DashboardPresenceRow agentSlug={agent.slug} agentName={agent.name} dashboardSlug={dashboardSlug} />}
         {sessionId && <TodoSessionControls agentSlug={slug} sessionId={sessionId} />}
         <DashboardHeaderActions agentSlug={slug} dashboardSlug={dashboardSlug} />
         {dashboardHeader?.actions && (

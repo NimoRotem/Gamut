@@ -2,7 +2,7 @@ import { publishSubagentSnapshot } from './use-session-subagents'
 import { receiveAgentInvocation } from './use-invocations'
 
 import { invalidatePendingUserRequests } from '@renderer/lib/pending-request-cache'
-import { invalidateSnapshot } from '@renderer/lib/query-snapshot'
+import { invalidateSnapshot, writeSnapshotPatch } from '@renderer/lib/query-snapshot'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useQueryClient, QueryClient } from '@tanstack/react-query'
 import { getApiBaseUrl } from '@renderer/lib/env'
@@ -10,7 +10,7 @@ import { noteTurnStarted } from '@renderer/lib/session-turns'
 import { sessionTurnOutcomeSchema, type SessionTurnOutcome } from '@shared/lib/container/session-turn-outcome-schema'
 import type { SessionUsage } from '@shared/lib/types/agent'
 import type { SlashCommandInfo } from '@shared/lib/container/types'
-import type { ApiMessage, ApiMessageOrBoundary } from '@shared/lib/types/api'
+import type { ApiMessage, ApiMessageOrBoundary, ApiSession } from '@shared/lib/types/api'
 import type { WorkflowAgentNode } from '@shared/lib/workflows/workflow-schemas'
 import type { BackgroundTaskRef } from '@renderer/lib/background-task-label'
 import { isBlockingUserInputToolName } from '@shared/lib/tools/user-input-tools'
@@ -485,6 +485,33 @@ async function reconcileMessagesUntil(
     if (idleReconcileOwners.get(sessionId) === token) {
       idleReconcileOwners.delete(sessionId)
     }
+  }
+}
+
+function updateSessionWriter(
+  queryClient: QueryClient, sessionId: string, senderId: string, messageId: string | undefined, wroteAt: unknown,
+) {
+  const sentAt = typeof wroteAt === 'string' ? Date.parse(wroteAt) : NaN
+  for (const query of queryClient.getQueryCache().findAll({ queryKey: ['session', sessionId] })) {
+    const session = query.state.data as ApiSession | undefined
+    const participants = session?.participants
+    const writer = participants?.find(person => person.id === senderId)
+    // A new writer needs their profile. A pending read may predate this event
+    // and overwrite a local patch, so let the snapshot helper restart it.
+    const previous = Date.parse(writer?.lastWroteAt ?? '')
+    if (!session || !participants || !writer?.lastMessageId || !messageId || query.state.fetchStatus !== 'idle'
+      || !Number.isFinite(sentAt) || !Number.isFinite(previous)) {
+      void invalidateSnapshot(queryClient, query.queryKey)
+      continue
+    }
+    // Match the roster's created_at DESC, id DESC even for simultaneous sends.
+    if (sentAt < previous || (sentAt === previous && messageId <= writer.lastMessageId)) continue
+    writeSnapshotPatch(queryClient, query, {
+      ...session,
+      participants: participants.map(person => person === writer
+        ? { ...person, lastMessageId: messageId, lastWroteAt: new Date(sentAt).toISOString() }
+        : person),
+    })
   }
 }
 
@@ -1136,6 +1163,7 @@ function getOrCreateEventSource(
         }
         // Refetch to pick up the persisted message shortly
         invalidateMessagesThrottled(queryClient, sessionId)
+        if (data.sender?.id) updateSessionWriter(queryClient, sessionId, data.sender.id, data.uuid, data.wroteAt)
       }
       else if (data.type === 'user_typing') {
         // Someone is typing in this shared session.

@@ -35,7 +35,7 @@ import { CONTAINER_RUNNER_IDS, type ImagePullProgress, type RuntimeReadiness } f
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { WEBHOOK_RELAY_CHANGED_EVENT, getWebhookRelay, watchWebhookRelay, type WebhookRelayService } from '@shared/lib/webhook-relay'
 import { getSettings, mutateSettings, type AppSettings } from '@shared/lib/config/settings'
-import type { ResourceLevel } from './resource-levels'
+import type { ResourceLevel, ResourceLevelsResponse } from './resource-levels'
 import path from 'path'
 import { getAgentWorkspaceDir, getAgentsDataDir } from '@shared/lib/config/data-dir'
 import { captureException, captureMessage, addErrorBreadcrumb } from '@shared/lib/error-reporting'
@@ -73,8 +73,11 @@ export class ContainerHost {
     return runtime
   }
 
-  /** The resource levels this machine's runner offers an agent, each with the warning that holds here. */
-  resourceLevels(settings: AppSettings): Promise<ResourceLevel[]> {
+  resourceLevels(settings: AppSettings): ResourceLevel[] {
+    return getContainerClientClass(settings.container.containerRunner as ContainerRunner).resourceLevels(settings)
+  }
+
+  describeResourceLevels(settings: AppSettings): Promise<ResourceLevelsResponse> {
     return getContainerClientClass(settings.container.containerRunner as ContainerRunner).describeResourceLevels(settings)
   }
 

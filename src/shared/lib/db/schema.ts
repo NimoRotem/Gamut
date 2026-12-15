@@ -1013,6 +1013,11 @@ export const messageAuthor = sqliteTable('message_author', {
 }, (table) => ({
   pk: primaryKey({ columns: [table.agentSlug, table.sessionId, table.id] }),
   sessionIdx: index('message_author_session_idx').on(table.sessionId),
+  // A roster groups by writer, then seeks the last message at that writer's latest timestamp.
+  writerLatestIdx: index('message_author_writer_latest_idx').on(
+    table.agentSlug, table.sessionId, table.userId, table.authorAgentSlug,
+    sql`${table.createdAt} desc`, sql`${table.id} desc`,
+  ),
   // A retried integration delivery can move to a replacement session.
   integrationDelivery: uniqueIndex('message_author_integration_delivery_idx').on(table.id).where(sql`${table.integrationId} is not null`),
   authorCheck: check('message_author_author_check', sql`
