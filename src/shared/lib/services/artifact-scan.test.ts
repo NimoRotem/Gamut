@@ -37,6 +37,20 @@ describe('scanArtifactsIn', () => {
     ])
   })
 
+  it('lists dashboards and widgets in slug order, whatever order the folder lists them in', async () => {
+    const files = filesOf({
+      'artifacts/c-standup/package.json': JSON.stringify({ name: 'Standup', gamut: { widget: { size: 'small' } } }),
+      'artifacts/b-planner/package.json': JSON.stringify({ name: 'Planner', scripts: { start: 'bun run index.js' } }),
+      'artifacts/a-pantry/package.json': JSON.stringify({ name: 'Pantry', scripts: { start: 'bun run index.js' } }),
+      'artifacts/a-portfolio/package.json': JSON.stringify({ name: 'Portfolio', gamut: { widget: { size: 'small' } } }),
+    })
+
+    const listing = await scanArtifactsIn(files, { includeWidgets: true, agentSlug: 'agent-1' })
+
+    expect(listing.dashboards.map((d) => d.slug)).toEqual(['a-pantry', 'b-planner'])
+    expect(listing.widgets.map((w) => w.slug)).toEqual(['a-portfolio', 'c-standup'])
+  })
+
   it('reads an agent without an artifacts directory as having none', async () => {
     expect(await scanArtifactsIn(filesOf({}), { includeWidgets: true, agentSlug: 'agent-1' })).toEqual({ dashboards: [], widgets: [] })
   })
