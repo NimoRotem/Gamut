@@ -17,9 +17,10 @@ const db = vi.hoisted(() => ({
   insertValues: vi.fn(),
   updateSet: vi.fn(),
   updateWhere: vi.fn(),
+  updateReturning: vi.fn(),
   selectLimit: vi.fn(),
 }))
-const provider = vi.hoisted(() => ({ token: vi.fn<(body: URLSearchParams) => Promise<Response>>() }))
+const provider = vi.hoisted(() => ({ token: vi.fn<(body: URLSearchParams, headers: Headers) => Promise<Response>>() }))
 
 vi.mock('node:dns/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:dns/promises')>()
@@ -29,11 +30,20 @@ vi.mock('@shared/lib/db', () => ({
   db: {
     select: () => ({ from: () => ({ where: () => ({ limit: db.selectLimit }) }) }),
     insert: () => ({ values: db.insertValues }),
-    update: () => ({ set: (values: unknown) => { db.updateSet(values); return { where: db.updateWhere } } }),
+    update: () => ({
+      set: (values: unknown) => {
+        db.updateSet(values)
+        return { where: (condition: unknown) => Object.assign(db.updateWhere(condition), { returning: db.updateReturning }) }
+      },
+    }),
   },
 }))
-vi.mock('@shared/lib/db/schema', () => ({ remoteMcpServers: { id: 'id' } }))
-vi.mock('drizzle-orm', () => ({ eq: (col: string, val: string) => ({ col, val }) }))
+vi.mock('@shared/lib/db/schema', () => ({ remoteMcpServers: { id: 'id', oauthPendingFlowId: 'oauth_pending_flow_id', oauthIssuer: 'oauth_issuer', oauthClientId: 'oauth_client_id' } }))
+vi.mock('drizzle-orm', () => ({
+  eq: (col: string, val: string) => ({ col, val }),
+  isNull: (col: string) => ({ col, val: null }),
+  and: (...conditions: unknown[]) => ({ and: conditions }),
+}))
 
 const ISSUER = 'https://auth.example.com'
 const CODE = 'auth-code-0f3d9'
@@ -70,11 +80,12 @@ const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit): Promise
         authorization_endpoint: `${ISSUER}/authorize`,
         token_endpoint: `${ISSUER}/token`,
         registration_endpoint: `${ISSUER}/register`,
+        code_challenge_methods_supported: ['S256'],
       })
     case `${ISSUER}/register`:
       return json({ client_id: 'dyn-client', client_secret: CLIENT_SECRET }, 201)
     case `${ISSUER}/token`:
-      return provider.token(new URLSearchParams(String(init?.body)))
+      return provider.token(new URLSearchParams(String(init?.body)), new Headers(init?.headers))
     default:
       return new Response('not found', { status: 404 })
   }
@@ -97,6 +108,7 @@ beforeEach(() => {
   provider.token.mockReset().mockImplementation(async () => tokens())
   db.insertValues.mockReset().mockResolvedValue(undefined)
   db.updateWhere.mockReset().mockResolvedValue(undefined)
+  db.updateReturning.mockReset().mockResolvedValue([{ id: 'mcp-1' }])
   db.selectLimit.mockReset().mockResolvedValue([])
 })
 afterEach(() => {
@@ -147,16 +159,16 @@ describe('MCP OAuth flows across processes', () => {
 
     expect(result).toMatchObject({ success: true, electron: false, redirectWasScheme: false })
     expect(exchanges()).toBe(1)
-    const body = provider.token.mock.calls[0][0]
+    const [body, headers] = provider.token.mock.calls[0]
     expect(Object.fromEntries(body)).toEqual({
       grant_type: 'authorization_code',
       code: CODE,
       redirect_uri: LOOPBACK,
-      client_id: 'dyn-client',
-      client_secret: CLIENT_SECRET,
       code_verifier: verifier,
       resource: 'https://mcp.example.com',
     })
+    // A confidential client on a server that lists no methods uses Basic (RFC 8414 §2).
+    expect(headers.get('Authorization')).toBe(`Basic ${Buffer.from(`dyn-client:${CLIENT_SECRET}`).toString('base64')}`)
     expect(db.insertValues).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       id: result.mcpId,
       name: 'Probe',
@@ -188,7 +200,12 @@ describe('MCP OAuth flows across processes', () => {
 
     expect(result).toMatchObject({ success: true, mcpId: 'mcp-1' })
     expect(db.updateSet).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ accessToken: ACCESS_TOKEN, status: 'active' }))
-    expect(db.updateWhere).toHaveBeenLastCalledWith({ col: 'id', val: 'mcp-1' })
+    expect(db.updateWhere).toHaveBeenLastCalledWith({ and: [
+      { col: 'id', val: 'mcp-1' },
+      { col: 'oauth_pending_flow_id', val: expect.any(String) },
+      { col: 'oauth_issuer', val: null },
+      { col: 'oauth_client_id', val: null },
+    ] })
     expect(db.insertValues).not.toHaveBeenCalled()
   })
 

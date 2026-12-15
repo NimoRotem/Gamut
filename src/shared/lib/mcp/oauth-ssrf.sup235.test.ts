@@ -174,6 +174,8 @@ describe('SUP-235: discoverOAuthMetadata SSRF guard', () => {
     mockFetch.mockResolvedValueOnce(
       new Response(
         JSON.stringify({
+          issuer: 'https://auth.example.com',
+          code_challenge_methods_supported: ['S256'],
           authorization_endpoint: 'https://auth.example.com/authorize',
           token_endpoint: 'https://auth.example.com/token',
         }),
@@ -217,6 +219,8 @@ describe('SUP-235: discoverOAuthMetadata SSRF guard', () => {
       mockFetch.mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            issuer: 'http://localhost:8899',
+            code_challenge_methods_supported: ['S256'],
             authorization_endpoint: 'http://localhost:8899/authorize',
             token_endpoint: 'http://localhost:8899/token',
           }),

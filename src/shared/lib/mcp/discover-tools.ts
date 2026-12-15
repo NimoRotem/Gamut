@@ -14,29 +14,58 @@ interface JsonRpcError { code?: number; message?: string; data?: unknown }
 interface JsonRpcReply<T = unknown> { result?: T; error?: JsonRpcError }
 
 /**
- * Parse an MCP response that may be JSON or SSE (text/event-stream).
- * SSE responses contain lines like "event: message\ndata: {...}\n\n".
+ * Parse an MCP response that may be JSON or SSE (text/event-stream). A stream
+ * is read only until its first JSON-RPC response (a message with `result` or
+ * `error`): a server may send notifications or requests before it, and may
+ * keep the stream open after it, so reading to the end could wait forever.
  */
 export async function parseMcpResponse(res: Response): Promise<unknown> {
-  const contentType = res.headers.get('content-type') || ''
-  if (contentType.includes('text/event-stream')) {
-    const text = await res.text()
-    // Extract the last JSON-RPC message from SSE events
-    const dataLines = text.split('\n').filter((line) => line.startsWith('data: '))
-    for (let i = dataLines.length - 1; i >= 0; i--) {
-      try {
-        const json = JSON.parse(dataLines[i].slice(6))
-        if (json.result !== undefined || json.id !== undefined) {
-          return json
+  const contentType = (res.headers.get('content-type') || '').toLowerCase()
+  if (!contentType.includes('text/event-stream')) return res.json()
+  const reader = res.body?.getReader()
+  if (!reader) throw new Error('No valid JSON-RPC response found in SSE stream')
+  const decoder = new TextDecoder()
+  let pending = ''
+  let afterCr = false
+  let data: string[] = []
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      let chunk = done ? decoder.decode() : decoder.decode(value, { stream: true })
+      if (!done && !chunk) continue
+      // CR ends a line immediately, even if the stream stays open. Ignore
+      // the second half of a CRLF split across chunks.
+      if (afterCr && chunk.startsWith('\n')) chunk = chunk.slice(1)
+      afterCr = chunk.endsWith('\r')
+      const lines = (pending + chunk + (done ? '\n\n' : '')).split(/\r\n|\r|\n/)
+      pending = lines.pop() ?? ''
+      for (const line of lines) {
+        if (line.startsWith('data:')) {
+          data.push(line.slice(line.startsWith('data: ') ? 6 : 5))
+        } else if (line === '') {
+          const message = data.length > 0 ? jsonRpcResponseIn(data.join('\n')) : null
+          if (message) return message
+          data = []
         }
-      } catch {
-        continue
       }
+      if (done) throw new Error('No valid JSON-RPC response found in SSE stream')
     }
-    throw new Error('No valid JSON-RPC response found in SSE stream')
+  } finally {
+    await reader.cancel().catch(() => undefined)
   }
-  return res.json()
 }
+
+function jsonRpcResponseIn(json: string): Record<string, unknown> | null {
+  try {
+    const message = JSON.parse(json)
+    return message && typeof message === 'object' && ('result' in message || 'error' in message) ? message : null
+  } catch {
+    return null
+  }
+}
+
+/** tools/list pages followed before giving up on a server that never stops paging. */
+const MAX_TOOL_PAGES = 100
 
 /**
  * Connect to an MCP server, initialize, and discover available tools.
@@ -56,7 +85,7 @@ export async function discoverTools(url: string, accessToken?: string | null, si
   }
 
   if (await supportsStatelessProtocol(url, headers, signal)) {
-    return readTools(await mcpSafeFetch(url, statelessRequest('tools/list', 2, headers, signal)))
+    return listAllTools((cursor, id) => mcpSafeFetch(url, statelessRequest('tools/list', id, headers, signal, cursor !== undefined ? { cursor } : undefined)))
   }
 
   const initRes = await mcpSafeFetch(url, {
@@ -85,34 +114,71 @@ export async function discoverTools(url: string, accessToken?: string | null, si
     throw new McpDiscoveryError(`Initialize failed: ${describeRpcError(initBody.error)}`, initRes.status)
   }
   const mcpSessionId = initRes.headers.get('Mcp-Session-Id')
+  const negotiated = (initBody.result as { protocolVersion?: unknown } | undefined)?.protocolVersion
 
   const toolHeaders: Record<string, string> = { ...headers }
   if (mcpSessionId) {
     toolHeaders['Mcp-Session-Id'] = mcpSessionId
   }
+  // Every request after initialize names the negotiated version (MCP 2025-06-18, Streamable HTTP).
+  if (typeof negotiated === 'string' && negotiated) {
+    toolHeaders['MCP-Protocol-Version'] = negotiated
+  }
 
-  await mcpSafeFetch(url, {
-    method: 'POST',
-    signal,
-    headers: toolHeaders,
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      method: 'notifications/initialized',
-    }),
-  })
+  try {
+    const initialized = await mcpSafeFetch(url, {
+      method: 'POST',
+      signal,
+      headers: toolHeaders,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'notifications/initialized',
+      }),
+    })
+    await initialized.body?.cancel().catch(() => undefined)
 
-  const toolsRes = await mcpSafeFetch(url, {
-    method: 'POST',
-    signal,
-    headers: toolHeaders,
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      method: 'tools/list',
-      id: 2,
-    }),
-  })
+    return await listAllTools((cursor, id) => mcpSafeFetch(url, {
+      method: 'POST',
+      signal,
+      headers: toolHeaders,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'tools/list',
+        id,
+        ...(cursor !== undefined ? { params: { cursor } } : {}),
+      }),
+    }))
+  } finally {
+    // Discovery's session is done with: let the server free it rather than wait for it to expire.
+    if (mcpSessionId) {
+      await mcpSafeFetch(url, { method: 'DELETE', headers: toolHeaders, signal: AbortSignal.timeout(5_000) })
+        .then((res) => res.body?.cancel())
+        .catch(() => undefined)
+    }
+  }
+}
 
-  return readTools(toolsRes)
+/**
+ * Follows `nextCursor` (an empty string is a cursor too) until the server
+ * stops paging. A page repeating the previous one under the same cursor ends
+ * the walk, as in the MCP TypeScript SDK; running past the page cap throws, so
+ * a partial list never replaces a complete one.
+ */
+async function listAllTools(requestPage: (cursor: string | undefined, id: number) => Promise<Response>): Promise<McpToolInfo[]> {
+  let previous = await readToolsPage(await requestPage(undefined, 2))
+  const tools = [...previous.tools]
+  let cursor = previous.nextCursor
+  for (let pages = 1; cursor !== undefined; pages++) {
+    if (pages >= MAX_TOOL_PAGES) {
+      throw new McpDiscoveryError(`Tools list was still paging after ${MAX_TOOL_PAGES} pages`, 502)
+    }
+    const page = await readToolsPage(await requestPage(cursor, pages + 2))
+    if (page.nextCursor === cursor && JSON.stringify(page.tools) === JSON.stringify(previous.tools)) break
+    tools.push(...page.tools)
+    previous = page
+    cursor = page.nextCursor
+  }
+  return tools
 }
 
 /**
@@ -157,7 +223,13 @@ function onlyLaterVersions(versions: unknown): versions is string[] {
 }
 
 /** A request in the MCP 2026-07-28 form: it stands alone, with no session before it. */
-export function statelessRequest(method: string, id: number, headers: Record<string, string>, signal?: AbortSignal): RequestInit {
+export function statelessRequest(
+  method: string,
+  id: number,
+  headers: Record<string, string>,
+  signal?: AbortSignal,
+  params?: Record<string, unknown>,
+): RequestInit {
   return {
     method: 'POST',
     signal,
@@ -167,6 +239,7 @@ export function statelessRequest(method: string, id: number, headers: Record<str
       id,
       method,
       params: {
+        ...params,
         _meta: {
           'io.modelcontextprotocol/protocolVersion': STATELESS_PROTOCOL_VERSION,
           'io.modelcontextprotocol/clientCapabilities': {},
@@ -177,15 +250,20 @@ export function statelessRequest(method: string, id: number, headers: Record<str
   }
 }
 
-async function readTools(res: Response): Promise<McpToolInfo[]> {
+async function readToolsPage(res: Response): Promise<{ tools: McpToolInfo[]; nextCursor?: string }> {
   if (!res.ok) {
+    await res.body?.cancel().catch(() => undefined)
     throw new McpDiscoveryError(`Tools list failed: ${res.status}`, res.status)
   }
-  const body = await parseMcpResponse(res) as JsonRpcReply<{ tools?: McpToolInfo[] }>
+  const body = await parseMcpResponse(res) as JsonRpcReply<{ tools?: unknown; nextCursor?: unknown }>
   if (body.error) {
     throw new McpDiscoveryError(`Tools list failed: ${describeRpcError(body.error)}`, res.status)
   }
-  return body.result?.tools || []
+  const { tools, nextCursor } = body.result ?? {}
+  return {
+    tools: Array.isArray(tools) ? tools as McpToolInfo[] : [],
+    nextCursor: typeof nextCursor === 'string' ? nextCursor : undefined,
+  }
 }
 
 function describeRpcError(error: JsonRpcError): string {

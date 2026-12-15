@@ -62,6 +62,8 @@ function mockDiscovery(options: {
   }))
   mockFetch.mockResolvedValueOnce(json({
     authorization_endpoint: 'https://auth.example.com/authorize',
+    issuer: 'https://auth.example.com',
+    code_challenge_methods_supported: ['S256'],
     token_endpoint: 'https://auth.example.com/token',
     registration_endpoint: 'https://auth.example.com/register',
     ...(options.authServerScopes ? { scopes_supported: options.authServerScopes } : {}),
@@ -167,5 +169,22 @@ describe('authorize URL offline_access (SUP-2024)', () => {
       expect(url.searchParams.has('scope')).toBe(false)
       expect(url.searchParams.has('prompt')).toBe(false)
     })
+  })
+})
+
+describe('step-up scopes on reconnect (SUP-2028)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    lookupMock.mockResolvedValue({ address: '93.184.216.34', family: 4 })
+    mockDbFrom.mockReturnValue({ where: mockWhere })
+    mockWhere.mockReturnValue({ limit: mockLimit })
+    mockSet.mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) })
+  })
+
+  it('asks for the scopes the server demanded through step-up, alongside the usual ones', async () => {
+    mockLimit.mockResolvedValue([{ oauthStepUpScope: 'files:write admin' }])
+    mockDiscovery({ resourceScopes: ['read', 'files:write'], authServerScopes: ['offline_access'] })
+    const url = await existingServerAuthUrl()
+    expect(url.searchParams.get('scope')).toBe('read files:write admin offline_access')
   })
 })
