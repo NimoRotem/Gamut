@@ -62,7 +62,7 @@ const SIZES = [
   { id: '8c-16g', cpu: 8, memory: '16g', warning: 'More than Docker has: 8 GB of memory, 4 CPUs.' },
 ]
 interface MockLevels {
-  levels: { id: string; label: string; cpu: number; memory: string; warning?: string }[]
+  levels: { id: string; cpu: number; memory: string; warning?: string }[]
   capacity?: { cpu: number; memoryBytes: number; manage?: { label: string; url: string; hint: string } }
 }
 const mockResourceLevels = { data: { levels: [DEFAULT_LEVEL] } as MockLevels | undefined, isPending: false }
