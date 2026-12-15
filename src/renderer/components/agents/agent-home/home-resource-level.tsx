@@ -27,7 +27,13 @@ export function HomeResourceLevel({ agentSlug }: { agentSlug: string }) {
   const update = useUpdateAgentResourceLevel(agentSlug)
   if (!isOwner || !data || data.levels.length < 2) return null
 
-  const selected = data.levels.find((level) => level.id === data.levelId) ?? data.levels[0]
+  const defaultLevel = data.levels[0]
+  // A size equal to the default would read as a second copy of it; it stays listed only while the agent has it.
+  const options = data.levels.filter((level) =>
+    level === defaultLevel || level.id === data.levelId || level.cpu !== defaultLevel.cpu || level.memory !== defaultLevel.memory)
+  if (options.length < 2) return null
+
+  const selected = data.levels.find((level) => level.id === data.levelId) ?? defaultLevel
   const triggerLabel = selected.id === 'default' ? `Default (${formatResourceSize(selected)})` : formatResourceSize(selected)
 
   return (
@@ -53,7 +59,7 @@ export function HomeResourceLevel({ agentSlug }: { agentSlug: string }) {
           onOpenAutoFocus={(e) => e.preventDefault()}
         >
           <div className="flex flex-col" role="listbox" aria-label={LABEL}>
-            {data.levels.map((level) => {
+            {options.map((level) => {
               const isSelected = level.id === data.levelId
               return (
                 <button

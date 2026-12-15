@@ -59,6 +59,24 @@ describe('HomeResourceLevel', () => {
     expect(screen.getByTestId('home-resource-level-option-4c-8g')).toHaveTextContent('4 CPUs · 8 GB')
   })
 
+  it('hides a size equal to the default, unless the agent has picked it', () => {
+    const same = { id: '2c-4g', cpu: 2, memory: '4g' }
+    mocks.useLevel.mockReturnValue({ data: { levelId: 'default', levels: [...levels, same] } })
+    render(<HomeResourceLevel agentSlug="sales" />)
+    expect(screen.queryByTestId('home-resource-level-option-2c-4g')).not.toBeInTheDocument()
+    cleanup()
+
+    mocks.useLevel.mockReturnValue({ data: { levelId: '2c-4g', levels: [...levels, same] } })
+    render(<HomeResourceLevel agentSlug="sales" />)
+    expect(screen.getByTestId('home-resource-level-option-2c-4g')).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('is left out when the only other size equals the default', () => {
+    mocks.useLevel.mockReturnValue({ data: { levelId: 'default', levels: [levels[0], { id: '2c-4g', cpu: 2, memory: '4g' }] } })
+    render(<HomeResourceLevel agentSlug="sales" />)
+    expect(screen.queryByTestId('home-resource-level-card')).not.toBeInTheDocument()
+  })
+
   it('shows extra cost only on the option that specifies it', () => {
     const extraCost = '$0.10/h'
     const choices = [levels[0], { ...levels[1], extraCost }]
