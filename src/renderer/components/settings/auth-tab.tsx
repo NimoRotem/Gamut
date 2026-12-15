@@ -191,7 +191,7 @@ export function AuthTab({ hideLocalAuthSections = false }: AuthTabProps) {
               />
 
               <SettingRow
-                name="Role for new users"
+                name="Role for new members"
                 htmlFor="default-role"
                 right={
                   <Select

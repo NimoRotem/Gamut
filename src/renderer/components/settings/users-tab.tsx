@@ -200,10 +200,10 @@ export function UsersTab({ platformControlled = false, platformInviteHref }: Use
     setConfirmAction(null)
     try {
       const { error } = await authClient.admin.removeUser({ userId: user.id })
-      if (error) throw new Error(error.message ?? 'Could not remove this user')
+      if (error) throw new Error(error.message ?? 'Could not remove this member')
       invalidateUsers()
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Could not remove this user')
+      toast.error(err instanceof Error ? err.message : 'Could not remove this member')
     } finally {
       setActionLoading(null)
     }
@@ -212,7 +212,7 @@ export function UsersTab({ platformControlled = false, platformInviteHref }: Use
   if (error) {
     return (
       <div className="text-sm text-destructive">
-        Failed to load users. Make sure you have admin access.
+        Failed to load members. Make sure you have admin access.
       </div>
     )
   }
@@ -265,11 +265,11 @@ export function UsersTab({ platformControlled = false, platformInviteHref }: Use
       {isLoading ? (
         <div className="flex items-center justify-center py-8 text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin mr-2" />
-          Loading users...
+          Loading members...
         </div>
       ) : users.length === 0 ? (
         <div className="text-center py-8 text-sm text-muted-foreground">
-          {search ? 'No users match your search.' : 'No users found.'}
+          {search ? 'No members match your search.' : 'No members found.'}
         </div>
       ) : (
         <div className="space-y-1">
@@ -353,19 +353,19 @@ export function UsersTab({ platformControlled = false, platformInviteHref }: Use
                       ) : (
                         <ShieldAlert className="h-3 w-3 text-muted-foreground" />
                       )}
-                      {user.role || 'user'}
+                      {user.role === 'admin' ? 'Admin' : 'Member'}
                     </span>
                   ) : (
                     <Select
                       value={user.role || 'user'}
                       onValueChange={(value) => handleRoleChange(user.id, value as 'admin' | 'user')}
                     >
-                      <SelectTrigger className="h-6 w-[85px]" data-testid={`user-role-${user.email}`}>
+                      <SelectTrigger className="h-6 w-full" data-testid={`user-role-${user.email}`}>
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="admin">admin</SelectItem>
-                        <SelectItem value="user">user</SelectItem>
+                        <SelectItem value="admin">Admin</SelectItem>
+                        <SelectItem value="user">Member</SelectItem>
                       </SelectContent>
                     </Select>
                   )}
@@ -386,7 +386,7 @@ export function UsersTab({ platformControlled = false, platformInviteHref }: Use
                           size="sm"
                           className="h-6 w-6 p-0"
                           onClick={() => handleUnban(user.id)}
-                          title="Approve user"
+                          title="Approve member"
                           data-testid={`user-approve-${user.email}`}
                         >
                           <UserCheck className="h-3.5 w-3.5 text-green-600" />
@@ -397,7 +397,7 @@ export function UsersTab({ platformControlled = false, platformInviteHref }: Use
                           size="sm"
                           className="h-6 w-6 p-0"
                           onClick={() => handleUnban(user.id)}
-                          title="Unban user"
+                          title="Unban member"
                           data-testid={`user-unban-${user.email}`}
                         >
                           <Ban className="h-3.5 w-3.5 text-green-600" />
@@ -408,7 +408,7 @@ export function UsersTab({ platformControlled = false, platformInviteHref }: Use
                           size="sm"
                           className="h-6 w-6 p-0"
                           onClick={() => setConfirmAction({ type: 'ban', user })}
-                          title="Ban user"
+                          title="Ban member"
                           data-testid={`user-ban-${user.email}`}
                         >
                           <Ban className="h-3.5 w-3.5 text-muted-foreground hover:text-destructive" />
@@ -435,7 +435,7 @@ export function UsersTab({ platformControlled = false, platformInviteHref }: Use
                         size="sm"
                         className="h-6 w-6 p-0"
                         onClick={() => setConfirmAction({ type: 'delete', user })}
-                        title="Delete user"
+                        title="Delete member"
                       >
                         <Trash2 className="h-3.5 w-3.5 text-muted-foreground hover:text-destructive" />
                       </Button>
@@ -452,7 +452,7 @@ export function UsersTab({ platformControlled = false, platformInviteHref }: Use
       {data && (
         <div className="flex items-center justify-between">
           <p className="text-xs text-muted-foreground">
-            {data.total} user{data.total !== 1 ? 's' : ''} total
+            {data.total} member{data.total !== 1 ? 's' : ''} total
           </p>
           {totalPages > 1 && (
             <div className="flex items-center gap-2">
@@ -488,7 +488,7 @@ export function UsersTab({ platformControlled = false, platformInviteHref }: Use
             Invited, not joined yet ({invited.total})
           </p>
           <p className="px-2 text-xs text-muted-foreground">
-            Shared with or mentioned from a team directory. They join by signing in, and don’t count as users until then.
+            Shared with or mentioned from a team directory. They join by signing in, and don’t count as members until then.
           </p>
           {invited.users.map((user) => (
             <div
@@ -542,7 +542,7 @@ export function UsersTab({ platformControlled = false, platformInviteHref }: Use
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {confirmAction?.type === 'delete' ? 'Delete User' : 'Ban User'}
+              {confirmAction?.type === 'delete' ? 'Delete Account' : 'Ban Member'}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {confirmAction?.type === 'delete' ? (
