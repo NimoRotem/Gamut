@@ -27,6 +27,7 @@ import {
   useStartRunner,
   useRestartRunner,
   useRefreshAvailability,
+  useResourceLevels,
   isWarmStartOnTypeEnabled,
   isAutoResumeOnUnexpectedDeathEnabled,
 } from '@renderer/hooks/use-settings'
@@ -41,6 +42,8 @@ import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 import { SettingsHeaderActions } from './settings-page'
 import { PresetNumberSelect } from './preset-number-select'
 import { AgentImageSelect } from './agent-image-select'
+import { DefaultResourcesRow } from './default-resources-row'
+import { MaxAllocatedMemoryRow } from './max-allocated-memory-row'
 import { useStopRunningAgents } from '@renderer/hooks/use-stop-running-agents'
 
 function formatMinutes(minutes: number): string {
@@ -95,7 +98,7 @@ const RUNTIME_SETTINGS: Record<string, RuntimeSettingField[]> = {
   lima: [
     {
       key: 'vmMemory',
-      label: 'VM Memory',
+      label: 'Max allocated memory',
       description: 'Maximum memory for the built-in runtime VM. Only used as needed.',
       type: 'select',
       options: VALID_LIMA_VM_MEMORY_OPTIONS.map((v) => ({ value: v, label: MEMORY_LABELS[v] || v })),
@@ -131,6 +134,10 @@ export function RuntimeTab() {
 
   // Track if form has unsaved changes
   const [hasChanges, setHasChanges] = useState(false)
+  // What the host app lists for the runner picked in the form: its sizes, and its capacity when set elsewhere.
+  const resourceLevels = useResourceLevels(containerRunner)
+  const resourceSizes = resourceLevels.data?.levels.slice(1) ?? []
+  const runtimeCapacity = resourceLevels.data?.capacity
 
   // Get saved runtime settings for the current runner
   const savedRuntimeSettings = useMemo(
@@ -636,61 +643,77 @@ export function RuntimeTab() {
             )}
           </SettingRow>
 
-          <SettingRow
-            name="CPU limit per agent"
-            htmlFor="cpu-limit"
-            right={
-              <Select
-                variant="row"
-                value={cpuLimit}
-                onValueChange={setCpuLimit}
-                disabled={isLoading || runtimeSaveBlocked}
-              >
-                <SelectTrigger id="cpu-limit">
-                  <SelectValue placeholder="Select CPU cores" />
-                </SelectTrigger>
-                <SelectContent>
-                  {(CPU_LIMIT_OPTIONS.map(String).includes(cpuLimit)
-                    ? CPU_LIMIT_OPTIONS.map(String)
-                    : cpuLimit
-                      ? [cpuLimit, ...CPU_LIMIT_OPTIONS.map(String)]
-                      : CPU_LIMIT_OPTIONS.map(String)
-                  ).map((v) => (
-                    <SelectItem key={v} value={v}>
-                      {v} {v === '1' ? 'core' : 'cores'}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            }
-          />
+          {/* One default level where the runtime lists sizes; the two limits where it lists none. */}
+          {resourceLevels.isPending ? null : resourceSizes.length > 0 ? (
+            <DefaultResourcesRow
+              sizes={resourceSizes}
+              cpu={cpuLimit}
+              memory={memoryLimit}
+              onChange={(cpu, memory) => {
+                setCpuLimit(cpu)
+                setMemoryLimit(memory)
+              }}
+              disabled={isLoading || runtimeSaveBlocked}
+            />
+          ) : (
+            <>
+              <SettingRow
+                name="CPU limit per agent"
+                htmlFor="cpu-limit"
+                right={
+                  <Select
+                    variant="row"
+                    value={cpuLimit}
+                    onValueChange={setCpuLimit}
+                    disabled={isLoading || runtimeSaveBlocked}
+                  >
+                    <SelectTrigger id="cpu-limit">
+                      <SelectValue placeholder="Select CPU cores" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(CPU_LIMIT_OPTIONS.map(String).includes(cpuLimit)
+                        ? CPU_LIMIT_OPTIONS.map(String)
+                        : cpuLimit
+                          ? [cpuLimit, ...CPU_LIMIT_OPTIONS.map(String)]
+                          : CPU_LIMIT_OPTIONS.map(String)
+                      ).map((v) => (
+                        <SelectItem key={v} value={v}>
+                          {v} {v === '1' ? 'core' : 'cores'}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                }
+              />
 
-          <SettingRow
-            name="Memory limit per agent"
-            htmlFor="memory-limit"
-            right={
-              <Select
-                variant="row"
-                value={memoryLimit}
-                onValueChange={setMemoryLimit}
-                disabled={isLoading || runtimeSaveBlocked}
-              >
-                <SelectTrigger id="memory-limit">
-                  <SelectValue placeholder="Select memory limit" />
-                </SelectTrigger>
-                <SelectContent>
-                  {(MEMORY_LIMIT_OPTIONS.some((o) => o.value === memoryLimit) || !memoryLimit
-                    ? MEMORY_LIMIT_OPTIONS
-                    : [{ value: memoryLimit, label: memoryLimit }, ...MEMORY_LIMIT_OPTIONS]
-                  ).map((opt) => (
-                    <SelectItem key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            }
-          />
+              <SettingRow
+                name="Memory limit per agent"
+                htmlFor="memory-limit"
+                right={
+                  <Select
+                    variant="row"
+                    value={memoryLimit}
+                    onValueChange={setMemoryLimit}
+                    disabled={isLoading || runtimeSaveBlocked}
+                  >
+                    <SelectTrigger id="memory-limit">
+                      <SelectValue placeholder="Select memory limit" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(MEMORY_LIMIT_OPTIONS.some((o) => o.value === memoryLimit) || !memoryLimit
+                        ? MEMORY_LIMIT_OPTIONS
+                        : [{ value: memoryLimit, label: memoryLimit }, ...MEMORY_LIMIT_OPTIONS]
+                      ).map((opt) => (
+                        <SelectItem key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                }
+              />
+            </>
+          )}
 
           {/* Auto-Sleep Idle Containers: stored in minutes, 0 meaning never. */}
           <SettingRow
@@ -749,6 +772,15 @@ export function RuntimeTab() {
           )}
         </SettingsCard>
       </SettingsSection>
+
+      {/* A runtime whose memory is set outside this app: the value, and the way there. */}
+      {runtimeCapacity?.manage && (
+        <SettingsSection title={<>{RUNNER_LABELS[containerRunner] || containerRunner} settings</>}>
+          <SettingsCard>
+            <MaxAllocatedMemoryRow memoryBytes={runtimeCapacity.memoryBytes} manage={runtimeCapacity.manage} />
+          </SettingsCard>
+        </SettingsSection>
+      )}
 
       {/* Runtime-specific settings */}
       {currentRunnerFields.length > 0 && (

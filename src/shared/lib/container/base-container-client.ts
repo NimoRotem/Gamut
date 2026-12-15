@@ -53,7 +53,7 @@ import { getServerFacts } from '../facts/server-facts'
 import { contextBreakdownResponseSchema, type RuntimeContext } from './context-breakdown-schema'
 import { dockerStoppedInspectSchema } from './container-stop-schema'
 import { containerSessionOwner, type ContainerSessionOwner } from './agent-sessions-access'
-import { buildResourceLevels, resolveResourceLevel, type ResourceLevel } from './resource-levels'
+import { buildResourceLevels, resolveResourceLevel, type ResourceLevel, type RuntimeCapacity } from './resource-levels'
 
 /**
  * The integration families whose providers this host can run, by the same
@@ -381,6 +381,11 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
   /** The same levels as shown to a person: each with a warning when it does not fit this runtime as it is now. */
   static async describeResourceLevels(settings: AppSettings): Promise<ResourceLevel[]> {
     return this.resourceLevels(settings)
+  }
+
+  /** What all this runtime's containers share, when a person sets it outside this app. Null when there is no such thing to show. */
+  static async describeResourceCapacity(_settings: AppSettings): Promise<RuntimeCapacity | null> {
+    return null
   }
 
   /** The CLI the Debug tab lists containers and reads logs with, or null when this runner's containers are not on this machine. */

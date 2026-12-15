@@ -5,22 +5,11 @@ import { Separator } from '@renderer/components/ui/separator'
 import { cn } from '@shared/lib/utils/cn'
 import { useUser } from '@renderer/context/user-context'
 import { useAgentResourceLevel, useUpdateAgentResourceLevel } from '@renderer/hooks/use-agent-resource-level'
-import type { ResourceLevel } from '@shared/lib/container/resource-levels'
+import { formatResourceSize } from '@renderer/lib/format-resource-level'
 import { useHomeCardLook } from './home-collapsible'
 
 const LABEL = 'Resources'
 const TEST_ID = 'home-resource-level'
-
-/** `4g` as `4 GB`; a form this does not know is shown as it is. */
-function formatMemory(memory: string): string {
-  const match = /^(\d+(?:\.\d+)?)([mg])$/i.exec(memory)
-  if (!match) return memory
-  return `${match[1]} ${match[2].toLowerCase() === 'g' ? 'GB' : 'MB'}`
-}
-
-function formatSize(level: ResourceLevel): string {
-  return `${level.cpu} ${level.cpu === 1 ? 'CPU' : 'CPUs'} · ${formatMemory(level.memory)}`
-}
 
 /**
  * The agent's resource level: the CPU and memory its container starts with,
@@ -81,7 +70,7 @@ export function HomeResourceLevel({ agentSlug }: { agentSlug: string }) {
                   <span className="flex items-center justify-between gap-2">
                     <span>{level.label}</span>
                     <span className="flex items-center gap-1.5">
-                      <span className="text-muted-foreground">{formatSize(level)}</span>
+                      <span className="text-muted-foreground">{formatResourceSize(level)}</span>
                       {isSelected && <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
                     </span>
                   </span>

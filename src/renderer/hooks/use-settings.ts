@@ -19,6 +19,7 @@ import type {
 } from '@shared/lib/config/settings'
 import type { SettingsPatch } from '@shared/lib/config/settings-patch'
 import type { RunnerAvailability } from '@shared/lib/container/client-factory'
+import type { ResourceLevelsResponse } from '@shared/lib/container/resource-levels'
 import type { RunnerSetupRemediation } from '@shared/lib/container/wsl2-setup-errors'
 import type { ModelSearchResult } from '@shared/lib/llm-provider'
 
@@ -86,6 +87,19 @@ export function useHasRunningAgents() {
  * every signed-in user (unlike `useSettings()`); admins write it through
  * `useUpdateSettings()`, whose `['settings']` invalidation refreshes this.
  */
+/** The resource levels a container runner offers an agent: its default level, then its sizes. */
+export function useResourceLevels(runner: string) {
+  return useQuery<ResourceLevelsResponse>({
+    queryKey: ['settings', 'resource-levels', runner],
+    queryFn: async () => {
+      const res = await apiFetch(`/api/settings/resource-levels?runner=${encodeURIComponent(runner)}`)
+      if (!res.ok) throw new Error('Failed to fetch resource levels')
+      return res.json()
+    },
+    enabled: !!runner,
+  })
+}
+
 export function useGlobalInstructions() {
   return useQuery<{ globalInstructions: string }>({
     queryKey: ['settings', 'global-instructions'],

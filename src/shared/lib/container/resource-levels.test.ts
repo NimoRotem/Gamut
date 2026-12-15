@@ -13,6 +13,11 @@ describe('buildResourceLevels', () => {
     ])
   })
 
+  it('names the default level after the size it equals', () => {
+    const medium = { id: 'medium', label: 'Medium', cpu: 2, memoryGiB: 4 }
+    expect(buildResourceLevels(settings, [medium, large])[0]).toEqual({ id: 'default', label: 'Default (Medium)', cpu: 2, memory: '4g' })
+  })
+
   it('adds the warning the runtime gives for a size', () => {
     const levels = buildResourceLevels(settings, [large], (size) => (size.id === 'large' ? 'Too large' : undefined))
     expect(levels[1]).toEqual({ id: 'large', label: 'Large', cpu: 4, memory: '8g', warning: 'Too large' })

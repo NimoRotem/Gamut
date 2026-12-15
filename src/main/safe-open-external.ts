@@ -14,8 +14,9 @@ const POPUP_PROTOCOLS = SAFE_EXTERNAL_PROTOCOLS
 // Schemes allowed ONLY from first-party app UI (the open-external IPC), never from
 // untrusted popups. Opening a macOS System Settings pane has no legitimate use from
 // agent/web content, so the computer-use permission helper can reach it while
-// dashboard/agent content cannot.
-const APP_ONLY_PROTOCOLS = ['x-apple.systempreferences:'] as const
+// dashboard/agent content cannot. The same holds for Docker Desktop's window,
+// which the runtime settings open for its memory limit.
+const APP_ONLY_PROTOCOLS = ['x-apple.systempreferences:', 'docker-desktop:'] as const
 
 // Validate at the boundary (AGENTS.md): the input must be a non-empty string that
 // parses into a URL whose protocol is on the allowlist. `new URL()` throws on
@@ -77,7 +78,8 @@ export async function safeOpenExternal(url: unknown): Promise<boolean> {
 /**
  * Scheme-checked wrapper for FIRST-PARTY app UI (the `open-external` IPC handler).
  * Allows everything safeOpenExternal does, plus app-only OS deep-links
- * (x-apple.systempreferences: for the computer-use permission helper). Still drops
+ * (x-apple.systempreferences: for the computer-use permission helper, docker-desktop:
+ * for Docker Desktop's window). Still drops
  * file:/javascript:/data:/custom protocols. Never throws.
  *
  * @returns true if the URL was forwarded to the shell, false if it was dropped.

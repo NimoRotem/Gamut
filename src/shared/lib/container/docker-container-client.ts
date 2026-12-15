@@ -2,7 +2,7 @@ import os from 'os'
 import { BaseContainerClient, FUSE_RUN_FLAGS, checkCommandAvailable, execWithPath } from './base-container-client'
 import type { ContainerConfig } from './types'
 import type { AppSettings } from '@shared/lib/config/settings'
-import { GIB, buildResourceLevels, overCapacityWarning, type ResourceCapacity, type ResourceLevel, type ResourceLevelSize } from './resource-levels'
+import { GIB, buildResourceLevels, overCapacityWarning, type CapacityManagement, type ResourceCapacity, type ResourceLevel, type ResourceLevelSize, type RuntimeCapacity } from './resource-levels'
 
 const DOCKER_LEVEL_SIZES: readonly ResourceLevelSize[] = [
   { id: 'small', label: 'Small', cpu: 1, memoryGiB: 2 },
@@ -13,17 +13,29 @@ const DOCKER_LEVEL_SIZES: readonly ResourceLevelSize[] = [
 
 const DOCKER_INFO_TIMEOUT_MS = 10_000
 
+/** Docker Desktop's name for itself in `docker info`. */
+const DOCKER_DESKTOP = 'Docker Desktop'
+
+/** Docker Desktop has no link to its Resources page: this opens its window, and the hint says where to go. */
+const DOCKER_DESKTOP_MANAGEMENT: CapacityManagement = {
+  label: 'Open Docker Desktop',
+  url: 'docker-desktop://dashboard/open',
+  hint: 'In Docker Desktop: Settings → Resources',
+}
+
 /**
  * What the Docker daemon has for all its containers: Docker Desktop's VM, or
  * the machine on native Linux. Null when the daemon does not answer.
  */
-async function readDockerCapacity(): Promise<ResourceCapacity | null> {
+async function readDockerCapacity(): Promise<(ResourceCapacity & { desktop: boolean }) | null> {
   try {
-    const { stdout } = await execWithPath('docker info --format "{{.NCPU}} {{.MemTotal}}"', { timeoutMs: DOCKER_INFO_TIMEOUT_MS })
-    const [cpu, memoryBytes] = stdout.trim().split(/\s+/).map(Number)
+    const { stdout } = await execWithPath('docker info --format "{{.NCPU}} {{.MemTotal}} {{.OperatingSystem}}"', { timeoutMs: DOCKER_INFO_TIMEOUT_MS })
+    const [cpuText, memoryText, ...operatingSystem] = stdout.trim().split(/\s+/)
+    const cpu = Number(cpuText)
+    const memoryBytes = Number(memoryText)
     if (!(cpu > 0) || !(memoryBytes > 0)) return null
     // The kernel keeps part of the VM's memory, so an 8 GB VM reports about 7.75 GiB.
-    return { cpu, memoryBytes: Math.ceil(memoryBytes / GIB) * GIB }
+    return { cpu, memoryBytes: Math.ceil(memoryBytes / GIB) * GIB, desktop: operatingSystem.join(' ') === DOCKER_DESKTOP }
   } catch {
     return null
   }
@@ -42,6 +54,13 @@ export class DockerContainerClient extends BaseContainerClient {
   static async describeResourceLevels(settings: AppSettings): Promise<ResourceLevel[]> {
     const capacity = await readDockerCapacity()
     return buildResourceLevels(settings, DOCKER_LEVEL_SIZES, (size) => capacity ? overCapacityWarning(size, capacity, 'Docker') : undefined)
+  }
+
+  /** Docker Desktop's VM, which its own settings size. Native Docker has the whole machine: nothing to show. */
+  static async describeResourceCapacity(_settings: AppSettings): Promise<RuntimeCapacity | null> {
+    const capacity = await readDockerCapacity()
+    if (!capacity?.desktop) return null
+    return { cpu: capacity.cpu, memoryBytes: capacity.memoryBytes, manage: DOCKER_DESKTOP_MANAGEMENT }
   }
 
   constructor(config: ContainerConfig) {

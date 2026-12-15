@@ -65,6 +65,7 @@ import {
 } from '@shared/lib/web-provider'
 import { containerHost, hasRunningAgents as anyAgentRunning, runningAgentSlugs, stopAllAgents } from '@shared/lib/agent-actor'
 import { checkAllRunnersAvailability, refreshRunnerAvailability, startRunner, restartRunner, getContainerClientClass, getRunnerDisplayName, SUPPORTED_RUNNERS, type ContainerRunner } from '@shared/lib/container/client-factory'
+import type { ResourceLevelsResponse } from '@shared/lib/container/resource-levels'
 import { offersRuntime } from '@shared/lib/facts/capabilities'
 import { getServerFacts } from '@shared/lib/facts/server-facts'
 import { detectAllProviders } from '../../main/host-browser'
@@ -581,6 +582,21 @@ settings.put(
 )
 
 // POST /api/settings/start-runner - Start a container runtime
+// The resource levels of a runner (the configured one unless named), for the picker of the default level.
+settings.get('/resource-levels', async (c) => {
+  const current = await getSettings()
+  const runner = (c.req.query('runner') ?? current.container.containerRunner) as ContainerRunner
+  if (!SUPPORTED_RUNNERS.includes(runner)) {
+    return c.json({ error: `Invalid runner. Must be one of: ${SUPPORTED_RUNNERS.join(', ')}` }, 400)
+  }
+  const [levels, capacity] = await Promise.all([
+    containerHost.resourceLevels(current, runner),
+    containerHost.resourceCapacity(current, runner),
+  ])
+  const response: ResourceLevelsResponse = { levels, ...(capacity ? { capacity } : {}) }
+  return c.json(response)
+})
+
 settings.post('/start-runner', async (c) => {
   try {
     const body = await c.req.json()

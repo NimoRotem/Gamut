@@ -46,7 +46,7 @@ browser host).
 | `computer-use` | Computer Use | Admins, local app only | "Persistent Permissions" |
 | `capabilities` | Subagents | Admins | "Launch policies" for Task-tool subagents and Workflow multi-agent runs, the global default; an agent's owners can override it on the agent home |
 | `account-provider` | Account Provider | Admins | "Provider" (Composio / Nango), "Nango Secret Key" |
-| `runtime` | Container Runtime | Admins | "Container Runtime" (runner), "VM Memory", "Memory Limit", "CPU Limit", "Idle Timeout", "Warm start on typing", "Auto-resume mid-turn sessions", "Agent Limits" ("Max Turns", "Max Budget (USD)", "Max Output Tokens", "Max Thinking Tokens"), "Custom Environment Variables", "Agent Image", "Data Location" |
+| `runtime` | Container Runtime | Admins | "Container Runtime" (runner), "Default resources", "Max allocated memory", "Memory Limit", "CPU Limit", "Idle Timeout", "Warm start on typing", "Auto-resume mid-turn sessions", "Agent Limits" ("Max Turns", "Max Budget (USD)", "Max Output Tokens", "Max Thinking Tokens"), "Custom Environment Variables", "Agent Image", "Data Location" |
 | `audit-log` | Audit Log | Admins | Activity list filtered by user, action, and object |
 | `mobile` | Mobile | Signed-in workspaces only | "Pair the mobile app", "Paired devices" |
 

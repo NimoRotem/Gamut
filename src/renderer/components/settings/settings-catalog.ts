@@ -259,7 +259,7 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
     shownTo: admins,
     keywords: [
       'Docker', 'Podman', 'Lima', 'WSL', 'Containers', 'Agent image', 'Agent limits',
-      'CPU limit per agent', 'Memory limit per agent', 'Stop idle agents', 'Idle timeout',
+      'Default resources', 'Max allocated memory', 'CPU limit per agent', 'Memory limit per agent', 'Stop idle agents', 'Idle timeout',
       'Auto-sleep', 'Max turns per session', 'Max cost per session', 'Max budget',
       'Max output tokens per response', 'Max thinking tokens', 'Custom environment variables',
       'Data location', 'Warm start on typing', 'Auto-resume mid-turn sessions',
