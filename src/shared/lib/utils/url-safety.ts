@@ -146,6 +146,8 @@ function allowsLocalhostMcpException(hostname: string): boolean {
 }
 
 export interface DiscoveryHostPolicy {
+  /** Require TLS on every hop, preserving the existing localhost exception. */
+  requireHttpsForRemote?: boolean
   /**
    * Override the default localhost exception. The default (undefined) allows
    * loopback on Electron/E2E, which suits *user-configured* targets like a local
@@ -204,7 +206,11 @@ export async function resolveMcpDiscoveryTarget(
   addresses: ResolvedAddress[]
 }> {
   const parsed = validateHttpUrl(url)
-  const privateOk = policy?.allowPrivateNetwork === true || localhostAllowed(parsed.hostname, policy)
+  const local = localhostAllowed(parsed.hostname, policy)
+  if (policy?.requireHttpsForRemote && parsed.protocol !== 'https:' && !local) {
+    throw new Error('Remote discovery requires HTTPS')
+  }
+  const privateOk = policy?.allowPrivateNetwork === true || local
 
   if (isPrivateHost(parsed.hostname) && !privateOk) {
     throw new Error(

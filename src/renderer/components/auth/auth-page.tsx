@@ -19,7 +19,6 @@ import { JOIN_LINK_PARAM } from '@shared/lib/team-directory/invite-schema'
 interface AuthConfig {
   signupMode: string
   allowLocalAuth: boolean
-  allowSocialAuth: boolean
   providers: PublicAuthProviderConfig[]
   passwordMinLength: number
   passwordRequireComplexity: boolean
@@ -32,7 +31,6 @@ interface AuthConfig {
 const DEFAULT_AUTH_CONFIG: AuthConfig = {
   signupMode: 'open',
   allowLocalAuth: true,
-  allowSocialAuth: false,
   providers: [],
   passwordMinLength: 8,
   passwordRequireComplexity: false,

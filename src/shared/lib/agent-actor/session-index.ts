@@ -13,8 +13,8 @@
  * transcripts without telling anyone, so a read first reconciles the index
  * with the directory. That costs one stat while the directory is unchanged,
  * one listing when it changed, and a stat only of a transcript the index has
- * not seen. A transcript's last activity is then kept by the writes recorded
- * here (`recordActivity`), never by statting it again.
+ * not seen. Cleanup can also check a survivor before deleting metadata.
+ * Writes recorded here (`recordActivity`) keep last activity current.
  */
 import pLimit from 'p-limit'
 import { background } from '@shared/lib/background'
@@ -22,6 +22,8 @@ import type { SessionMetadata, SessionMetadataMap } from '@shared/lib/types/agen
 import { isSessionIdWellFormed } from './session-store'
 import type { StoreFileOps } from './types'
 import { WorkspaceFileError, joinWorkspacePath } from './workspace-path'
+
+const TRANSCRIPT_STAT_CONCURRENCY = 10
 
 /** A transcript as the index last saw it: one stat, then kept current by recorded writes. */
 export interface TranscriptStat {
@@ -92,6 +94,15 @@ export interface SessionIndexDeps {
   /** Identifies the storage behind `files`; what was learned from one directory is never applied to another. */
   key: () => string
   storage: SessionIndexStorage
+  /**
+   * The names in `transcriptsDir` that are regular files or may be, from a
+   * store that can give them without looking at each entry (local network
+   * storage, where a look per entry of a large directory is what a listing
+   * costs). A name that is not a regular file after all is harmless here: a
+   * transcript is statted before it is taken in. Not given, the directory is
+   * listed and only what the listing says is a file counts.
+   */
+  transcriptNames?: () => Promise<string[]>
   /** {@link DIRECTORY_TICK_MS}, for a test over a filesystem whose clock it knows. */
   directoryTickMs?: number
   /**
@@ -564,7 +575,7 @@ export class SessionIndex {
     for (const entry of await storage.list()) {
       if (entry.transcript) known.add(entry.sessionId)
     }
-    const limit = pLimit(10)
+    const limit = pLimit(TRANSCRIPT_STAT_CONCURRENCY)
 
     // Every stat is waited for: what the others found is stored before one
     // that failed fails the read, or the next read would stat them all again.
@@ -589,10 +600,19 @@ export class SessionIndex {
     const failed = seen.find((stat) => stat.status === 'rejected')
     if (failed) throw failed.reason
 
+    const missing = [...known].filter((id) => !present.has(id))
+    if (missing.length === 0) return present
+    // A new file already confirmed the directory is populated. Otherwise
+    // only previously indexed names could be files: we checked every new one.
+    if (found.length === 0) {
+      const survivors = [...present].filter((id) => known.has(id))
+      if (!(await this.hasTranscript(survivors))) return present
+    }
+
     // A listing that came back short must not cost a session its entry: each
     // transcript the listing lacks is confirmed gone by its own stat.
     const gone = await Promise.all(
-      [...known].filter((sessionId) => !present.has(sessionId)).map((sessionId) => limit(async () =>
+      missing.map((sessionId) => limit(async () =>
         (await files.stat(this.transcriptPath(sessionId))) === null ? sessionId : null,
       )),
     )
@@ -618,7 +638,10 @@ export class SessionIndex {
    * The session ids of the `.jsonl` files directly in the transcripts
    * directory. The store never lists a link: a real transcript is a regular
    * file the container wrote, and a link named like a session is an escape
-   * attempt (it resolves to another agent's transcript).
+   * attempt (it resolves to another agent's transcript). Names from
+   * `transcriptNames` can include one the storage did not say the kind of;
+   * that one is settled by the stat before it is taken in, which answers a
+   * file only for what is inside the workspace.
    */
   /**
    * Whether the transcripts directory can say that a session is gone: only
@@ -629,28 +652,48 @@ export class SessionIndex {
    * a transcript is written again, or until they are deleted in the app.
    */
   async canConfirmGone(): Promise<boolean> {
-    return (await this.transcriptIds()).length > 0
+    return this.hasTranscript(await this.transcriptIds())
+  }
+
+  /**
+   * A typed listing already excludes directories. A candidate name alone
+   * cannot authorize deletion, even when it matches a previously indexed id.
+   */
+  private async hasTranscript(ids: readonly string[]): Promise<boolean> {
+    if (ids.length === 0) return false
+    if (!this.deps.transcriptNames) return true
+    // Usually the first name suffices. If entries disappeared or were
+    // directories, avoid a long series of sequential network lookups.
+    if ((await this.statTranscript(ids[0]!))?.kind === 'file') return true
+    for (let i = 1; i < ids.length; i += TRANSCRIPT_STAT_CONCURRENCY) {
+      const batch = ids.slice(i, i + TRANSCRIPT_STAT_CONCURRENCY)
+      const stats = await Promise.all(batch.map((id) => this.statTranscript(id)))
+      if (stats.some((stat) => stat?.kind === 'file')) return true
+    }
+    return false
   }
 
   /** The ids of the transcripts in the directory; none when it is not there. */
   private async transcriptIds(): Promise<string[]> {
-    let entries: Awaited<ReturnType<StoreFileOps['list']>>
+    let names: string[]
     try {
-      entries = await this.deps.files.list(this.deps.transcriptsDir)
+      names = this.deps.transcriptNames
+        ? await this.deps.transcriptNames()
+        : (await this.deps.files.list(this.deps.transcriptsDir)).filter((entry) => entry.kind === 'file').map((entry) => entry.name)
     } catch (error) {
       // Not there, or gone since it was statted (the agent is being removed
       // while it is read).
       if (error instanceof WorkspaceFileError && error.code === 'not-found') return []
       throw error
     }
-    return entries
-      .filter((entry) => entry.kind === 'file' && entry.name.endsWith('.jsonl'))
-      .map((entry) => entry.name.slice(0, -'.jsonl'.length))
+    return names
+      .filter((name) => name.endsWith('.jsonl'))
+      .map((name) => name.slice(0, -'.jsonl'.length))
       .filter(isSessionIdWellFormed)
   }
 
   /**
-   * Stat a transcript the index has not seen. A file deleted since the
+   * Check a new transcript or confirm one before cleanup. A file deleted since the
    * listing answers null and is skipped. Anything else is retried once and
    * then fails the read: recording a transient network-filesystem failure
    * (ESTALE, EIO, a timeout) as "no such session" would hide the session

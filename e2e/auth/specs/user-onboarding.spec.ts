@@ -113,11 +113,14 @@ test.describe('User Onboarding & Recovery', () => {
     const dialog = user1Page.getByRole('dialog')
     await dialog.locator('#invite-name').fill(invitedName)
     await dialog.locator('#invite-email').fill(invitedEmail)
-    // Role select stays on the default "User".
+    await expect(dialog.getByRole('combobox')).toHaveText('Member')
+    const inviteRequest = user1Page.waitForRequest('**/api/admin/users/invite')
     await dialog.getByRole('button', { name: 'Invite' }).click()
 
+    expect((await inviteRequest).postDataJSON()).toMatchObject({ role: 'user' })
+
     // The dialog flips to the temp-password view; capture the password.
-    await expect(dialog.getByText('User Invited')).toBeVisible()
+    await expect(dialog.getByText('Member Invited')).toBeVisible()
     inviteTempPassword = await readTempPassword(user1Page)
     await dialog.getByRole('button', { name: 'Done' }).click()
 
@@ -148,7 +151,7 @@ test.describe('User Onboarding & Recovery', () => {
   test('valid change enters the app and clears the must-change flag', async ({ user1Page, user2Page }) => {
     await completeChangeAndEnter(user2Page, inviteTempPassword, firstPassword, invitedEmail)
 
-    // Admin's Users tab no longer shows the must-change dot. The invitee cleared
+    // Admin's Members tab no longer shows the must-change dot. The invitee cleared
     // the flag in its own context, so reload the admin page to force a fresh
     // users fetch rather than reading its cached (stale) list.
     await user1Page.reload()

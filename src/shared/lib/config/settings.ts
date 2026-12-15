@@ -205,7 +205,6 @@ export interface AuthSettings {
 
   // Auth Methods
   allowLocalAuth?: boolean
-  allowSocialAuth?: boolean
 
   // Password Policy
   passwordMinLength?: number
@@ -237,7 +236,6 @@ export const DEFAULT_AUTH_SETTINGS: AuthSettings = {
   requireAdminApproval: true,
   defaultUserRole: 'member',
   allowLocalAuth: true,
-  allowSocialAuth: false,
   passwordMinLength: 12,
   passwordMaxLength: 128,
   passwordRequireComplexity: true,
