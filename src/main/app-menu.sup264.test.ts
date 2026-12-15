@@ -36,6 +36,7 @@ import { createAppMenu, destroyAppMenu, flushPendingMenuCommands, sendMenuComman
 
 interface TemplateItem {
   label?: string
+  accelerator?: string
   click?: () => void
   submenu?: TemplateItem[]
 }
@@ -120,6 +121,38 @@ describe('SUP-264: menu commands queue while the window is closed', () => {
       { channel: 'open-create-agent' },
       { channel: 'navigate-to-agent', agentSlug: 'beta' },
     ])
+  })
+})
+
+describe('File menu shortcuts', () => {
+  const originalRendererUrl = process.env.ELECTRON_RENDERER_URL
+  beforeEach(() => {
+    process.env.ELECTRON_RENDERER_URL = 'http://localhost'
+    agentList.value = []
+    flushPendingMenuCommands()
+  })
+
+  afterEach(() => {
+    destroyAppMenu()
+    if (originalRendererUrl === undefined) delete process.env.ELECTRON_RENDERER_URL
+    else process.env.ELECTRON_RENDERER_URL = originalRendererUrl
+  })
+
+  // ⌘N is the frequent action (a new session), ⌘⇧N the rare one (a new agent).
+  it('binds New Session to CmdOrCtrl+N and New Agent to CmdOrCtrl+Shift+N', async () => {
+    const template = await buildMenuWithNoWindow()
+
+    expect(findItem(template, 'New Session')?.accelerator).toBe('CmdOrCtrl+N')
+    expect(findItem(template, 'New Agent')?.accelerator).toBe('CmdOrCtrl+Shift+N')
+  })
+
+  it('queues New Session while the window is closed', async () => {
+    const template = await buildMenuWithNoWindow()
+
+    findItem(template, 'New Session')!.click!()
+
+    expect(appEmit).toHaveBeenCalledWith('activate')
+    expect(flushPendingMenuCommands()).toEqual([{ channel: 'open-new-session' }])
   })
 })
 
