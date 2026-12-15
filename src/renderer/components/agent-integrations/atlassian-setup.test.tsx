@@ -7,7 +7,7 @@ import { makeChatIntegration } from './test-factories'
 const mocks = vi.hoisted(() => ({ request: vi.fn(), navigate: vi.fn() }))
 vi.mock('@renderer/lib/api', () => ({ apiFetch: mocks.request }))
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => mocks.navigate }))
-import { AtlassianSetup, AtlassianConnectionSettings, AtlassianDeliverySettings } from './atlassian-setup'
+import { AtlassianSetup, AtlassianConnectionSettings, AtlassianDeliverySettings, AtlassianPeopleSettings } from './atlassian-setup'
 let client: QueryClient
 const integration = { ...makeChatIntegration(), id: 'atlassian-1', provider: 'atlassian', agentSlug: 'a', settings: { site: 'acme.atlassian.net', accountId: 'agent-id', displayName: 'Agent' } }
 const withWebhook = { ...integration, settings: { ...integration.settings, webhook: { url: 'https://relay.test/hook', secretSaved: false, status: 'waiting' } } }
@@ -112,4 +112,21 @@ it('shows webhook instructions, saves the secret pasted from Jira, and labels re
   expect(screen.getByRole('status')).toHaveTextContent('Webhook verified')
   fireEvent.click(screen.getByRole('button', { name: 'Remove webhooks' }))
   await waitFor(() => expect(mocks.request).toHaveBeenCalledWith('/api/agent-integrations/atlassian-1', expect.objectContaining({ body: JSON.stringify({ settings: { webhooks: false } }) })))
+})
+it('lists people waiting to start the agent for the owner to approve, and turns approval off', async () => {
+  const at = '2026-12-15T10:00:00.000Z'
+  const entry = (id: string, status: string, name: string) => ({ id, integrationId: 'atlassian-1', externalChatId: `${id}-account`, status, title: name, firstUserName: name, firstMessagePreview: '@Agent help', requestedAt: at })
+  mocks.request.mockImplementation(async (url: string) => Response.json(url.endsWith('/access') ? [entry('waiting', 'pending', 'Stranger'), entry('first', 'allowed', 'Owner')] : { ok: true }))
+  const people = { ...integration, settings: { ...integration.settings, requireApproval: true } }
+  const view = (canManageAccess: boolean) => <QueryClientProvider client={client}><AtlassianPeopleSettings integration={people} canManageAccess={canManageAccess} /></QueryClientProvider>
+  const { rerender } = render(view(false))
+  expect(screen.queryByText('People')).toBeNull()
+  rerender(view(true))
+  expect(await screen.findByText('Waiting for approval')).toBeVisible()
+  expect(screen.getByText('@Agent help')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Block' })).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+  await waitFor(() => expect(mocks.request).toHaveBeenCalledWith('/api/agent-integrations/atlassian-1/access/waiting/approve', expect.objectContaining({ method: 'POST' })))
+  fireEvent.click(screen.getByRole('switch'))
+  await waitFor(() => expect(patches()).toEqual([{ requireApproval: false }]))
 })

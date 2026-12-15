@@ -64,3 +64,15 @@ it('rediscovers stale tools on connect and marks MCP unavailable when discovery 
   await expect(checkAtlassianMcp(id)).resolves.toBe(false)
   expect((await readAtlassianIntegration(id)).config.mcp.tools).toHaveLength(2)
 })
+it('reports the tools unavailable while Rovo withholds the Jira reply tool', async () => {
+  await updateAtlassianConfig(id, config => ({ ...config, mcp: { ...config.mcp, checkedAt: 0 } }))
+  vi.mocked(discoverTools).mockResolvedValueOnce([{ name: 'getJiraIssue' }, { name: 'getConfluenceContent' }])
+  await expect(checkAtlassianMcp(id)).resolves.toBe(false)
+  expect((await readAtlassianIntegration(id)).config.mcp.available).toBe(false)
+  // Another MCP call succeeding does not bring the missing reply tool back.
+  const { row } = await readAtlassianIntegration(id)
+  await atlassianMcpConnection(row).reportHealth(true)
+  expect((await readAtlassianIntegration(id)).config.mcp.available).toBe(false)
+  vi.mocked(discoverTools).mockResolvedValueOnce(configured.mcp.tools)
+  await expect(checkAtlassianMcp(id)).resolves.toBe(true)
+})

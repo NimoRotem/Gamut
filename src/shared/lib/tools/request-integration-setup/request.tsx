@@ -1,12 +1,11 @@
 import { apiFetch } from '@renderer/lib/api'
-import { useState } from 'react'
 import { ArrowUpRight, Globe } from 'lucide-react'
 import { Button } from '@renderer/components/ui/button'
 import { ServiceIcon } from '@renderer/components/ui/service-icon'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useUser } from '@renderer/context/user-context'
 import { integrationSetupProviders } from '@renderer/components/agent-integrations/setup-providers'
-import { ChannelSetupDialog, channelSetupTarget, type ChannelSetupTarget } from '@renderer/components/agent-integrations/channel-setup-dialog'
+import { channelSetupTarget } from '@renderer/components/agent-integrations/channel-setup-dialog'
 import { useAgentIntegrations } from '@renderer/hooks/use-agent-integrations'
 import { formatProviderName } from '@shared/lib/agent-integrations/presentation'
 import { cn } from '@shared/lib/utils/cn'
@@ -14,6 +13,7 @@ import { DeclineButton } from '../requests/decline-button'
 import { RequestItemShell } from '../requests/request-item-shell'
 import { RequestItemActions } from '../requests/request-item-actions'
 import { useRequestHandler } from '../requests/use-request-handler'
+import { useOpenIntegrationSetup } from './setup-dialog-host'
 
 interface IntegrationSetupRequestItemProps {
   toolUseId: string
@@ -44,7 +44,7 @@ export function IntegrationSetupRequestItem({
 }: IntegrationSetupRequestItemProps) {
   const { canAdminAgent, canUseAgent } = useUser()
   const { status, error, submit } = useRequestHandler(onComplete)
-  const [setup, setSetup] = useState<ChannelSetupTarget | null>(null)
+  const openSetup = useOpenIntegrationSetup()
   const { data: integrations } = useAgentIntegrations(agentSlug)
   const setupProvider = integrationSetupProviders.find((candidate) => candidate.slug === provider) ?? null
   const label = setupProvider?.label ?? formatProviderName(provider)
@@ -132,7 +132,7 @@ export function IntegrationSetupRequestItem({
           />
           {canSetUp && setupProvider && (
             <Button
-              onClick={() => setSetup(channelSetupTarget(setupProvider, integrations))}
+              onClick={() => openSetup({ target: channelSetupTarget(setupProvider, integrations), prefill })}
               disabled={status === 'submitting' || !integrations}
               size="xs"
               className="min-w-24 bg-blue-600 text-white hover:bg-blue-700"
@@ -143,10 +143,6 @@ export function IntegrationSetupRequestItem({
           )}
         </div>
       </RequestItemActions>
-
-      {/* An unfinished setup of this provider opens where it stopped. The card settles when it connects. */}
-      {setup && <ChannelSetupDialog agentSlug={agentSlug} target={setup} integrations={integrations} initial={prefill} defer={false}
-        onClose={() => setSetup(null)} />}
     </RequestItemShell>
   )
 }

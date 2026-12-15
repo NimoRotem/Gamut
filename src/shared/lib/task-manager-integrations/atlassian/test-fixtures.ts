@@ -5,7 +5,7 @@ import type { RelayEvent } from '../../webhook-relay'
 export const credentials = { site: 'acme.atlassian.net', clientId: 'client', clientSecret: 'client-secret' }
 export const configured: AtlassianConfig = { ...credentials, cloudId: '238cc158-8a9b-4eb2-bfe5-347d978abd57',
   identity: { accountId: 'agent-id', displayName: 'Agent' }, authorizationVersion: 'v1',
-  mcp: { available: true, checkedAt: Date.now(), tools: [{ name: 'getJiraIssue' }] },
+  mcp: { available: true, checkedAt: Date.now(), tools: [{ name: 'getJiraIssue' }, { name: 'addOrEditJiraIssueComment' }, { name: 'getConfluenceContent' }, { name: 'updateConfluenceContent' }] },
   webhookSecret: 'signing-secret', relay: { endpointId: 'endpoint', url: 'https://relay.test/hooks/endpoint', scope: 'member' } }
 export const person = { accountId: 'person-id', accountType: 'atlassian', displayName: 'Person' }
 const agent = { accountId: 'agent-id', accountType: 'app', displayName: 'Agent' }

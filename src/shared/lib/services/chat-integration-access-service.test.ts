@@ -133,6 +133,12 @@ describe('chat-integration-access-service', () => {
       expect([a.status, b.status].sort()).toEqual(['bootstrapped', 'pending'])
     })
 
+    it('bootstraps only once, even after the owner revokes the first chat', async () => {
+      await decideInboundAccess({ integrationId: 'int-tg', externalChatId: 'c1', chatType: 'private' })
+      await revokeChatAccess((await getChatAccess('int-tg', 'c1'))!.id, 'owner')
+      expect((await decideInboundAccess({ integrationId: 'int-tg', externalChatId: 'c2', chatType: 'private' })).status).toBe('pending')
+    })
+
     // ── Short-circuit matrix (asserted directly on decideInboundAccess) ──
     // These branches fail/pass without ever consulting the access table, so the
     // invariant is "decision returned AND no row written".

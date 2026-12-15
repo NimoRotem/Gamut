@@ -15,9 +15,10 @@ export const jiraWebhookSchema = z.object({
   webhookEvent: z.string(), timestamp: z.number().int().nonnegative(),
   issue: jiraIssueSchema.extend({ fields: jiraIssueSchema.shape.fields.pick({ summary: true, description: true, assignee: true }).partial() }),
   comment: jiraCommentSchema.optional(), user: jiraAccountSchema.optional(),
-  changelog: z.object({ id: z.string(), items: z.array(z.preprocess(
+  changelog: z.object({ id: z.union([z.string(), z.number()]).transform(String), items: z.array(z.preprocess(
     // Jira names these after Object.prototype.toString; copy only own keys so an absent one is never the inherited function.
     item => item && typeof item === 'object' ? { ...item, fromText: Object.getOwnPropertyDescriptor(item, 'fromString')?.value, toText: Object.getOwnPropertyDescriptor(item, 'toString')?.value } : item,
     z.object({ field: z.string(), from: z.string().nullable().optional(), to: z.string().nullable().optional(), fromText: z.string().nullable().optional(), toText: z.string().nullable().optional() }))) }).optional(),
 })
 export type JiraWebhook = z.infer<typeof jiraWebhookSchema>
+export type JiraAccount = z.infer<typeof jiraAccountSchema>

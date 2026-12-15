@@ -3,7 +3,7 @@ import { readSignedRelayBody } from '../../agent-integrations/relay-transport'
 import { captureException } from '../../error-reporting'
 import type { RelayEvent } from '../../webhook-relay'
 import type { TaskEvent } from '../types'
-import { jiraWebhookSchema, type JiraWebhook } from './api-schema'
+import { jiraWebhookSchema, type JiraAccount, type JiraWebhook } from './api-schema'
 
 /** `unsigned` when the saved secret does not verify the delivery; null when its body is unusable. */
 export function readAtlassianWebhook(event: RelayEvent, secret: string, site: string): JiraWebhook | 'unsigned' | null {
@@ -19,11 +19,14 @@ export function readAtlassianWebhook(event: RelayEvent, secret: string, site: st
     return null
   }
 }
-export type JiraAction = { type: 'stop'; id: string } | { type: 'event'; event: TaskEvent }
+const createdComment = (body: JiraWebhook) => body.webhookEvent === 'comment_created' ? body.comment : undefined
+/** The person behind a delivery: a new comment's author, otherwise whoever changed the issue. */
+export const jiraRequester = (body: JiraWebhook) => createdComment(body)?.author ?? body.user
+export type JiraAction = { type: 'stop'; id: string } | { type: 'event'; event: TaskEvent; requester: JiraAccount }
 export function jiraAction(body: JiraWebhook, site: string, accountId: string, followed: boolean): JiraAction | null {
-  const comment = body.webhookEvent === 'comment_created' ? body.comment : undefined
+  const comment = createdComment(body)
   const taskId = `${site}/${body.issue.id}`
-  const sender = comment?.author ?? body.user
+  const sender = jiraRequester(body)
   if (!sender || sender.accountId === accountId) return null
   if (body.webhookEvent === 'jira:issue_deleted') return { type: 'stop', id: `deletion:${body.issue.id}` }
   const change = body.webhookEvent === 'jira:issue_updated' ? body.changelog?.items.find(item => item.field === 'assignee') : undefined
@@ -38,7 +41,7 @@ export function jiraAction(body: JiraWebhook, site: string, accountId: string, f
   const owned = body.issue.fields.assignee?.accountId === accountId
   if (!assigned && !described && !(comment && (mentioned || followed || owned))) return null
   const id = comment ? `comment:${comment.id}` : body.changelog ? `${assigned ? 'assignment' : 'mention'}:${body.changelog.id}` : `created:${body.issue.id}`
-  return { type: 'event', event: {
+  return { type: 'event', requester: sender, event: {
     id: `atlassian:${taskId}:${id}`, taskId, interactionId: body.issue.id, kind: 'invocation',
     trigger: assigned ? 'assigned' : described ? 'mentioned' : mentioned ? 'comment_mention' : 'comment',
     timestamp: new Date(body.timestamp).toISOString(), title: `${body.issue.key}: ${body.issue.fields.summary ?? body.issue.key}`,

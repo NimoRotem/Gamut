@@ -2,8 +2,9 @@ import type { AgentIntegrationRecord } from '../../agent-integrations/types'
 import type { IntegrationMcpConnection } from '../../agent-integrations/mcp-types'
 import { checkIntegrationMcp } from '../../agent-integrations/mcp-health'
 import { AtlassianClient, forgetAtlassianToken } from './client'
-import { ATLASSIAN_MCP_URL, parseAtlassianConfig } from './config-schema'
+import { ATLASSIAN_MCP_URL, canReply, parseAtlassianConfig } from './config-schema'
 import { readAtlassianIntegration, updateAtlassianConfig } from './store'
+
 
 export function atlassianMcpConnection(record: AgentIntegrationRecord): IntegrationMcpConnection {
   const config = parseAtlassianConfig(record.config)
@@ -21,20 +22,27 @@ export function atlassianMcpConnection(record: AgentIntegrationRecord): Integrat
       forgetAtlassianToken(record.id)
       await client.authorization(expected)
     },
-    async reportHealth(available) {
-      await updateAtlassianConfig(record.id, latest => latest.authorizationVersion === version && latest.mcp.available !== available
-        ? { ...latest, mcp: { ...latest.mcp, available, checkedAt: Date.now() } } : latest)
+    async reportHealth(reachable) {
+      await updateAtlassianConfig(record.id, latest => {
+        const available = reachable && canReply(latest.mcp.tools)
+        return latest.authorizationVersion === version && latest.mcp.available !== available
+          ? { ...latest, mcp: { ...latest.mcp, available, checkedAt: Date.now() } } : latest
+      })
     },
   }
 }
 
+/** Inbound work needs the Jira reply tool, so its absence counts as unavailable. */
 export async function checkAtlassianMcp(id: string): Promise<boolean> {
   const { row, config } = await readAtlassianIntegration(id)
   const version = config.authorizationVersion
-  return checkIntegrationMcp({
+  return await checkIntegrationMcp({
     version, connection: atlassianMcpConnection(row), mcp: config.mcp, component: 'atlassian-integration',
     save: tools => updateAtlassianConfig(id, latest => latest.authorizationVersion === version
-      ? { ...latest, mcp: { available: true, checkedAt: Date.now(), tools } } : latest),
-    current: async () => (await readAtlassianIntegration(id)).config.authorizationVersion === version,
+      ? { ...latest, mcp: { available: canReply(tools), checkedAt: Date.now(), tools } } : latest),
+    current: async () => {
+      const latest = (await readAtlassianIntegration(id)).config
+      return latest.authorizationVersion === version && canReply(latest.mcp.tools)
+    },
   })
 }

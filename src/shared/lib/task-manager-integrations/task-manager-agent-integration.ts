@@ -1,6 +1,6 @@
 import { AgentIntegration } from '../agent-integrations/agent-integration'
 import type { AgentIntegrationRecord, IntegrationInputContext, IntegrationInputEvent, IntegrationInputResult, IntegrationOutput,
-  IntegrationRoute, IntegrationSessionContext } from '../agent-integrations/types'
+  IntegrationRoute, IntegrationSessionContext, PreparedIntegrationInput } from '../agent-integrations/types'
 import { captureException } from '../error-reporting'
 import { taskEventSchema } from './schemas'
 import type { TaskEvent, TaskEventTrigger, TaskSnapshot } from './types'
@@ -36,7 +36,7 @@ export abstract class TaskManagerAgentIntegration extends AgentIntegration {
   isConnected(): boolean { return this.connected }
   async isAllowed(context: IntegrationSessionContext): Promise<boolean> { return taskManagerPolicy.isAllowed(context) }
   sessionPolicy = taskManagerPolicy.sessionPolicy
-  async authorize(context: IntegrationSessionContext): Promise<boolean> { return this.isAllowed(context) }
+  async authorize(context: IntegrationSessionContext, _event: IntegrationInputEvent): Promise<boolean> { return this.isAllowed(context) }
 
   resolveRoute(event: IntegrationInputEvent): IntegrationRoute {
     const task = taskEventSchema.parse(event.payload)
@@ -55,7 +55,7 @@ export abstract class TaskManagerAgentIntegration extends AgentIntegration {
     const task = taskEventSchema.parse(event.payload)
     if (task.kind === 'invocation') await this.acknowledgeTask(task)
   }
-  async prepareInput(event: IntegrationInputEvent, _context: IntegrationInputContext) {
+  async prepareInput(event: IntegrationInputEvent, _context: IntegrationInputContext): Promise<PreparedIntegrationInput> {
     const task = taskEventSchema.parse(event.payload)
     const snapshot = await this.hydrateTask(task.taskId)
     return {

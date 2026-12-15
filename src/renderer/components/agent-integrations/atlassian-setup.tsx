@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { Button } from '@renderer/components/ui/button'
 import { DetailCard } from '@renderer/components/triggers/detail-card'
-import { useAgentIntegration, useCreateAgentIntegration, useUpdateAgentIntegration } from '@renderer/hooks/use-agent-integrations'
+import { useAgentIntegration, useAgentIntegrationAccess, useCreateAgentIntegration, useSetRequireApproval, useUpdateAgentIntegration } from '@renderer/hooks/use-agent-integrations'
 import { useWebhookRelay } from '@renderer/hooks/use-webhook-relay'
 import type { PublicAgentIntegration } from '@shared/lib/agent-integrations/public'
 import { ATLASSIAN_SCOPES } from '@shared/lib/task-manager-integrations/atlassian/config-schema'
@@ -10,6 +10,9 @@ import { isPublicAtlassianIntegration } from '@shared/lib/task-manager-integrati
 import { IntegrationSetupFeedback, IntegrationSetupField, IntegrationSetupNote } from './integration-setup-layout'
 import { IntegrationSetupWizard, IntegrationSetupWizardLink } from './integration-setup-wizard'
 import { CopyTextButton } from './slack-delivery-card'
+import { AccessActions } from './access-actions'
+import { buildChatRows } from './chat-inbox-model'
+import { ToggleRow } from './integration-settings-controls'
 import type { IntegrationSetupProps } from './setup-types'
 
 function CredentialFields({ site, clientId, clientSecret, busy, onChange }: { site: string; clientId: string; clientSecret: string; busy: boolean; onChange: (field: 'site' | 'clientId' | 'clientSecret', value: string) => void }) {
@@ -60,7 +63,8 @@ export function AtlassianSetup({ agentSlug, initial, onClose, onIntegrationCreat
     feedback={failure && <IntegrationSetupFeedback state="error">{failure.message}</IntegrationSetupFeedback>}
     steps={[
       { label: 'Create the service account',
-        subtitle: <>In <IntegrationSetupWizardLink href="https://admin.atlassian.com/">Atlassian administration</IntegrationSetupWizardLink>, open <strong>Directory → Service accounts → Create service account</strong>. Give it <strong>Jira User</strong> and <strong>Confluence User</strong> app access on the sites it should use.</> },
+        subtitle: <>In <IntegrationSetupWizardLink href="https://admin.atlassian.com/">Atlassian administration</IntegrationSetupWizardLink>, open <strong>Directory → Service accounts → Create service account</strong>. Give it <strong>Jira User</strong> and <strong>Confluence User</strong> app access on the sites it should use.</>,
+        content: <IntegrationSetupNote>The first person to use it is approved automatically, and you approve anyone after that. Everyone approved can use everything this account can reach, so give it only the projects and spaces they should all see.</IntegrationSetupNote> },
       { label: 'Create the credential',
         subtitle: <>On the service account, create an <strong>OAuth 2.0 credential</strong> with these 17 scopes. Scopes can’t change after creation.</>,
         content: <>
@@ -159,6 +163,30 @@ export function AtlassianDeliverySettings({ integration }: { integration: Public
         <Button size="sm" variant="ghost" disabled={update.isPending} onClick={() => save({ webhooks: false })}>Remove webhooks</Button>
       </>}
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+    </div>
+  </DetailCard>
+}
+const PERSON_STATUS = { pending: 'Waiting for approval', denied: 'Blocked', allowed: undefined } as const
+/** Who may start this agent from Jira: the agent works with the service account's access, so the owner approves each person. */
+export function AtlassianPeopleSettings({ integration, canManageAccess }: { integration: PublicAgentIntegration; canManageAccess?: boolean }) {
+  const setRequireApproval = useSetRequireApproval()
+  const { data: access } = useAgentIntegrationAccess(integration.id, !!canManageAccess)
+  if (!canManageAccess || !isPublicAtlassianIntegration(integration)) return null
+  const { requireApproval } = integration.settings
+  const people = buildChatRows(undefined, access)
+  return <DetailCard label="People">
+    <div className="-mx-4 divide-y divide-border/50">
+      <ToggleRow label="Require approval for new people"
+        helperText={setRequireApproval.isError ? 'Could not update. Try again.' : requireApproval ? undefined : 'When off, anyone on the Jira site can start this agent.'}
+        checked={requireApproval} disabled={setRequireApproval.isPending}
+        onCheckedChange={checked => setRequireApproval.mutate({ id: integration.id, requireApproval: checked })} />
+      {people.map(person => <div key={person.externalChatId} className="flex items-center justify-between gap-2 px-4 py-2.5 text-xs">
+        <div className="min-w-0">
+          <p className="truncate">{person.title}{person.status && PERSON_STATUS[person.status] && <span className="ml-2 text-muted-foreground">{PERSON_STATUS[person.status]}</span>}</p>
+          {person.status === 'pending' && person.firstMessagePreview && <p className="truncate text-muted-foreground">{person.firstMessagePreview}</p>}
+        </div>
+        <div className="flex shrink-0 gap-1"><AccessActions row={person} integrationId={integration.id} /></div>
+      </div>)}
     </div>
   </DetailCard>
 }

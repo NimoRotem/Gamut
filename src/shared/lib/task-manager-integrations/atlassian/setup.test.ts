@@ -24,7 +24,7 @@ let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>
 const token = { access_token: 'access', expires_in: 3600, scope: ATLASSIAN_SCOPES.join(' ') }
 beforeEach(async () => {
   handle = await createTestDatabase(); testDb = handle.db; vi.clearAllMocks(); relay.reset()
-  vi.mocked(discoverTools).mockResolvedValue([{ name: 'getJiraIssue' }])
+  vi.mocked(discoverTools).mockResolvedValue(configured.mcp.tools)
   vi.spyOn(relay, 'createEndpoint').mockResolvedValue({ id: 'endpoint', url: configured.relay!.url, name: 'Atlassian', status: 'active' })
   vi.spyOn(relay, 'disableEndpoint').mockResolvedValue(undefined)
   fetchMock = vi.fn<typeof fetch>(async input => {
@@ -68,12 +68,12 @@ it('names missing scopes and tells an Atlassian outage apart from bad input', as
   vi.mocked(discoverTools).mockRejectedValueOnce(new McpDiscoveryError('Initialize failed: 503', 503))
   await expect(create()).rejects.toThrow('Couldn’t reach Atlassian')
 })
-it('rejects personal identities and empty MCP discovery', async () => {
+it('rejects personal identities and MCP discovery without the Jira reply or Confluence tools', async () => {
   fetchMock.mockResolvedValueOnce(Response.json(token))
     .mockResolvedValueOnce(Response.json({ cloudId: configured.cloudId })).mockResolvedValueOnce(Response.json({ accountId: 'person', accountType: 'atlassian' }))
   await expect(create()).rejects.toThrow('service account')
-  vi.mocked(discoverTools).mockResolvedValueOnce([])
-  await expect(create()).rejects.toThrow('MCP tools')
+  vi.mocked(discoverTools).mockResolvedValueOnce([{ name: 'getJiraIssue' }, { name: 'atlassianUserInfo' }])
+  await expect(create()).rejects.toThrow('doesn’t offer addOrEditJiraIssueComment, getConfluenceContent, updateConfluenceContent.')
 })
 it('pins the account across sites, rejects replacement identity and protects stored host fields', async () => {
   const row = await create()

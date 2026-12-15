@@ -3,7 +3,7 @@ import { IntegrationSetupError, type IntegrationProviderSetup } from '../../agen
 import type { AgentIntegrationRecord } from '../../agent-integrations/types'
 import { updateAgentIntegrationStatus } from '../../services/agent-integration-service'
 import { discoverTools, McpDiscoveryError } from '../../mcp/discover-tools'
-import { ATLASSIAN_MCP_URL, ATLASSIAN_SCOPES, atlassianConfigSchema, atlassianSetupInputSchema, atlassianSettingsInputSchema } from './config-schema'
+import { ATLASSIAN_MCP_URL, ATLASSIAN_REQUIRED_TOOLS, ATLASSIAN_SCOPES, atlassianConfigSchema, atlassianSetupInputSchema, atlassianSettingsInputSchema } from './config-schema'
 import { integrationMcpToolsSchema } from '../../mcp/connection-schema'
 import { atlassianTenantSchema, jiraAccountSchema } from './api-schema'
 import { AtlassianApiError, atlassianRequest, mintAtlassianToken } from './client'
@@ -25,7 +25,8 @@ async function verify(input: unknown) {
     if (identity.accountType !== 'app') throw new IntegrationSetupError('Use a service account, not a personal Atlassian account.')
     step = 'list Atlassian MCP tools. Check the Rovo MCP scopes and organization access policy'
     const tools = integrationMcpToolsSchema.parse(await discoverTools(ATLASSIAN_MCP_URL, token.access_token, AbortSignal.timeout(20_000)))
-    if (!tools.length) throw new Error('No tools returned')
+    const missingTools = ATLASSIAN_REQUIRED_TOOLS.filter(name => !tools.some(tool => tool.name === name))
+    if (missingTools.length) throw new IntegrationSetupError(`Atlassian MCP doesn’t offer ${missingTools.join(', ')}. Check the Rovo MCP scopes and organization access policy.`)
     return atlassianConfigSchema.parse({ ...credentials, cloudId,
       identity: { accountId: identity.accountId, displayName: identity.displayName ?? identity.accountId },
       authorizationVersion: randomUUID(), mcp: { available: true, checkedAt: Date.now(), tools } })

@@ -10,6 +10,10 @@ export const ATLASSIAN_SCOPES = [
   'read:jira:agent-interface', 'write:jira:agent-interface', 'search:jira:agent-interface',
   'read:confluence:agent-interface', 'write:confluence:agent-interface', 'search:confluence:agent-interface', 'search:rovo:agent-interface',
 ] as const
+export const JIRA_REPLY_TOOL = 'addOrEditJiraIssueComment'
+export const canReply = (tools: readonly { name: string }[]) => tools.some(tool => tool.name === JIRA_REPLY_TOOL)
+/** Rovo lists a permission group's primary tools only when the organization allows it, so these show Jira read, Jira reply, Confluence read and Confluence edit. */
+export const ATLASSIAN_REQUIRED_TOOLS = ['getJiraIssue', JIRA_REPLY_TOOL, 'getConfluenceContent', 'updateConfluenceContent'] as const
 export const atlassianSiteSchema = z.string().trim().toLowerCase().regex(/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.atlassian\.net$/, 'Enter a site such as acme.atlassian.net')
 export const atlassianSetupInputSchema = z.object({
   site: atlassianSiteSchema, clientId: z.string().trim().min(1).max(256), clientSecret: z.string().trim().min(1).max(1024),

@@ -55,6 +55,12 @@ it('starts on a description mention when an issue is created with it or an edit 
   const removed = edited()
   expect(jiraAction({ ...removed, issue: { ...removed.issue, fields: { ...removed.issue.fields, description: 'draft notes' } } }, configured.site, 'agent-id', false)).toBeNull()
 })
+it('accepts the numeric changelog ID Jira documents', () => {
+  const parsed = readAtlassianWebhook(delivery({ ...withdrawal, changelog: { ...withdrawal.changelog, id: 301 } }), configured.webhookSecret!, configured.site)
+  if (!parsed || parsed === 'unsigned') throw new Error('Expected a parsed webhook')
+  expect(parsed.changelog?.id).toBe('301')
+  expect(jiraAction(parsed, configured.site, 'agent-id', false)).toEqual({ type: 'stop', id: 'withdrawal:301' })
+})
 it('stops when someone else deletes the issue', () => {
   expect(jiraAction({ ...assignment, webhookEvent: 'jira:issue_deleted' }, configured.site, 'agent-id', false)).toEqual({ type: 'stop', id: 'deletion:100' })
   expect(jiraAction({ ...assignment, webhookEvent: 'jira:issue_deleted', user: { accountId: 'agent-id', accountType: 'app' } }, configured.site, 'agent-id', false)).toBeNull()

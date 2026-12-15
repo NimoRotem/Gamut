@@ -24,11 +24,15 @@ In **Jira → System → Webhooks**, create a webhook with the generated URL, cl
 Select **Comment created**, **Issue created**, **Issue updated** and **Issue deleted**.
 Use JQL to select projects, without filtering by current assignee or mention.
 Gamut shows **Webhook verified** only after checking a signed delivery itself.
-Until then, deliveries the saved secret does not verify wait in the relay, and the integration reports the mismatch.
+Until then, up to 50 deliveries the saved secret does not verify wait in the relay, later ones are dropped, and the integration reports the mismatch.
 If you regenerate the secret in Jira after verification, paste the new one into Gamut. Until then Gamut drops deliveries signed with it.
 While the webhook relay is unavailable, Jira deliveries wait for it.
 
 Only people can start or continue work.
+The agent works with the service account's access, not the requester's, so the owner approves who may start it.
+The first person to start it is approved automatically. Anyone else who assigns or mentions the agent waits in the integration's **People** card until the owner approves them, and their request is dropped without a reply in Jira. Plain comments from people not yet approved are ignored.
+Blocking a person also stops their requests that have not started yet.
+Turning off **Require approval for new people** lets anyone on the Jira site start the agent.
 A mention starts work in a new comment, in the description of a new issue, or when an edit adds it to a description. A mention in an edited comment or in a code, noformat or quote block does not.
 A person’s new comment needs no mention on an issue assigned to the agent or with an existing session.
 An unassignment by someone other than the agent stops work only while the issue remains unassigned to the agent.
