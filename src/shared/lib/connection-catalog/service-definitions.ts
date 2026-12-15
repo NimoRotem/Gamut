@@ -125,7 +125,8 @@ export const SERVICE_DEFINITIONS: readonly ServiceDefinition[] = [
     guidance: 'The account reads the user\'s bank accounts, balances and transactions. The MCP reports on a Plaid developer integration (Link analytics, usage).',
   },
   // Same service, slugs that differ between the catalogs.
-  { service: 'atlassian', displayName: 'Atlassian (Jira, Confluence)', accounts: ['jira', 'confluence'], mcps: ['atlassian'] },
+  { service: 'atlassian', displayName: 'Atlassian (Jira + Confluence)', accounts: ['jira', 'confluence'], mcps: ['atlassian'], integrations: ['atlassian'],
+    guidance: 'The account and MCP act as the connected person. The integration gives the agent its own Atlassian service account for Jira and Confluence, with optional Jira assignment and mention webhooks.' },
   { service: 'discord', displayName: 'Discord', accounts: ['discord', 'discordbot'] },
   { service: 'cal', displayName: 'Cal.com', accounts: ['cal'], mcps: ['cal-com'] },
   { service: 'hugging_face', displayName: 'Hugging Face', accounts: ['hugging_face'], mcps: ['huggingface'] },

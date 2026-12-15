@@ -11,6 +11,12 @@ const unfinished = ['pending', 'preparing', 'sending'] as const
 const runnable = () => sql`exists (select 1 from ${chatIntegrations} where ${chatIntegrations.id} = ${rows.integrationId} and ${chatIntegrations.status} in ('active', 'error'))`
 export const DELIVERY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
 
+/** The first input may be accepted before the manager creates its session mapping. */
+export async function hasPendingDelivery(integrationId: string, externalId: string): Promise<boolean> {
+  return !!await db.select({ id: rows.id }).from(rows)
+    .where(and(eq(rows.integrationId, integrationId), eq(rows.externalId, externalId), inArray(rows.state, [...unfinished]))).limit(1).get()
+}
+
 export const deliveryStore = {
   async accept(integrationId: string, event: IntegrationInputEvent, route: IntegrationRoute): Promise<Exclude<IntegrationInputResult, 'retry'>> {
     // Normalize Dates and optional fields at the boundary, then validate the JSON

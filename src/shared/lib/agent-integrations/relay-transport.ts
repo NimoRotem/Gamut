@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from 'node:crypto'
 import { and, ne, sql } from 'drizzle-orm'
 import { db } from '../db'
 import { chatIntegrations } from '../db/schema'
@@ -14,7 +15,7 @@ import {
   type WebhookRelayService,
 } from '../webhook-relay'
 import { WebhookEndpointsApiError } from '../webhook-relay/platform-endpoints-client'
-import type { VerificationProfile } from '../services/webhook-endpoint-schema'
+import { webhookEnvelopeSchema, type VerificationProfile } from '../services/webhook-endpoint-schema'
 import { IntegrationSetupError } from './setup-types'
 import {
   integrationRelayBindingSchema,
@@ -138,6 +139,18 @@ export async function removeIntegrationWebhooks(record: AgentIntegrationRecord, 
   await write()
   await releaseIntegrationTransport(record)
   return true
+}
+
+/** The exact forwarded bytes, if `header` carries their `sha256=` HMAC under `secret`. */
+export function readSignedRelayBody(event: RelayEvent, secret: string, header: string): { raw: Buffer; headers: Record<string, string> } | null {
+  const envelope = webhookEnvelopeSchema.safeParse(event.payload)
+  if (!envelope.success || envelope.data.kind !== 'event' || envelope.data.body === undefined) return null
+  const { body, body_encoding: encoding, headers = {} } = envelope.data
+  if (encoding && !['utf8', 'base64'].includes(encoding)) return null
+  const raw = Buffer.from(body, encoding === 'base64' ? 'base64' : 'utf8')
+  const expected = Buffer.from(`sha256=${createHmac('sha256', secret).update(raw).digest('hex')}`)
+  const supplied = Buffer.from(headers[header] ?? '')
+  return supplied.length === expected.length && timingSafeEqual(supplied, expected) ? { raw, headers } : null
 }
 
 /** Every result but `retry` acknowledges the event to the relay. */

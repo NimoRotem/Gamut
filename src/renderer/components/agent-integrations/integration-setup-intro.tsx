@@ -227,6 +227,21 @@ function LinearPreview({ agent }: { agent: IntroAgent }) {
   )
 }
 
+function AtlassianPreview({ agent }: { agent: IntroAgent }) {
+  return (
+    <Frame provider="atlassian" title="OPS-217 Release notes for the login fix">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-muted-foreground">Assignee</span>
+        <span className="flex items-center gap-1.5"><Face agent={agent} size={16} />{agent.name}</span>
+      </div>
+      <div className="flex gap-2 border-t pt-2.5">
+        <Face agent={agent} size={16} />
+        <p>Drafted the notes and linked them on the Release checklist page.</p>
+      </div>
+    </Frame>
+  )
+}
+
 function MeetingsPreview({ agent }: { agent: IntroAgent }) {
   return (
     <Frame provider="recall" title="Weekly sync">
@@ -285,6 +300,12 @@ export const INTEGRATION_SETUP_INTROS: Record<string, IntegrationSetupIntro> = {
     subline: 'as a teammate.',
     body: 'Mention it on an issue or pull request to put it to work. It sees only the repositories you choose, and it comments and opens pull requests as itself, not as you.',
     Preview: GitHubPreview,
+  },
+  atlassian: {
+    headline: 'Add this agent to Jira and Confluence',
+    subline: 'as a teammate.',
+    body: 'Assign it an issue or mention it in a comment to put it to work. It comments and edits pages under its own service account, not yours.',
+    Preview: AtlassianPreview,
   },
   linear: {
     headline: 'Add this agent to Linear',

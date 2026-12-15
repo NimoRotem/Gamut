@@ -1,4 +1,5 @@
 import { isPublicChatIntegration } from '@shared/lib/chat-integrations/public'
+import { isPublicAtlassianIntegration } from '@shared/lib/task-manager-integrations/atlassian/public'
 import { useState } from 'react'
 import { Plus } from 'lucide-react'
 import { Button } from '@renderer/components/ui/button'
@@ -24,9 +25,11 @@ interface HomeAgentIntegrationsProps {
 // the app already polls. Lives in its own component so the access query (one per
 // integration) obeys the rules of hooks inside the integration list.
 function IntegrationNameBadges({ integration, showPending }: { integration: AgentIntegrationListItem; showPending: boolean }) {
-  // Approval gating is Telegram-only (see chat-integration-access-service); other
+  // Approval gating is Telegram and Atlassian only (see chat-integration-access-service); other
   // providers always forward, so there are never pending requests to badge.
-  const enabled = showPending && isPublicChatIntegration(integration) && integration.provider === 'telegram' && !!integration.requireApproval
+  const gated = isPublicChatIntegration(integration) ? integration.provider === 'telegram' && !!integration.requireApproval
+    : isPublicAtlassianIntegration(integration) && integration.settings.requireApproval
+  const enabled = showPending && gated
   const { data: access } = useAgentIntegrationAccess(enabled ? integration.id : null)
   const pending = enabled ? (access?.filter((a) => a.status === 'pending').length ?? 0) : 0
   return (

@@ -4,6 +4,7 @@ import type { AgentIntegrationRecord } from '../../agent-integrations/types'
 import type { IntegrationRelayAttachment } from '../../agent-integrations/transport'
 import { integrationMcpName } from '../../agent-integrations/mcp'
 import { relayAcceptResult } from '../../agent-integrations/relay-transport'
+import { hasPendingDelivery } from '../../agent-integrations/delivery-store'
 import { getWebhookRelay, type RelayAcceptResult, type RelayEvent } from '../../webhook-relay'
 import { getAgentIntegrationSession } from '../../services/agent-integration-session-service'
 import { getPlatformAccessToken } from '../../services/platform-auth-service'
@@ -13,7 +14,7 @@ import { githubDefinition } from './definition'
 import { GitHubClient, GitHubApiError } from './client'
 import { githubPermissionSchema } from './api-schema'
 import { GitHubTasks, githubTaskPath } from './tasks'
-import { readGitHubIntegration, revokeGitHubAuthorization, hasPendingGitHubInput } from './store'
+import { readGitHubIntegration, revokeGitHubAuthorization } from './store'
 import { githubTaskEvent, readGitHubWebhook } from './relay-events'
 import { checkGitHubMcp } from './mcp'
 
@@ -66,7 +67,7 @@ export class GitHubAgentIntegration extends TaskManagerAgentIntegration {
         if (!repository || !item || !sender || sender.type === 'Bot') { result.set(event.id, 'discard'); continue }
         const taskId = `${repository.owner.login}/${repository.name}#${item.number}`
         const session = await getAgentIntegrationSession(this.installation.id, taskId)
-        const followed = !!session || await hasPendingGitHubInput(this.installation.id, taskId)
+        const followed = !!session || await hasPendingDelivery(this.installation.id, taskId)
         const task = githubTaskEvent(webhook.type, webhook.deliveryId, webhook.body, config.app.slug, followed)
         if (!task) { result.set(event.id, 'discard'); continue }
         // Only repository writers can invoke this identity, including follow-ups.
