@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "0f41aa2e-f5d3-4833-9be2-06473c2ba070",
+  "id": "01df1a21-375b-4b50-be0e-24ea15dcd1ee",
   "prevId": "eeb4c6b4-70f1-4c17-bfb7-cd80b6ae7981",
   "tables": {
     "agent_acl": {
@@ -713,13 +713,6 @@
         },
         "workspace_handle": {
           "name": "workspace_handle",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "resource_level": {
-          "name": "resource_level",
           "type": "text",
           "primaryKey": false,
           "notNull": false,
@@ -4918,6 +4911,41 @@
         },
         "oauth_resource": {
           "name": "oauth_resource",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "oauth_token_auth_method": {
+          "name": "oauth_token_auth_method",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "oauth_revocation_endpoint": {
+          "name": "oauth_revocation_endpoint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "oauth_revocation_auth_method": {
+          "name": "oauth_revocation_auth_method",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "oauth_issuer": {
+          "name": "oauth_issuer",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "oauth_pending_flow_id": {
+          "name": "oauth_pending_flow_id",
           "type": "text",
           "primaryKey": false,
           "notNull": false,

@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { once } from 'node:events'
+import type { Options, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 
-type MockQueryCall = { options: Record<string, unknown> }
+type Frame = Record<string, unknown>
+type MockQueryInput = { options: Record<string, unknown>; prompt: AsyncIterable<SDKUserMessage> }
+type MockQueryCall = MockQueryInput & { emitMessage: (frame: Frame) => void }
 type MockMcpStatus = { name: string; status: string }
 type MockSetServersResult = { added: string[]; removed: string[]; errors: Record<string, string> }
 const calls: MockQueryCall[] = []
@@ -28,10 +32,11 @@ function allConnected(): MockMcpStatus[] {
 }
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => {
-  function makeQuery(args: { options: Record<string, unknown> }) {
+  function makeQuery(args: MockQueryInput) {
     const abortController = args.options.abortController as AbortController
+    const queuedFrames: Frame[] = []
     let resolvePending:
-      | ((result: IteratorResult<never>) => void)
+      | ((result: IteratorResult<Frame>) => void)
       | undefined
     const finish = () => {
       resolvePending?.({ value: undefined, done: true })
@@ -39,7 +44,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => {
     }
     abortController.signal.addEventListener('abort', finish, { once: true })
 
-    const iterator: AsyncIterableIterator<never> & {
+    const iterator: AsyncIterableIterator<Frame> & {
       interrupt: () => Promise<void>
       setModel: () => Promise<void>
       mcpServerStatus: () => Promise<MockMcpStatus[]>
@@ -52,7 +57,9 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => {
         if (abortController.signal.aborted) {
           return Promise.resolve({ value: undefined, done: true })
         }
-        return new Promise<IteratorResult<never>>((resolve) => {
+        const frame = queuedFrames.shift()
+        if (frame) return Promise.resolve({ value: frame, done: false })
+        return new Promise<IteratorResult<Frame>>((resolve) => {
           resolvePending = resolve
         })
       },
@@ -81,14 +88,22 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => {
         )(servers)
       },
     }
+    calls.push({
+      ...args,
+      emitMessage(frame) {
+        if (!resolvePending) {
+          queuedFrames.push(frame)
+          return
+        }
+        resolvePending({ value: frame, done: false })
+        resolvePending = undefined
+      },
+    })
     return iterator
   }
 
   return {
-    query: vi.fn((args: { options: Record<string, unknown> }) => {
-      calls.push({ options: args.options })
-      return makeQuery(args)
-    }),
+    query: vi.fn(makeQuery),
   }
 })
 
@@ -440,17 +455,65 @@ describe('ClaudeCodeProcess runtime connection handling', () => {
     expect(mcpServerStatusCalls).toBe(1)
   })
 
-  it('rebuilds a live query when Agent Settings changes connected accounts', async () => {
+  it('adds changed accounts to a queued prompt and restarts only for a regular idle send', async () => {
     const claude = await startProcess('test-runtime-connection-refresh')
-    expect(calls).toHaveLength(1)
+    const firstQuery = calls[0]
+    const promptQueue = firstQuery.prompt[Symbol.asyncIterator]()
+    const emitMessage = async (frame: Frame) => {
+      const seen = once(claude, 'message')
+      calls.at(-1)!.emitMessage(frame)
+      await seen
+    }
+    const submitPrompt = (query: MockQueryCall, prompt: string) => {
+      const hook = (query.options.hooks as Options['hooks'])!.UserPromptSubmit![0].hooks[0]
+      return hook({
+        hook_event_name: 'UserPromptSubmit',
+        session_id: 'test-runtime-connection-refresh',
+        transcript_path: '/tmp/transcript.jsonl',
+        cwd: '/tmp',
+        prompt,
+        prompt_id: 'same-turn',
+      }, undefined, { signal: (query.options.abortController as AbortController).signal })
+    }
 
+    await claude.sendMessage('Check for follow-ups')
+    expect(await submitPrompt(firstQuery, 'Check for follow-ups')).toEqual({})
+    await emitMessage({ type: 'system', subtype: 'session_state_changed', state: 'running' })
+
+    process.env.CONNECTED_ACCOUNTS = JSON.stringify({
+      gmail: [{ name: 'Work Gmail', id: 'account-gmail', status: 'active' }],
+    })
+    await claude.sendMessage('@Teammate connected', undefined, { shouldQuery: false, globalInstructions: 'A pending change' })
+    await claude.sendMessage('Use the connected account')
+    expect(calls).toHaveLength(1)
+    await promptQueue.next()
+    expect((await promptQueue.next()).value).toMatchObject({
+      shouldQuery: false,
+      message: { content: [{ text: '@Teammate connected' }] },
+    })
+    expect((await promptQueue.next()).value).toMatchObject({
+      message: { content: [{ text: 'Use the connected account' }] },
+    })
+
+    // The note uses the accounts as the SDK picks up the message. The
+    // prompt ID can stay the same when the follow-up steers the live turn.
     process.env.CONNECTED_ACCOUNTS = JSON.stringify({
       gmail: [{ name: 'Work Gmail', id: 'account-gmail', status: 'expired' }],
     })
+    expect(await submitPrompt(firstQuery, 'Use the connected account')).toMatchObject({
+      hookSpecificOutput: { additionalContext: expect.stringContaining('"Work Gmail" (ID: "account-gmail", status: expired)') },
+    })
+
+    await emitMessage({ type: 'result', subtype: 'success' })
+    await emitMessage({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+    await claude.sendMessage('@Teammate FYI', undefined, { shouldQuery: false })
+    expect(calls).toHaveLength(1)
+    expect((await promptQueue.next()).value).toMatchObject({
+      shouldQuery: false,
+      message: { content: [{ text: '@Teammate FYI' }] },
+    })
     await claude.sendMessage('Check the connected Gmail account')
 
-    // Connected accounts reach the model through the prompt alone, and the
-    // prompt is baked at query creation — so this one is still a re-query.
     expect(calls).toHaveLength(2)
     expect(setMcpServersCalls).toHaveLength(0)
     expect(calls[1].options.systemPrompt.prompt).toContain('Work Gmail')
@@ -458,7 +521,10 @@ describe('ClaudeCodeProcess runtime connection handling', () => {
     expect(calls[1].options.systemPrompt.prompt).toContain('status: `expired`')
     expect(calls[1].options.systemPrompt.prompt).toContain('Make the intended proxy call')
     expect(calls[1].options.systemPrompt.prompt).toContain('Do NOT report them as missing')
+    expect(await submitPrompt(calls[1], 'Check the connected Gmail account')).toEqual({})
 
+    await emitMessage({ type: 'result', subtype: 'success' })
+    await emitMessage({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
     process.env.CONNECTED_ACCOUNTS = '{}'
     await claude.sendMessage('Continue without Gmail')
 

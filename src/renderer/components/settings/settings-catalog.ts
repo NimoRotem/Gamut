@@ -106,11 +106,11 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
     keywords: ['Agents', 'All agents', 'Agent members', 'Agent access', 'Owners', 'Delete agent'],
   },
   {
-    id: 'users', label: 'Users', icon: 'users', group: 'App Settings',
+    id: 'users', label: 'Members', icon: 'users', group: 'App Settings',
     shownTo: authAdmins,
     keywords: [
-      'Members', 'Team members', 'Invite', 'Invitations', 'Roles', 'Pending approval',
-      'Ban user', 'Reset password',
+      'Users', 'Team members', 'Invite', 'Invitations', 'Roles', 'Pending approval',
+      'Ban member', 'Ban user', 'Reset password',
     ],
   },
   {
@@ -120,7 +120,7 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
       'Authentication', 'Security', 'Sign-up', 'Who can sign up', 'Signup mode',
       'Email and password sign-in', 'Email login', 'Minimum password length',
       'Sign out after idle minutes', 'Longest session', 'Max concurrent sessions',
-      'Failed sign-ins before lockout', 'Role for new users',
+      'Failed sign-ins before lockout', 'Role for new members', 'Role for new users',
       'Password policy', 'Lockout', 'Session timeout', 'Trusted origins',
       'Allowed signup domains', 'Invitation only', 'Admin approval', 'Default user role',
     ],

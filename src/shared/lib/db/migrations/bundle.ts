@@ -971,10 +971,32 @@ export const migrationBundle: readonly MigrationMeta[] = [
   },
   {
     "sql": [
+      "ALTER TABLE `remote_mcp_servers` ADD `oauth_token_auth_method` text;",
+      "\nALTER TABLE `remote_mcp_servers` ADD `oauth_revocation_endpoint` text;",
+      "\nALTER TABLE `remote_mcp_servers` ADD `oauth_revocation_auth_method` text;",
+      "\nALTER TABLE `remote_mcp_servers` ADD `oauth_issuer` text;",
+      "\nALTER TABLE `remote_mcp_servers` ADD `oauth_pending_flow_id` text;"
+    ],
+    "bps": true,
+    "folderMillis": 1797214955834,
+    "hash": "cef34247c03f42e5c55c5ab208715d39f65b986c548866430fe51ac56c0df1cd"
+  },
+  {
+    "sql": [
+      "ALTER TABLE `remote_mcp_servers` ADD `oauth_step_up_scope` text;",
+      "\nALTER TABLE `remote_mcp_servers` ADD `oauth_requested_scope` text;",
+      "\nALTER TABLE `remote_mcp_servers` ADD `oauth_granted_scope` text;"
+    ],
+    "bps": true,
+    "folderMillis": 1797271509600,
+    "hash": "f128fe33b3e489bdfd1a75909d0a51fc98389dd52c82168fee9dc4360fa687ec"
+  },
+  {
+    "sql": [
       "ALTER TABLE `agents` ADD `resource_level` text;"
     ],
     "bps": true,
-    "folderMillis": 1797300502666,
+    "folderMillis": 1797362020639,
     "hash": "e4fadad35c864c767bdc500e0ce3cda9955534684f46f91362f9dc68b27b2f93"
   }
 ]

@@ -73,7 +73,7 @@ describe('UsersTab', () => {
     renderUsers({ platformControlled: true })
     expect(screen.getByText(/Invite members on Platform/i)).toBeInTheDocument()
     expect(screen.getByTestId('users-invite-button')).toBeDisabled()
-    expect(screen.queryByText('Invite User')).not.toBeInTheDocument()
+    expect(screen.queryByText('Invite Member')).not.toBeInTheDocument()
   })
 
   it('keeps local invite when not platform-controlled', async () => {
@@ -81,7 +81,24 @@ describe('UsersTab', () => {
     renderUsers()
     await user.click(screen.getByTestId('users-invite-button'))
     expect(openExternalUrl).not.toHaveBeenCalled()
-    expect(screen.getByText('Invite User')).toBeInTheDocument()
+    expect(screen.getByText('Invite Member')).toBeInTheDocument()
+  })
+
+  it('labels the current admin and editable workspace members', async () => {
+    listUsersMock.mockResolvedValue({
+      data: {
+        users: [
+          { id: 'admin-1', name: 'Alex', email: 'alex@example.com', role: 'admin', createdAt: new Date() },
+          { id: 'member-1', name: 'Jo', email: 'jo@example.com', role: 'user', createdAt: new Date() },
+        ],
+        total: 2,
+      },
+    })
+
+    renderUsers()
+
+    expect(await screen.findByText('Admin')).toBeInTheDocument()
+    expect(screen.getByTestId('user-role-jo@example.com')).toHaveTextContent('Member')
   })
 
   it('keeps Reset Password in platform-controlled mode when local auth is enabled', async () => {
