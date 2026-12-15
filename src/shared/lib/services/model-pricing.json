@@ -436,6 +436,22 @@
       "cacheRead": 0.8
     }
   },
+  "gpt-6.3-astra": {
+    "input": 8,
+    "output": 40,
+    "cacheCreation": 10,
+    "cacheRead": 0.4,
+    "speedMultipliers": {
+      "fast": 2
+    },
+    "longContext": {
+      "thresholdTokens": 272000,
+      "input": 16,
+      "output": 60,
+      "cacheCreation": 20,
+      "cacheRead": 0.8
+    }
+  },
   "grok-4.5": {
     "input": 2,
     "output": 6,

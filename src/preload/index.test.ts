@@ -34,6 +34,8 @@ type ExposedApi = {
   platform: string
   osVersion: string
   openExternal: (url: string) => Promise<void>
+  getBlockedMicrophonePermission: () => Promise<'denied' | 'restricted' | null>
+  openMicrophoneSettings: () => Promise<void>
   openApplePasswordsExtension: () => Promise<void>
   revealInFolder: (hostPath: string) => Promise<string | null>
   createDockShortcut: (agentSlug: string, dashboardSlug: string, dashboardName: string, iconPng: Uint8Array) => Promise<void>
@@ -97,6 +99,13 @@ describe('preload electronAPI bridge', () => {
 
     await api.openExternal('https://example.com')
     expect(electronMocks.invoke).toHaveBeenLastCalledWith('open-external', 'https://example.com')
+
+    electronMocks.invoke.mockResolvedValueOnce('denied')
+    await expect(api.getBlockedMicrophonePermission()).resolves.toBe('denied')
+    expect(electronMocks.invoke).toHaveBeenLastCalledWith('get-blocked-microphone-permission')
+
+    await api.openMicrophoneSettings()
+    expect(electronMocks.invoke).toHaveBeenLastCalledWith('open-microphone-settings')
 
     await api.openApplePasswordsExtension()
     expect(electronMocks.invoke).toHaveBeenLastCalledWith('open-apple-passwords-extension')

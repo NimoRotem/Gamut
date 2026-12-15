@@ -134,6 +134,7 @@ vi.mock('@renderer/components/package-import-handler', () => ({ PackageImportHan
 vi.mock('@renderer/components/history-navigation-handler', () => ({ HistoryNavigationHandler: () => null }))
 vi.mock('@renderer/components/notifications/global-notification-handler', () => ({ GlobalNotificationHandler: () => null }))
 vi.mock('@renderer/components/notifications/agent-status-push', () => ({ AgentStatusPush: () => null }))
+vi.mock('@renderer/hooks/use-presence', () => ({ PresenceHeartbeat: () => null }))
 vi.mock('@renderer/components/signup-handoff-consumer', () => ({ SignupHandoffConsumer: () => null }))
 
 import { DialogContext, useDialogs } from '@renderer/context/dialog-context'

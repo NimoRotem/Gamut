@@ -11,6 +11,7 @@ import { isReservedEnvVar } from '@shared/lib/container/reserved-env-vars'
 import { withGlobalModelPricing } from '@shared/lib/llm-provider/global-pricing'
 import type { GlobalModelPricing } from '@shared/lib/llm-provider/global-pricing-schema'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useRouterState } from '@tanstack/react-router'
 import { ChevronDown, MoreHorizontal, Plus, Pencil, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@shared/lib/utils/cn'
@@ -47,6 +48,7 @@ import { isOAuthProvider, type LlmProviderId, type OAuthProvider } from '@shared
 import { SIGN_IN, type SubscriptionSignInProvider } from './subscription-sign-in'
 import type { ConnectionSetupObserver } from './connection-setup-events'
 import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
+import { DEFAULT_AGENT_MODEL_ANCHOR } from './settings-catalog'
 
 const SIGN_IN_PROVIDER: Record<OAuthProvider, SubscriptionSignInProvider> = {
   'grok-subscription': 'grok', 'codex-subscription': 'codex', 'kimi-subscription': 'kimi', 'minimax-subscription': 'minimax',
@@ -109,6 +111,16 @@ export function LlmConnectionsTab() {
   const [reconnecting, setReconnecting] = useState<ConnectionInfo | null>(null)
   const defaultRequiresSummarizer = data?.connections.find(c => c.id === data.defaultSelection?.llmProviderId)?.supportsDirectApi === false
   const summarizerSelection = data?.summarizerSelection ?? (defaultRequiresSummarizer ? null : data?.defaultSelection)
+  const canManageGlobalSettings = !isAuthMode || isAdmin
+  const focusDefaultModel = useRouterState({ select: ({ location }) => location.hash === DEFAULT_AGENT_MODEL_ANCHOR })
+  const showDefaultModel = canManageGlobalSettings && Boolean(data) && !isLoading && !error
+  useEffect(() => {
+    if (!focusDefaultModel || !showDefaultModel) return
+    // The hash target mounts after the settings pane and its data load.
+    const row = document.getElementById(DEFAULT_AGENT_MODEL_ANCHOR)
+    row?.scrollIntoView({ block: 'center' })
+    row?.focus({ preventScroll: true })
+  }, [focusDefaultModel, showDefaultModel])
   const changeDefault = (purpose: string, selection: ModelSelection | null) =>
     mutation.mutate(
       { path: `/defaults/${purpose}`, method: 'PUT', body: selection },
@@ -198,12 +210,14 @@ export function LlmConnectionsTab() {
           </DialogContent>
         </Dialog>
       </SettingsSection>
-      {(!isAuthMode || isAdmin) && (
+      {canManageGlobalSettings && (
         <SettingsSection title="Global settings">
           <SettingsCard>
             {data && (
               <>
                 <SettingRow
+                  id={DEFAULT_AGENT_MODEL_ANCHOR}
+                  tabIndex={-1}
                   name="Default model for agents"
                   right={
                     <SettingsModelSelect

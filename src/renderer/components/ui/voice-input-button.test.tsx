@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
-import { VoiceInputButton } from './voice-input-button'
+import { _setFactsForTest } from '@renderer/lib/facts'
+import { VoiceInputButton, VoiceInputError } from './voice-input-button'
 
 vi.mock('@renderer/context/dialog-context', () => ({
   useDialogs: () => ({ openSettings: vi.fn() }),
@@ -18,6 +19,27 @@ vi.mock('@renderer/hooks/use-voice-input', () => ({
 vi.mock('@renderer/components/ui/mini-waveform', () => ({
   MiniWaveform: ({ color }: { color: string }) => <div data-testid="mini-waveform" data-color={color} />,
 }))
+
+describe('VoiceInputError', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('offers macOS microphone settings even when the desktop app uses a cloud workspace', () => {
+    _setFactsForTest({
+      client: { shell: 'electron', os: 'darwin', distribution: 'direct' },
+      server: { os: 'linux', distribution: 'deployment' },
+    })
+    const openMicrophoneSettings = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('electronAPI', { openMicrophoneSettings })
+    const onDismiss = vi.fn()
+    render(<VoiceInputError error={{ kind: 'microphone-permission' }} onDismiss={onDismiss} />)
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/privacy & security → microphone.*quit and reopen gamut/i)
+    fireEvent.click(screen.getByRole('button', { name: 'Open microphone settings' }))
+    expect(openMicrophoneSettings).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(onDismiss).toHaveBeenCalledOnce()
+  })
+})
 
 describe('VoiceInputButton', () => {
   it('uses theme-aware active styling and keeps the stop control visible', () => {

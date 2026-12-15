@@ -194,6 +194,7 @@ export const pendingUserInputRequestSchema = z.discriminatedUnion('kind', [
           targetAgentSlug: lenientString,
           targetAgentName: lenientString,
           operation: lenientString,
+          toolUseId: lenientString,
           preview: lenientString,
           fileTransfer: xAgentFileTransferSchema.optional().catch(undefined),
           runtime: xAgentRuntimeSchema.optional().catch(undefined),

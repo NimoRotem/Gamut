@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2 } from 'lucide-react'
 import { agentIntegrationKeys, useAgentIntegration, useCreateAgentIntegration, useUpdateAgentIntegration } from '@renderer/hooks/use-agent-integrations'
-import { ChatSetupBehavior, DEFAULT_CHAT_SETUP_BEHAVIOR, SETTINGS_STEP_LABEL, SETTINGS_STEP_SUBTITLE, slackBehaviorConfig } from './chat-setup-behavior'
+import { ChatSetupBehavior, SETTINGS_STEP_LABEL, SETTINGS_STEP_SUBTITLE, savedChatSetupBehavior, slackBehaviorConfig } from './chat-setup-behavior'
 import { IntegrationSetupFeedback, IntegrationSetupField } from './integration-setup-layout'
 import { IntegrationSetupWizard } from './integration-setup-wizard'
 import type { IntegrationSetupProps } from './setup-types'
@@ -16,7 +16,7 @@ import { useInstallProvisionedApp } from './provisioned-app-card'
  * creates this agent's app (its name, @handle, colour and avatar), then one
  * click installs it to the workspace. No tokens to copy.
  */
-export function SlackProvisionedSetupForm({ agentSlug, onClose, provisioning, agent, name, onCreated, onManual }: IntegrationSetupProps & {
+export function SlackProvisionedSetupForm({ agentSlug, onClose, provisioning, agent, name, onCreated, onManual, integration: resumed }: IntegrationSetupProps & {
   agent: SlackAppAgent | undefined
   name: IntegrationSetupName
   provisioning: { directoryId: string; workspace: string }
@@ -25,13 +25,13 @@ export function SlackProvisionedSetupForm({ agentSlug, onClose, provisioning, ag
 }) {
   const create = useCreateAgentIntegration()
   const queryClient = useQueryClient()
-  const [behavior, setBehavior] = useState(DEFAULT_CHAT_SETUP_BEHAVIOR)
-  const [createdId, setCreatedId] = useState<string | null>(null)
+  const [behavior, setBehavior] = useState(() => savedChatSetupBehavior(resumed))
+  const [createdId, setCreatedId] = useState<string | null>(resumed?.id ?? null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [step, setStep] = useState(0)
+  const [step, setStep] = useState(resumed ? 2 : 0)
   // The options the app was created with, so changing them afterwards is saved.
-  const [createdWith, setCreatedWith] = useState(DEFAULT_CHAT_SETUP_BEHAVIOR)
+  const [createdWith, setCreatedWith] = useState(behavior)
   const update = useUpdateAgentIntegration()
   const { data: integration } = useAgentIntegration(createdId)
   const { install, waiting, busy: installing, close } = useInstallProvisionedApp(integration ?? null)

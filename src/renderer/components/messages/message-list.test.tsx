@@ -11,6 +11,7 @@ import { MessageList } from './message-list'
 // instanceof check sees.
 import { TranscriptNotFoundError } from '@renderer/hooks/use-messages'
 import { useDraftText } from '@renderer/context/drafts-context'
+import { SessionTrayProvider, useRequiredTray, useTrayState } from '@renderer/context/session-tray-context'
 import { renderWithProviders } from '@renderer/test/test-utils'
 import { createUserMessage, createAssistantMessage, createToolCall, createCompactBoundary } from '@renderer/test/factories'
 import type { ProviderErrorPresentation } from '@shared/lib/llm-provider/error-presentation'
@@ -287,6 +288,35 @@ describe('MessageList', () => {
     )
     expect(screen.getByText('Hi')).toBeInTheDocument()
     expect(screen.getByText('Hello!')).toBeInTheDocument()
+  })
+
+  it('shows a persisted agent finish between the caller’s replies and opens the called session', () => {
+    function TrayTarget() {
+      const { tabs } = useTrayState(useRequiredTray())
+      const call = tabs.find(tab => tab.kind === 'utility' && tab.id === 'invoked-agents')
+      return <output aria-label="Opened session">{call?.kind === 'utility' ? JSON.stringify(call.target) : null}</output>
+    }
+
+    mockMessagesData.data = [
+      createUserMessage({ content: { text: 'Ask Agent A to check the news.' } }),
+      createAssistantMessage({ content: { text: 'Agent A is working on it.' } }),
+      createUserMessage({ content: { text: '[SYSTEM] Agent "Agent A" (agent-a, session s9) finished: completed.\nIts last message:\n> Text for the caller agent.' } }),
+      createAssistantMessage({ content: { text: 'Here are the headlines.' } }),
+    ]
+    renderWithProviders(
+      <SessionTrayProvider agentSlug="agent-1" sessionId="s-1">
+        <MessageList sessionId="s-1" agentSlug="agent-1" />
+        <TrayTarget />
+      </SessionTrayProvider>,
+    )
+
+    const row = screen.getByTestId('agent-finished-notice')
+    expect(row).toHaveTextContent('Agent A finished')
+    expect(screen.getByText('Agent A is working on it.').compareDocumentPosition(row)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(row.compareDocumentPosition(screen.getByText('Here are the headlines.'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(screen.queryByText('Text for the caller agent.')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Agent A finished. View session' }))
+    expect(screen.getByRole('status', { name: 'Opened session' })).toHaveTextContent('{"slug":"agent-a","sessionId":"s9"}')
   })
 
   it('shows outbound reports beside the completed conversation, with the time each was sent', () => {
@@ -2931,14 +2961,15 @@ describe('MessageList', () => {
       mockFetchOlder.mockResolvedValue(true)
     })
 
-    it('lands on a loaded message, rings it, and lets go of the live edge', () => {
+    it('lands on a loaded message and rings it; with nothing below the landing, the reader is still at the live edge', () => {
       mockMessagesData.data = rows(50)
       const t = target('m10')
       renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" messageTarget={t} />)
       expect(t.onSettled).toHaveBeenCalledWith('landed')
       expect(row('m10')?.querySelector('.ring-2')).toBeInTheDocument()
-      // Released follow: a reply arriving next does not carry the reader away.
-      expect(screen.getByRole('button', { name: /scroll to bottom/i })).toBeInTheDocument()
+      // jsdom lays nothing out, so the thread fits the view: there is nowhere
+      // to scroll to, and "Scroll to bottom" must not be offered.
+      expect(screen.queryByRole('button', { name: /scroll to bottom/i })).not.toBeInTheDocument()
     })
 
     it('grows the rendered window to a loaded message above it', () => {
@@ -2960,6 +2991,19 @@ describe('MessageList', () => {
       mockMessagesData.hasOlder = false
       rerender(<MessageList sessionId="s-1" agentSlug="agent-1" messageTarget={t} />)
       expect(t.onSettled).toHaveBeenCalledWith('landed')
+    })
+
+    it('lands on the entry that carries a send delivered inside another send', () => {
+      // Two people wrote while the agent was mid-turn: one entry, under the
+      // first send's id, carrying the second in mergedSendUuids.
+      mockMessagesData.data = rows(50).map((m) => (m.id === 'm10' ? { ...m, mergedSendUuids: ['second-send'] } : m))
+      mockMessagesData.hasOlder = true
+      const t = target('second-send')
+      renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" messageTarget={t} />)
+      expect(t.onSettled).toHaveBeenCalledWith('landed')
+      expect(row('m10')?.querySelector('.ring-2')).toBeInTheDocument()
+      // Found among what is loaded: no paging back through the thread.
+      expect(mockFetchOlder).not.toHaveBeenCalled()
     })
 
     it('stops where the reader is when the message is not in the history', () => {
@@ -2997,6 +3041,9 @@ describe('MessageList', () => {
         expect(t.onSettled).toHaveBeenCalledWith('landed')
         // Pinned to the live edge first (4499), then the row 3000 above the view top is centered in 500.
         expect(screen.getByTestId('message-list').scrollTop).toBe(4499 - 3000 - 200)
+        // Thread remains below the landing: follow is released, so a reply
+        // arriving next does not carry the reader away, and the way back is offered.
+        expect(screen.getByRole('button', { name: /scroll to bottom/i })).toBeInTheDocument()
       } finally {
         proto.getBoundingClientRect = saved.rect
         for (const [o, k, d] of [[proto, 'clientHeight', saved.ch], [proto, 'scrollHeight', saved.sh], [Element.prototype, 'scrollTop', saved.st]] as const) {

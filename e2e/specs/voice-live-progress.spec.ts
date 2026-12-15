@@ -6,7 +6,7 @@ const completionCue = 'The backend agent has finished this turn.'
 
 async function setup(page: Page, request: APIRequestContext) {
   await page.route('**/api/voice/configured', route => route.fulfill({ json: {
-    configured: true, supportsTts: true, conversationEngine: 'openai-live',
+    capabilities: { stt: true, tts: true, conversation: 'openai-live' },
   } }))
   await page.route('**/api/voice/live/agents/*/session', route => route.fulfill({ status: 201, json: {
     handle: 'test-live-session', transport: { type: 'webrtc', sdp: 'mock-answer' }, expiresAt: Date.now() + 3600000,

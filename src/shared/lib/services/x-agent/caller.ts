@@ -9,7 +9,7 @@
  *   `agent_acl` role on the target decides, with no policy review and no
  *   one-hop rule.
  */
-import type { XAgentFileTransfer, XAgentPick, XAgentRuntime } from '@shared/lib/proxy/x-agent-review'
+import type { XAgentPick, XAgentReview } from '@shared/lib/proxy/x-agent-review'
 import type { SessionMetadata } from '@shared/lib/types/agent'
 
 import { and, eq, isNotNull } from 'drizzle-orm'
@@ -223,6 +223,15 @@ async function userVisibleAgentSlugs(caller: UserXAgentCaller): Promise<Set<stri
 
 export type PolicyOutcome = { allowed: boolean; reason?: string; pick?: XAgentPick }
 
+type PolicyOptions = Pick<XAgentReview, 'toolUseId' | 'preview' | 'fileTransfer' | 'runtime'> & {
+  /** Only the first read. A card's re-evaluations always read again. */
+  savedDecision?: Promise<XAgentDecision>
+  /** What the operation comes to beyond the saved policy (invoke: agentInvokeDecision). */
+  decideAgain?: () => Promise<XAgentDecision>
+  /** The request's own: a caller that gives up takes its card down. */
+  signal?: AbortSignal
+}
+
 /**
  * Resolve the policy decision and run a review prompt if needed.
  * Returns { allowed: true } on allow, { allowed: false, reason } on block/deny.
@@ -238,17 +247,9 @@ export async function checkAgentPolicy(
   operation: XAgentOperation | 'create',
   targetSlug: string | null,
   targetName: string,
-  preview?: string,
-  fileTransfer?: XAgentFileTransfer,
-  callerSessionId?: string,
-  // The saved decision, when the route already started reading it (startRead).
-  // Only the first read: a card's re-evaluations below always read again.
-  savedDecision?: Promise<XAgentDecision>,
-  runtime?: XAgentRuntime,
-  // What the operation comes to when it is not the saved policy alone (invoke:
-  // agentInvokeDecision). Read for every decision savedDecision does not give.
-  decideAgain?: () => Promise<XAgentDecision>,
+  options: PolicyOptions & { callerSessionId?: string },
 ): Promise<PolicyOutcome> {
+  const { savedDecision, decideAgain, signal, ...reviewDetails } = options
   // An agent acting on its own sessions crosses no agent boundary: no policy
   // applies and nobody is asked.
   if (targetSlug === callerSlug) return { allowed: true }
@@ -266,9 +267,10 @@ export async function checkAgentPolicy(
   try {
     const reviews = (await agents.require(callerSlug)).inputs.reviews
     const review = await awaitReview(reviews, (raise) => reviews.requestXAgent(
-      { targetAgentSlug: targetSlug ?? '', targetAgentName: targetName, operation, preview, fileTransfer, runtime, callerSessionId },
+      { targetAgentSlug: targetSlug ?? '', targetAgentName: targetName, operation, ...reviewDetails },
       raise,
     ), operation === 'create' ? {} : {
+      signal,
       // When an "always" decision on another card changes the policy, this
       // request is decided again rather than released.
       reevaluate: async () => {
@@ -330,26 +332,8 @@ export function checkCallerPolicy(
   operation: XAgentOperation,
   targetSlug: string | null,
   targetName: string,
-  options: {
-    preview?: string
-    fileTransfer?: XAgentFileTransfer
-    savedDecision?: Promise<XAgentDecision>
-    runtime?: XAgentRuntime
-    /** What the operation comes to beyond the saved policy (invoke: agentInvokeDecision). */
-    decideAgain?: () => Promise<XAgentDecision>
-  } = {},
+  options: PolicyOptions = {},
 ): Promise<PolicyOutcome> {
   if (caller.kind !== 'agent') return Promise.resolve({ allowed: true })
-  return checkAgentPolicy(
-    caller.agentSlug,
-    operation,
-    targetSlug,
-    targetName,
-    options.preview,
-    options.fileTransfer,
-    caller.sessionId,
-    options.savedDecision,
-    options.runtime,
-    options.decideAgain,
-  )
+  return checkAgentPolicy(caller.agentSlug, operation, targetSlug, targetName, { ...options, callerSessionId: caller.sessionId })
 }

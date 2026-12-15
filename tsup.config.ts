@@ -52,6 +52,8 @@ const externalExact = new Set([
   'heic-decode',
   'jpeg-js',
   'require-in-the-middle',
+  // Native: sherpa-onnx loads its platform package's addon and libraries at run time.
+  'sherpa-onnx-node',
   'import-in-the-middle',
   // grammy hardwires node-fetch@2, whose isAbortSignal checks constructor.name;
   // bundling renames abort-controller's class, so every Telegram call throws.
@@ -70,6 +72,8 @@ export default defineConfig({
     server: 'src/web/server.ts',
     'llm-sdk-bundle': 'src/api/llm-sdk-bundle.ts',
     'heic-preview-worker': 'src/shared/lib/images/heic-preview-worker.mjs',
+    // The Local voice provider's worker, forked by worker-host.ts.
+    'voice-worker': 'src/shared/lib/voice/local/voice-worker.ts',
   },
   format: ['esm'],
   outDir: 'dist/web',

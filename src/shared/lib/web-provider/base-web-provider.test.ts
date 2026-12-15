@@ -6,8 +6,6 @@ import { BaseWebProvider } from './base-web-provider'
 class TestProvider extends BaseWebProvider {
   readonly id = 'exa' as const
   readonly name = 'Vendor'
-  protected readonly settingsKeyField = undefined
-  protected readonly envVarName = undefined
   async validateKey() { return { valid: true } }
   get(url: string, deadline?: number) { return this.fetchJson(url, {}, undefined, deadline) }
 }

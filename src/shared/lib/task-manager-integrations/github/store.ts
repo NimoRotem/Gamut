@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, ne, sql } from 'drizzle-orm'
 import { db } from '../../db'
 import { chatIntegrations, integrationDeliveries } from '../../db/schema'
 import { requireIntegrationReconnect } from '../../agent-integrations/lifecycle'
@@ -22,6 +22,17 @@ export async function updateGitHubConfig(id: string, update: (config: GitHubConf
     if (changed) return next
   }
   throw new Error('GitHub configuration changed or this app already belongs to another integration. Try again with a separate app for each agent.')
+}
+
+/** Writes only while the config is still the one read, and never over a user pause. */
+export async function updateUnpausedGitHubConfig(id: string, expectedConfig: string, config: GitHubConfig): Promise<boolean> {
+  return !!await db.update(chatIntegrations).set({ config: JSON.stringify(githubConfigSchema.parse(config)), updatedAt: new Date() })
+    .where(and(eq(chatIntegrations.id, id), eq(chatIntegrations.config, expectedConfig), ne(chatIntegrations.status, 'paused'))).returning({ id: chatIntegrations.id }).get()
+}
+
+/** Deletes the row only while its config is still the one read. */
+export async function deleteUnchangedGitHubIntegration(id: string, config: string): Promise<boolean> {
+  return !!await db.delete(chatIntegrations).where(and(eq(chatIntegrations.id, id), eq(chatIntegrations.config, config))).returning({ id: chatIntegrations.id }).get()
 }
 
 export async function revokeGitHubAuthorization(id: string, version: string | undefined): Promise<void> {

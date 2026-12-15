@@ -134,6 +134,16 @@ vi.mock('@renderer/components/todo/todo-session-chrome', () => ({
   TodoSessionControls: () => null,
 }))
 
+// The row of who took part has its own tests (presence-row.test.tsx).
+vi.mock('@renderer/components/presence/presence-row', () => ({
+  SessionPresenceRow: ({ agentSlug, sessionId }: { agentSlug: string; sessionId: string }) => (
+    <span data-testid="presence-row-session" data-agent-slug={agentSlug} data-session-id={sessionId} />
+  ),
+  DashboardPresenceRow: ({ agentSlug, dashboardSlug }: { agentSlug: string; dashboardSlug: string }) => (
+    <span data-testid="presence-row-dashboard" data-agent-slug={agentSlug} data-dashboard-slug={dashboardSlug} />
+  ),
+}))
+
 vi.mock('@renderer/components/agents/agent-context-menu', () => ({
   AgentContextMenu: ({ agent, children }: { agent: ApiAgent; children: ReactNode }) => (
     <span data-testid="agent-breadcrumb-context-menu" data-agent-slug={agent.slug}>{children}</span>
@@ -412,7 +422,7 @@ describe('AgentHeader breadcrumbs', () => {
     expect(screen.queryByTestId('forked-from-indicator')).toBeNull()
   })
 
-  it('clips and hover-scrolls the complete breadcrumb trail as one unit', () => {
+  it('lets the agent\'s name give way first, then clips and hover-scrolls the crumbs after it', () => {
     vi.useFakeTimers()
     const mutation = { mutate: vi.fn(), isPending: false }
     const { container } = render(
@@ -425,25 +435,52 @@ describe('AgentHeader breadcrumbs', () => {
     )
 
     const trail = screen.getByTestId('breadcrumb-trail')
-    const content = trail.firstElementChild as HTMLElement
+    const pages = screen.getByTestId('breadcrumb-trail-pages')
+    const content = pages.firstElementChild as HTMLElement
     const agentCrumb = screen.getByTestId('agent-breadcrumb')
     const sessionCrumb = screen.getByTestId('session-breadcrumb')
 
-    expect(trail).toHaveClass('hover-scroll-text')
+    // The trail is a row of two: the agent's crumb, whose name gives way
+    // first, and the crumbs after it.
+    expect([...trail.children]).toEqual([agentCrumb.closest('[data-scroll-aware-nav-title]'), pages])
+
+    // The crumbs after it are one line, cut at its end, where the session's name is.
+    expect(pages).toHaveClass('hover-scroll-text')
     expect(container.querySelectorAll('.hover-scroll-text')).toHaveLength(1)
     expect(content).toHaveClass('hover-scroll-text-content', 'truncate')
-    expect(content).toContainElement(agentCrumb)
     expect(content).toContainElement(sessionCrumb)
-    expect(agentCrumb).not.toHaveClass('truncate')
+    expect(content).not.toContainElement(agentCrumb)
     expect(sessionCrumb).not.toHaveClass('truncate')
 
-    Object.defineProperty(trail, 'clientWidth', { configurable: true, value: 120 })
+    // Hovering anywhere on the trail, the agent's crumb included, pans them.
+    Object.defineProperty(pages, 'clientWidth', { configurable: true, value: 120 })
     Object.defineProperty(content, 'scrollWidth', { configurable: true, value: 300 })
     fireEvent.mouseEnter(trail)
     act(() => vi.advanceTimersByTime(HOVER_SCROLL_DELAY_MS))
 
-    expect(trail).toHaveAttribute('data-scrolling', 'true')
-    expect(trail).toHaveStyle({ '--hover-scroll-distance': '180px' })
+    expect(pages).toHaveAttribute('data-scrolling', 'true')
+    expect(pages).toHaveStyle({ '--hover-scroll-distance': '180px' })
+  })
+
+  it('keeps the agent\'s avatar inside its link, so the link survives its name being cut to nothing', () => {
+    const mutation = { mutate: vi.fn(), isPending: false }
+    const { container } = render(
+      <AgentHeader slug="test-agent" isViewOnly={false} startAgent={mutation as never} stopAgent={mutation as never} />,
+    )
+
+    const link = screen.getByRole('link', { name: 'Test Agent' })
+    expect(link).toBe(screen.getByTestId('agent-breadcrumb'))
+    expect(link).toHaveAttribute('href', '/agents/test-agent')
+    // The header's one avatar is in the link, and so in the agent's menu with it.
+    const avatars = container.querySelectorAll('[data-testid="breadcrumb-trail"] [data-avatar-orb]')
+    expect(avatars).toHaveLength(1)
+    expect(link).toContainElement(avatars[0] as HTMLElement)
+    expect(screen.getByTestId('agent-breadcrumb-context-menu')).toContainElement(avatars[0] as HTMLElement)
+    // The avatar adds no text: dozens of e2e specs read the link's text as the name.
+    expect(link.textContent).toBe('Test Agent')
+    // The name is the part that is cut, in its own element, and the link's tooltip has all of it.
+    expect(screen.getByTestId('agent-breadcrumb-name')).toHaveTextContent('Test Agent')
+    expect(link).toHaveAttribute('title', 'Test Agent')
   })
 
   it('keeps unused breadcrumb header space in the window drag region', () => {
@@ -528,6 +565,11 @@ describe('AgentHeader breadcrumbs', () => {
     expect(screen.queryByTestId('agent-power-controls')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Stop Agent' })).toBeNull()
     expect(screen.getByTestId('header-tray-slot')).toBeInTheDocument()
+    // Who took part comes before the toggle, for this session.
+    const presence = screen.getByTestId('presence-row-session')
+    expect(presence).toHaveAttribute('data-session-id', 'session-1')
+    expect(screen.queryByTestId('presence-row-dashboard')).toBeNull()
+    expect(presence.compareDocumentPosition(screen.getByTestId('header-tray-slot')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     // The status itself is still there for assistive technology.
     expect(screen.getAllByTestId('agent-status')[0].closest('.sr-only')).not.toBeNull()
   })
@@ -536,6 +578,11 @@ describe('AgentHeader breadcrumbs', () => {
     mocks.routeView = { kind: 'dashboard', slug: 'nutrition' }
     const mutation = { mutate: vi.fn(), isPending: false }
     render(<AgentHeader slug="test-agent" isViewOnly={false} startAgent={mutation as never} stopAgent={mutation as never} />)
+    expect(screen.queryByTestId('presence-row-session')).toBeNull()
+    // A dashboard gets its own row, for that dashboard, ahead of the status chip.
+    const presence = screen.getByTestId('presence-row-dashboard')
+    expect(presence).toHaveAttribute('data-dashboard-slug', 'nutrition')
+    expect(presence.compareDocumentPosition(screen.getByTestId('agent-power-controls')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 
     expect(screen.getByTestId('agent-power-controls')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Stop Agent' })).toBeInTheDocument()

@@ -37,7 +37,6 @@ import {
   startRead,
   type XAgentCaller,
 } from './caller'
-import { effectiveSyncWaitMs, readLastAssistantMessage, waitForTurnWithinBudget } from './sync-wait'
 
 export type XAgentErrorStatus = 400 | 403 | 404 | 409 | 413 | 500 | 502 | 504
 
@@ -250,19 +249,10 @@ export async function getTargetSessions(
 export interface GetTranscriptInput {
   slug: string
   sessionId: string
-  sync?: boolean
   // Most recent N view-rows. Omitted = the whole view.
   limit?: number
   // Default quiet: spoken turns, internals collapsed. true = today's compact view.
   fullTranscript?: boolean
-  /**
-   * How long a sync read may wait for a running turn, in ms. Clamped to
-   * (0, the configured maximum]; absent = the maximum. Not on the agent route.
-   * A value that is not a positive finite number also means the maximum: it is
-   * never "don't wait". The budget runs from entry, so the reads before the
-   * wait spend it too.
-   */
-  syncWaitMs?: number
 }
 
 export type TranscriptStatus = 'running' | 'idle' | 'awaiting_input'
@@ -271,10 +261,7 @@ export async function getTargetTranscript(
   caller: XAgentCaller,
   input: GetTranscriptInput,
 ): Promise<XAgentResult<{ status: TranscriptStatus; messages: TranscriptMessage[] } & Omit<TranscriptView, 'messages'>>> {
-  // Stamp the sync budget before any slow pre-work (policy review can block on
-  // a human decision) so the total response time stays under the transport cap.
-  const syncDeadline = Date.now() + effectiveSyncWaitMs(input.syncWaitMs)
-  const { slug: rawTargetSlug, sessionId, sync, limit, fullTranscript } = input
+  const { slug: rawTargetSlug, sessionId, limit, fullTranscript } = input
 
   // Resolve the model-supplied display slug to the agent and rebind.
   const target = await agents.resolveRecord(rawTargetSlug)
@@ -290,44 +277,9 @@ export async function getTargetTranscript(
   const policy = await checkCallerPolicy(caller, 'read', targetSlug, target.name, { savedDecision })
   if (!policy.allowed) return fail(403, policy.reason ?? 'Forbidden')
 
-
-  // Status and wait state live in the target's live sessions. Validate the
-  // target/session pair before consulting them, not only before reading the
-  // target-scoped transcript below.
+  // Validate the target/session pair before reading either live state or the transcript.
   if (!(await target.sessions.isKnown(sessionId))) {
     return fail(404, 'Session not found')
-  }
-
-  if (sync && (await target.sessions.live(sessionId)).isActive) {
-    // Last reply flushed before we started waiting — used below to detect that
-    // the turn we waited out has actually reached the transcript file.
-    const boundaryEntry = await target.messages.findLastEntry(sessionId, { kind: 'assistant' })
-    try {
-      // 'timeout' falls through: return the transcript so far with status
-      // 'running'. Sync get-transcript is a bounded long-poll the caller can
-      // repeat, not an unbounded wait — an unbounded wait would outlive the
-      // container's 300s fetch header timeout and surface as a retry-inducing
-      // network error. Other failures stay hard errors.
-      const outcome = await waitForTurnWithinBudget(target, sessionId, syncDeadline)
-      // The turn's 'result' event clears isActive before its final assistant
-      // entry hits the JSONL file. When the turn we observed running has ended
-      // — the wait said so, or it timed out and the turn ended in the gap
-      // before the status read below — reconcile (bounded, ~5s) until an entry
-      // newer than the pre-wait boundary appears, so an "idle" response
-      // doesn't ship a transcript missing the reply it waited for.
-      //
-      // Deliberately gated on activity observed IN THIS REQUEST: the JSONL is
-      // written by the container process, so the host has no write queue to
-      // barrier on, and reconciling on every idle response would burn the full
-      // poll budget on sessions that are simply idle. A session that went idle
-      // just before the isSessionActive check above keeps plain read-what's-
-      // flushed semantics.
-      if (outcome === 'completed' || !(await target.sessions.live(sessionId)).isActive) {
-        await readLastAssistantMessage(target, sessionId, boundaryEntry?.uuid)
-      }
-    } catch (error) {
-      return fail(504, `Session did not idle: ${error instanceof Error ? error.message : String(error)}`)
-    }
   }
 
   const live = await target.sessions.live(sessionId)

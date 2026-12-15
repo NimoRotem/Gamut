@@ -6,7 +6,8 @@ import { captureException } from '../error-reporting'
 import { disableIntegrationRelay, integrationRelayName, provisionIntegrationRelay, updateIntegrationRelayVerification } from './relay-transport'
 import { createAgentApp } from '../team-directory/provisioning'
 import { requiresRelay, supportedTransports } from './transport'
-import type { IntegrationStatus } from './types'
+import type { AgentIntegrationRecord, IntegrationStatus } from './types'
+import { agentIntegrationManager } from './agent-integration-manager'
 
 export async function assertIntegrationAvailable(provider: string): Promise<void> {
   if (!await agentIntegrationRegistry.isAvailable(provider)) throw new IntegrationSetupError('This integration is unavailable on this host', 400)
@@ -118,4 +119,8 @@ export async function testIntegrationCredentials(provider: string, input: unknow
 export function setupError(error: unknown): { error: string; status: 400 | 403 | 404 | 429 } | undefined {
   if (error instanceof IntegrationSetupError) return { error: error.message, status: error.status }
   if (error instanceof z.ZodError) return { error: error.issues[0]?.message ?? 'Invalid integration settings', status: 400 }
+}
+/** Stops a running account while it is reauthorized. One that never connected has nothing running and stays unfinished setup. */
+export async function pauseForAuthorization(record: AgentIntegrationRecord): Promise<void> {
+  if (record.status !== 'disconnected') await agentIntegrationManager.pauseIntegration(record.id)
 }

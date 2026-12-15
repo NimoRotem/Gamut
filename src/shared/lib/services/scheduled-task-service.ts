@@ -113,6 +113,21 @@ async function afterScheduleWrite(taskId: string): Promise<void> {
   }
 }
 
+/**
+ * After a write that landed: a wake that will not fire. A session waiting on
+ * the session it would have woken looks at it again, as it may have finished.
+ * In the background, so a failure here never fails the write. Loaded on use,
+ * as error reporting is above: the notices reach the agents.
+ */
+function afterWakeEnded(taskId: string): void {
+  background(async () => {
+    const task = await getScheduledTask(taskId)
+    if (!task?.resumeSessionId) return
+    const { lookAtCallee } = await import('./x-agent/wait-notices')
+    await lookAtCallee({ agentSlug: task.agentSlug, sessionId: task.resumeSessionId })
+  }, { name: 'scheduled-task-service.recheck-callee' })
+}
+
 // ============================================================================
 // Create Operations
 // ============================================================================
@@ -466,7 +481,10 @@ export async function cancelScheduledTask(taskId: string): Promise<boolean> {
     )
 
   const cancelled = changesOf(result) > 0
-  if (cancelled) await afterScheduleWrite(taskId)
+  if (cancelled) {
+    await afterScheduleWrite(taskId)
+    afterWakeEnded(taskId)
+  }
   return cancelled
 }
 
@@ -616,6 +634,7 @@ export async function markTaskFailed(taskId: string, _error: string): Promise<vo
       lastExecutedAt: new Date(),
     })
     .where(eq(scheduledTasks.id, taskId))
+  afterWakeEnded(taskId)
 }
 
 /**

@@ -1,10 +1,10 @@
 import { VoiceProviderError } from './provider-error'
-import { BaseVoiceProvider } from './voice-provider'
+import { BaseSpeechProvider } from './voice-provider'
 import { DEEPGRAM_TTS_VOICES } from './deepgram-voices'
 import type { TtsVoiceInfo } from './tts-preferences'
 import { background } from '../background'
 
-export class DeepgramVoiceProvider extends BaseVoiceProvider {
+export class DeepgramVoiceProvider extends BaseSpeechProvider {
   readonly id = 'deepgram' as const
   readonly name = 'Deepgram'
   protected readonly settingsKeyField = 'deepgramApiKey' as const
@@ -48,6 +48,8 @@ export class DeepgramVoiceProvider extends BaseVoiceProvider {
     }
   }
 
+  getSttProtocol() { return 'deepgram' as const }
+
   override getTtsVoices(): readonly TtsVoiceInfo[] {
     return DEEPGRAM_TTS_VOICES
   }
@@ -55,10 +57,6 @@ export class DeepgramVoiceProvider extends BaseVoiceProvider {
   override async mintTtsToken(apiKey: string): Promise<string> {
     // Same Deepgram token works for the speak endpoint too
     return this.mintEphemeralToken(apiKey)
-  }
-
-  override supportsTranscription(): boolean {
-    return true
   }
 
   override async transcribeAudio(apiKey: string, audioBuffer: Buffer, mimeType: string): Promise<string> {

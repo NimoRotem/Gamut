@@ -11,6 +11,7 @@ function handlers(events: Partial<HostEventHandlers> = {}, calls: Partial<HostCa
       computerUseAppIcon: vi.fn(async () => null),
       hostScript: vi.fn(async () => ({ exitCode: 0, stdout: '', stderr: '' })),
       loginRequest: vi.fn(async () => ({ action: 'none' as const })),
+      stopSessionWaits: vi.fn(async () => false),
       ...calls,
     },
     events: {
@@ -18,6 +19,7 @@ function handlers(events: Partial<HostEventHandlers> = {}, calls: Partial<HostCa
       notification: vi.fn(),
       analytics: vi.fn(),
       computerUseTurnEnded: vi.fn(),
+      sessionSettled: vi.fn(),
       ...events,
     },
   }

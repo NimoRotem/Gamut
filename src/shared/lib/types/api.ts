@@ -151,6 +151,18 @@ export interface ApiDiscoverableAgent {
 // Session API Types
 // ============================================================================
 
+/** A session another session waits on. */
+export interface ApiWaitedOnSession {
+  agentSlug: string
+  sessionId: string
+  /** The caller's transcript tool call that opened this wait, if known. */
+  toolUseId?: string
+  /** The wait itself, which the waiter's session can stop. */
+  waitId: string
+  /** When the wait opened (ISO). */
+  openedAt: string
+}
+
 /**
  * Session response from API
  */
@@ -195,9 +207,44 @@ export interface ApiSession extends RuntimeOptions {
   pendingWakeTaskId?: string
   pendingWakeNote?: string
   pendingWakeSummary?: string
-  /** Auth mode, list only: the people who wrote in it, in the order they first did. */
-  participants?: ApiMessageSender[]
+  /** The agents' sessions this one waits on, from its invokes. On the single-session read only. */
+  waitingOn?: ApiWaitedOnSession[]
+  /** Auth mode: the people who wrote in it, in the order they first did. */
+  participants?: ApiSessionParticipant[]
+  /**
+   * Auth mode: the other agents that wrote in it, in the order they first
+   * did. Never the session's own agent.
+   */
+  agentParticipants?: ApiSessionAgentParticipant[]
+  /**
+   * Auth mode: the other agents that are here, because a session of theirs
+   * waits on this one's answer. Never the session's own agent. The list
+   * leaves it out for a session nobody waits on.
+   */
+  agentsHere?: ApiSessionAgent[]
 }
+
+/**
+ * When someone last wrote in a session and which message it was, so the
+ * thread can land on it.
+ */
+export interface ApiLastWrote {
+  lastWroteAt?: string
+  lastMessageId?: string
+}
+
+/** A person who wrote in a session. */
+export interface ApiSessionParticipant extends ApiMessageSender, ApiLastWrote {}
+
+/** Another agent shown with a session, as the thread shows it on its messages. */
+export interface ApiSessionAgent {
+  slug: string
+  name: string
+  avatar: AgentAvatar
+}
+
+/** Another agent that wrote in a session. */
+export interface ApiSessionAgentParticipant extends ApiSessionAgent, ApiLastWrote {}
 
 // ============================================================================
 // Message API Types

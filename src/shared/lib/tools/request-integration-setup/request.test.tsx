@@ -17,6 +17,11 @@ vi.mock('@renderer/context/user-context', async (importOriginal) => ({
 }))
 
 // The provider forms have tests of their own; this card only chooses and seeds one.
+let integrations: unknown[] | undefined = []
+vi.mock('@renderer/hooks/use-agent-integrations', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@renderer/hooks/use-agent-integrations')>(),
+  useAgentIntegrations: () => ({ data: integrations, isLoading: !integrations }),
+}))
 vi.mock('@renderer/components/agent-integrations/agent-integration-setup-dialog', () => ({
   AgentIntegrationSetupDialog: ({ provider, initial }: { provider: { slug: string } | null; initial?: unknown }) =>
     provider ? <div data-testid="setup-dialog">{provider.slug} {JSON.stringify(initial)}</div> : null,
@@ -36,6 +41,7 @@ describe('IntegrationSetupRequestItem', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     isOwner = true
+    integrations = []
   })
 
   it('opens the provider setup with the agent\'s suggestions', async () => {
@@ -47,6 +53,12 @@ describe('IntegrationSetupRequestItem', () => {
 
     expect(screen.getByTestId('setup-dialog')).toHaveTextContent('platform-email {"name":"Support Desk","localPart":"support"}')
     expect(props.onComplete).not.toHaveBeenCalled()
+  })
+
+  it('waits for the agent\'s integrations before opening, so an unfinished setup is resumed', () => {
+    integrations = undefined
+    render(<IntegrationSetupRequestItem {...props} />)
+    expect(screen.getByTestId('integration-setup-open-btn')).toBeDisabled()
   })
 
   it('offers the setup to whoever may add that provider from the agent\'s page', () => {

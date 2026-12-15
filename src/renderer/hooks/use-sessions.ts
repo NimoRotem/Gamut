@@ -130,7 +130,7 @@ const recentSessionsResponseSchema = z.union([
 
 /**
  * The recent slice, read for itself only while no view keeps the agent's full
- * list live (the agent's home, its sessions page, "Show all", search). While
+ * list live (expanded Agent Home, its sessions page, "Show all", search). While
  * one does, that list's reads write the slice (`writeFullListToRecent`), so
  * an event costs one request, not one per list, and leaving that view shows
  * the newest rows at once. A slice with no rows yet reads once regardless.

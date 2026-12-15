@@ -1,3 +1,4 @@
+import { agentFinishedNotice } from './agent-finished'
 import { integrationMessage } from './integration'
 import { connectionReplacementNotice } from './connection-replacement'
 import { compactCommand } from './compact'
@@ -28,6 +29,7 @@ export const USER_MESSAGE_KINDS: readonly UserMessageKindSpec[] = [
   integrationMessage,
   voiceModeNotice,
   connectionReplacementNotice,
+  agentFinishedNotice,
   systemMessage,
   signInMethodRequestNotice,
   interruptMarker,

@@ -1,14 +1,15 @@
 import { useState } from 'react'
 import { z } from 'zod'
-import { useQuery } from '@tanstack/react-query'
-import { ChevronDown, ChevronUp, Loader2, Search } from 'lucide-react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { ChevronDown, ChevronUp, Loader2, MoreVertical, Search, Trash2 } from 'lucide-react'
+import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
-import { UserAvatarStack } from '@renderer/components/ui/user-avatar-stack'
+import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { AgentAvatar } from '@renderer/components/agents/agent-avatar/agent-avatar'
-import { AgentSharePopover } from '@renderer/components/agents/agent-share-popover'
-import { useAgentMembers } from '@renderer/hooks/use-agent-members'
+import { DeleteAgentConfirmDialog } from '@renderer/components/agents/delete-agent-confirm-dialog'
+import { SidebarMemberIndicator } from '@renderer/components/agents/sidebar-member-indicator'
 import { apiFetch } from '@renderer/lib/api'
-import type { AgentMember } from '@shared/lib/agent-members-schema'
+import { SettingsHeaderActions } from './settings-page'
 import { agentAvatarSchema } from '@shared/lib/types/agent-avatar'
 
 const adminAgentsSchema = z.array(z.object({
@@ -18,12 +19,16 @@ const adminAgentsSchema = z.array(z.object({
 }))
 type AdminAgent = z.infer<typeof adminAgentsSchema>[number]
 
-const ROLE_ORDER: Record<AgentMember['role'], number> = { owner: 0, user: 1, viewer: 2 }
-const MEMBERS_SHOWN = 4
+// Name takes the slack, and Members ends on the column's right edge with the row's menu.
+// Members never gets narrower than five faces and the menu, so a phone squeezes Name and ID instead.
+const ROW_GRID = 'grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(7.5rem,1fr)] gap-2 px-2'
 
 export function AgentsTab() {
   const [search, setSearch] = useState('')
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc')
+  const [deleteTarget, setDeleteTarget] = useState<AdminAgent | null>(null)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const queryClient = useQueryClient()
 
   const { data: agents, isLoading, error } = useQuery({
     queryKey: ['admin-agents'],
@@ -45,16 +50,20 @@ export function AgentsTab() {
 
   return (
     <div className="space-y-4">
-      <div className="relative">
-        <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-        <Input
-          placeholder="Search agents..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className="pl-9 h-8"
-          data-testid="agents-search"
-        />
-      </div>
+      {/* Search sits on the page title's row. */}
+      <SettingsHeaderActions>
+        <div className="relative w-36 sm:w-64">
+          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+          <Input
+            placeholder="Search agents..."
+            aria-label="Search agents"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="pl-9 h-8"
+            data-testid="agents-search"
+          />
+        </div>
+      </SettingsHeaderActions>
 
       {isLoading ? (
         <div className="flex items-center justify-center py-8 text-muted-foreground">
@@ -67,7 +76,7 @@ export function AgentsTab() {
         </div>
       ) : (
         <div className="space-y-1">
-          <div className="grid grid-cols-[minmax(0,1fr)_110px_minmax(0,1.6fr)] gap-2 px-2 py-1 text-xs font-medium text-muted-foreground">
+          <div className={`${ROW_GRID} py-1 text-xs font-medium text-muted-foreground`}>
             <button
               className="flex items-center hover:text-foreground transition-colors cursor-pointer"
               onClick={() => setSortDirection(d => (d === 'asc' ? 'desc' : 'asc'))}
@@ -78,7 +87,13 @@ export function AgentsTab() {
             <span>ID</span>
             <span>Members</span>
           </div>
-          {shown.map(agent => <AgentRow key={agent.slug} agent={agent} />)}
+          {shown.map(agent => (
+            <AgentRow
+              key={agent.slug}
+              agent={agent}
+              onDelete={() => { setDeleteTarget(agent); setDeleteOpen(true) }}
+            />
+          ))}
         </div>
       )}
 
@@ -87,47 +102,71 @@ export function AgentsTab() {
           {agents.length} agent{agents.length !== 1 ? 's' : ''} total
         </p>
       )}
+
+      {deleteTarget && (
+        <DeleteAgentConfirmDialog
+          agentSlug={deleteTarget.slug}
+          agentName={deleteTarget.name}
+          open={deleteOpen}
+          onOpenChange={setDeleteOpen}
+          onDeleted={() => void queryClient.invalidateQueries({ queryKey: ['admin-agents'] })}
+        />
+      )}
     </div>
   )
 }
 
-function AgentRow({ agent }: { agent: AdminAgent }) {
-  const { data: members, isError } = useAgentMembers(agent.slug)
-  const sorted = (members ?? []).filter(member => !member.invited).sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role])
-
+function AgentRow({ agent, onDelete }: { agent: AdminAgent, onDelete: () => void }) {
+  const [menuOpen, setMenuOpen] = useState(false)
   return (
     <div
       data-testid={`agent-row-${agent.slug}`}
-      className="grid grid-cols-[minmax(0,1fr)_110px_minmax(0,1.6fr)] gap-2 items-center px-2 py-1.5 rounded-item text-sm"
+      className={`${ROW_GRID} items-center py-1.5 rounded-item text-sm`}
     >
       <div className="flex min-w-0 items-center gap-2">
         <AgentAvatar agent={agent} size={20} state="idle" still />
         <span className="truncate">{agent.name}</span>
       </div>
       <span className="truncate font-mono text-xs text-muted-foreground">{agent.slug}</span>
-      <AgentSharePopover
-        agentSlug={agent.slug}
-        agentName={agent.name}
-        membersOnly
-        trigger={(
-          <button
-            type="button"
-            data-testid={`agent-members-${agent.slug}`}
-            className="flex min-w-0 items-center gap-2 rounded-item px-1.5 py-1 text-left cursor-pointer hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {isError ? (
-              <span className="text-xs text-muted-foreground">Could not load members</span>
-            ) : !members ? null : sorted.length === 0 ? (
-              <span className="text-xs text-muted-foreground">{members.length ? 'Invited, not joined yet' : 'No members'}</span>
-            ) : (
-              <>
-                <UserAvatarStack users={sorted.slice(0, MEMBERS_SHOWN)} size="md" />
-                <span className="text-xs text-muted-foreground">{sorted.length} {sorted.length === 1 ? 'member' : 'members'}</span>
-              </>
-            )}
-          </button>
-        )}
-      />
+      <div className="flex min-w-0 items-center gap-2">
+        {/* Agent Home's member stack and roster, here for every agent. */}
+        <SidebarMemberIndicator
+          variant="page"
+          standalone
+          agentSlug={agent.slug}
+          agentName={agent.name}
+          maxFaces={5}
+          className="-ml-0.5 min-w-0 shrink"
+        />
+        <Popover open={menuOpen} onOpenChange={setMenuOpen}>
+          <PopoverTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="ml-auto h-6 w-6 shrink-0 text-muted-foreground hover:text-foreground"
+              aria-label={`Actions for ${agent.name}`}
+              data-testid={`agent-menu-${agent.slug}`}
+            >
+              <MoreVertical className="h-4 w-4" />
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="end" className="w-44 p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false)
+                onDelete()
+              }}
+              className="flex w-full items-center gap-2 rounded-item px-2 py-1.5 text-left text-sm text-destructive hover:bg-muted"
+              data-testid={`agent-delete-${agent.slug}`}
+            >
+              <Trash2 className="h-4 w-4" />
+              Delete agent
+            </button>
+          </PopoverContent>
+        </Popover>
+      </div>
     </div>
   )
 }

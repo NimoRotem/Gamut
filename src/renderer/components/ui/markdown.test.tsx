@@ -158,6 +158,7 @@ describe('Markdown', () => {
     expect(screen.getByRole('img', { name: 'Alley' })).not.toHaveClass('object-cover')
     expect(screen.getByRole('img', { name: 'Nested' })).not.toHaveClass('object-cover')
     expect(container.querySelectorAll('li[class~="after:clear-both"]')).toHaveLength(2)
+    expect(screen.getByText('Belem Tower').closest('li > .flow-root')).not.toBeNull()
     fireEvent.error(screen.getByRole('img', { name: 'Belem' }))
     expect(screen.getByRole('status')).toHaveClass('size-24')
   })

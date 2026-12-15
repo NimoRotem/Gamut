@@ -4,6 +4,7 @@ import { useMessages, useSendMessage, useUploadFile, useUploadFolder, useInterru
 import { useMessageStream } from '@renderer/hooks/use-message-stream'
 import { labelBackgroundTasks } from '@renderer/lib/background-task-label'
 import { StopSessionDialog } from './stop-session-dialog'
+import { useWaitedOnAgentCalls } from '@renderer/hooks/use-waited-on-agent-calls'
 import { WifiOff } from 'lucide-react'
 import { useIsOnline } from '@renderer/context/connectivity-context'
 import { useUser } from '@renderer/context/user-context'
@@ -12,7 +13,7 @@ import { VoiceInputButton, VoiceInputError } from '@renderer/components/ui/voice
 import { VoiceModeButton } from '@renderer/components/ui/voice-mode-button'
 import { VoiceModeComposer } from './voice-mode-composer'
 import { AnimatedHeight } from './animated-height'
-import { useCreateSession, useSessions } from '@renderer/hooks/use-sessions'
+import { useCreateSession, useSession, useSessions } from '@renderer/hooks/use-sessions'
 import { useRenameUntitledAgent } from '@renderer/hooks/use-rename-untitled-agent'
 import { UNTITLED_AGENT_NAME } from '@renderer/lib/untitled-agent'
 import { useIsMobile } from '@renderer/hooks/use-mobile'
@@ -132,20 +133,28 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
   const uploadFile = useUploadFile()
   const uploadFolder = useUploadFolder()
   const interruptSession = useInterruptSession()
-  const { isActive, slashCommands, isWaitingBackground, backgroundTasks } = useMessageStream(sessionId, agentSlug, ['isActive', 'slashCommands', 'isWaitingBackground', 'backgroundTasks'])
+  const { isActive, slashCommands, isWaitingBackground: isWaitingOnTasks, backgroundTasks } = useMessageStream(sessionId, agentSlug, ['isActive', 'slashCommands', 'isWaitingBackground', 'backgroundTasks'])
   // The Stop dialog names what is running; the launching tool calls in the
   // transcript carry the names.
   const { data: messages } = useMessages(sessionId, agentSlug)
+  // A wait is a background task to Stop: listed with them, stopped with them.
+  const { data: session } = useSession(sessionId, agentSlug)
+  const waits = useWaitedOnAgentCalls(messages, agentSlug, session?.waitingOn)
+  // Idle on its waits is waiting in the background, as on its tasks.
+  const isWaitingBackground = isWaitingOnTasks || (!isActive && waits.length > 0)
   const [stopDialogOpen, setStopDialogOpen] = useState(false)
   const stopDialogTasks = useMemo(
-    () => (stopDialogOpen ? labelBackgroundTasks(backgroundTasks, messages) : []),
-    [stopDialogOpen, backgroundTasks, messages]
+    () => (stopDialogOpen ? [
+      ...labelBackgroundTasks(backgroundTasks, messages),
+      ...waits.map((call) => ({ taskId: call.wait.id, startedAt: Date.parse(call.wait.openedAt), title: call.name, detail: call.prompt || null, isWait: true })),
+    ] : []),
+    [stopDialogOpen, backgroundTasks, messages, waits]
   )
-  // The tasks can finish while the question is open; with none left there is
-  // nothing to decide, and the next Stop goes straight through.
+  // The tasks and waits can end while the question is open; with none left
+  // there is nothing to decide, and the next Stop goes straight through.
   useEffect(() => {
-    if (stopDialogOpen && backgroundTasks.length === 0) setStopDialogOpen(false)
-  }, [stopDialogOpen, backgroundTasks.length])
+    if (stopDialogOpen && backgroundTasks.length === 0 && waits.length === 0) setStopDialogOpen(false)
+  }, [stopDialogOpen, backgroundTasks.length, waits.length])
   const isOnline = useIsOnline()
   const isOffline = !isOnline
   const { track } = useAnalyticsTracking()
@@ -334,11 +343,11 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
     }
   }
 
-  // Stop ends the response. Background tasks are the user's call: with any
-  // running, ask whether they go too, instead of killing them silently.
+  // Stop ends the response. Background tasks and waits are the user's call:
+  // with any open, ask whether they go too, instead of ending them silently.
   const handleInterrupt = () => {
     if (!sessionId || interruptSession.isPending) return
-    if (backgroundTasks.length > 0) {
+    if (backgroundTasks.length > 0 || waits.length > 0) {
       setStopDialogOpen(true)
       return
     }

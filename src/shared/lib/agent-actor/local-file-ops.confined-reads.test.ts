@@ -12,6 +12,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { execFileSync } from 'child_process'
+import { syncBuiltinESMExports } from 'module'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LocalFileOps } from './local-file-ops'
 import { describeFileOpsContract } from './testing/file-ops-contract'
@@ -514,6 +515,138 @@ describe.skipIf(!supported)('LocalFileOps reads of a tampered workspace', () => 
           expect(decode(await files.getDoc('real/a.txt'))).toBe('inside')
         })
 
+        it('a stale handle on network storage is looked up once more, and the read answers', async () => {
+          // What Node gives for ESTALE: it has no name for the errno, so only the number says what it is.
+          const errno = -os.constants.errno.ESTALE
+          const stale = Object.assign(new Error(`Unknown system error ${errno}, fstat`), { code: `Unknown system error ${errno}`, errno })
+          await files.getDoc('real/a.txt')
+          const { calls } = await workspaceConfinement()
+          // Only the first open fails, whichever call the tier uses for it, as when the VM has just replaced the file.
+          const staleOnce = (): (() => void) => {
+            let failed = false
+            type Open = NonNullable<typeof calls>['openAt']
+            const failFirst = (real: Open): Open => (...args) => {
+              if (failed) return real(...args)
+              failed = true
+              return Promise.reject(stale)
+            }
+            // Taken before spying: read after, they would be the spies themselves.
+            const kernelOpen = failFirst(calls!.openBeneathKernel.bind(calls))
+            const plainOpen = failFirst(calls!.openAt.bind(calls))
+            const spies = [
+              vi.spyOn(calls!, 'openBeneathKernel').mockImplementation(kernelOpen),
+              vi.spyOn(calls!, 'openAt').mockImplementation(plainOpen),
+            ]
+            return () => spies.forEach((spy) => spy.mockRestore())
+          }
+          const reads: Array<[() => Promise<unknown>, unknown]> = [
+            [async () => decode(await files.getDoc('real/a.txt')), 'inside'],
+            [async () => (await files.stat('real/a.txt'))?.size, 6],
+          ]
+          for (const [read, expected] of reads) {
+            const restore = staleOnce()
+            try {
+              expect(await read()).toBe(expected)
+            } finally {
+              restore()
+            }
+          }
+        })
+
+        describe('a file replaced on network storage (ESTALE)', () => {
+          // The agent's machine replaces a file this one read a moment ago. This machine still knows the name
+          // as the old file, and the storage answers ESTALE for it once: the next look finds the new file.
+          // A `stat` of a path is asked again by the kernel itself; a look through a held folder is not.
+          const staleOnce = async (): Promise<() => void> => {
+            const { calls } = await workspaceConfinement()
+            const error = (): Promise<never> => Promise.reject(new NativeCallError('openat', 'ESTALE', os.constants.errno.ESTALE))
+            // One stale answer in all, from whichever call looks first. Only a name already known can be
+            // stale: making a new file (a write's staged one) is left alone.
+            let answeredStale = false
+            const staleFirst = <Args extends unknown[], Result>(real: (...args: Args) => Promise<Result>, spared: (...args: Args) => boolean = () => false) =>
+              (...args: Args): Promise<Result> => {
+                if (answeredStale || spared(...args)) return real(...args)
+                answeredStale = true
+                return error()
+              }
+            // Taken before spying: read after, they would be the spies themselves.
+            const kernelOpen = staleFirst(calls!.openBeneathKernel.bind(calls))
+            const plainOpen = staleFirst(calls!.openAt.bind(calls), (_dirFd, _name, flags) => (flags & fs.constants.O_CREAT) !== 0)
+            const spies: { mockRestore: () => void }[] = [
+              vi.spyOn(calls!, 'openBeneathKernel').mockImplementation(kernelOpen),
+              vi.spyOn(calls!, 'openAt').mockImplementation(plainOpen),
+            ]
+            if (calls!.statAt) {
+              const statAt = staleFirst(calls!.statAt.bind(calls))
+              spies.push(vi.spyOn(calls as unknown as { statAt: typeof statAt }, 'statAt').mockImplementation(statAt))
+            }
+            return () => spies.forEach((spy) => spy.mockRestore())
+          }
+
+          it.each<[string, (files: LocalFileOps) => Promise<unknown>, unknown]>([
+            ['stat', (files) => files.stat('real/a.txt'), expect.objectContaining({ kind: 'file', size: 6 })],
+            ['getDoc', (files) => files.getDoc('real/a.txt').then(decode), 'inside'],
+            ['read', (files) => readText(files, 'real/a.txt'), 'inside'],
+            ['resolve', (files) => files.resolve('real/a.txt'), 'real/a.txt'],
+            ['list', (files) => files.list('real').then((entries) => entries.map((entry) => entry.name).sort()), ['a.txt', 'deep']],
+          ])('%s asks once more and answers', async (_name, read, expected) => {
+            await files.getDoc('real/a.txt')
+            const restore = await staleOnce()
+            try {
+              expect(await read(files)).toEqual(expected)
+            } finally {
+              restore()
+            }
+          })
+
+          it('the look at a file just opened is asked again too, in the shape Node reports it', async () => {
+            await files.getDoc('real/a.txt')
+            // Node has no name for ESTALE: its own calls fail with the number alone.
+            const errno = -os.constants.errno.ESTALE
+            const stale = Object.assign(new Error(`Unknown system error ${errno}: Unknown system error ${errno}, fstat`), {
+              errno,
+              code: `Unknown system error ${errno}`,
+              syscall: 'fstat',
+            })
+            const fstat = vi.spyOn(fs, 'fstat').mockImplementationOnce(((_fd: number, done: (error: Error) => void) => done(stale)) as typeof fs.fstat)
+            // The code under test reaches `fs` by its named exports, which follow the spy only once told to.
+            syncBuiltinESMExports()
+            const before = openFdCount()
+            try {
+              expect(await readText(files, 'real/a.txt')).toBe('inside')
+              expect(fstat.mock.calls.length).toBeGreaterThan(1)
+            } finally {
+              fstat.mockRestore()
+              syncBuiltinESMExports()
+            }
+            // The file opened on the try that failed was closed.
+            await settle()
+            expect(openFdCount()).toBe(before)
+          })
+
+          it('a write over a file that was just replaced is made', async () => {
+            await files.getDoc('real/a.txt')
+            const restore = await staleOnce()
+            try {
+              await files.putDoc('real/deep/b.txt', 'written')
+            } finally {
+              restore()
+            }
+            expect(decode(await files.getDoc('real/deep/b.txt'))).toBe('written')
+          })
+
+          it('a delete of a file that was just replaced is made', async () => {
+            await files.getDoc('real/a.txt')
+            const restore = await staleOnce()
+            try {
+              await files.delete('real/deep/b.txt')
+            } finally {
+              restore()
+            }
+            expect(await files.stat('real/deep/b.txt')).toBeNull()
+          })
+        })
+
         it('permission denied is not-accessible, and a name too long is invalid-path', async () => {
           await files.getDoc('real/a.txt')
           const restore = await failing('EACCES')
@@ -625,6 +758,85 @@ describe.skipIf(!supported)('LocalFileOps reads of a tampered workspace', () => 
           expect(new Set(listed.map((entry) => entry.name)).size).toBe(3000)
           expect(listed.filter((entry) => entry.kind === 'directory')).toHaveLength(300)
           expect(listed.every((entry) => entry.path === `large/${entry.name}`)).toBe(true)
+        })
+
+        it('looks at entries the storage left unsaid several at a time, and settles each one', async () => {
+          fs.mkdirSync(path.join(space.root, 'unsaid'))
+          for (let i = 0; i < 200; i++) {
+            if (i % 10 === 0) fs.mkdirSync(path.join(space.root, 'unsaid', `d${i}`))
+            else fs.writeFileSync(path.join(space.root, 'unsaid', `f${i}`), '')
+          }
+          fs.symlinkSync('f1', path.join(space.root, 'unsaid', 'link'))
+          const { calls } = await workspaceConfinement()
+          // Taken before spying: read after, they would be the spies themselves.
+          const listFolder = calls!.listFolder.bind(calls)
+          const openAt = calls!.openAt.bind(calls)
+          const statAt = calls!.statAt?.bind(calls)
+          // The folder is held before the looks are counted: opening it is not a look at an entry.
+          await files.list('unsaid')
+          let inFlight = 0
+          let most = 0
+          const counted = async <Result>(look: () => Promise<Result>): Promise<Result> => {
+            most = Math.max(most, ++inFlight)
+            try {
+              await settle()
+              return await look()
+            } finally {
+              inFlight--
+            }
+          }
+          const spies: { mockRestore: () => void }[] = [
+            vi.spyOn(calls!, 'listFolder').mockImplementation(async (fd) => (await listFolder(fd)).map((entry) => ({ ...entry, kind: 'unknown' as const }))),
+            vi.spyOn(calls!, 'openAt').mockImplementation((...args) => counted(() => openAt(...args))),
+          ]
+          // Present on macOS only, so typed as optional: spied on through a type that says it is there.
+          if (statAt) spies.push(vi.spyOn(calls as unknown as { statAt: typeof statAt }, 'statAt').mockImplementation((...args) => counted(() => statAt(...args))))
+          try {
+            const listed = await files.list('unsaid')
+            expect(listed).toHaveLength(200)
+            expect(listed.filter((entry) => entry.kind === 'directory')).toHaveLength(20)
+            expect(listed.some((entry) => entry.name === 'link')).toBe(false)
+            expect(most).toBeGreaterThan(1)
+            expect(most).toBeLessThanOrEqual(32)
+          } finally {
+            for (const spy of spies) spy.mockRestore()
+          }
+        })
+
+        describe('the names that may be files', () => {
+          beforeEach(() => {
+            fs.mkdirSync(path.join(space.root, 'mixed', 'folder'), { recursive: true })
+            fs.writeFileSync(path.join(space.root, 'mixed', 'a.jsonl'), '')
+            fs.symlinkSync('a.jsonl', path.join(space.root, 'mixed', 'link.jsonl'))
+          })
+
+          it('are the regular files alone on storage that says what each entry is', async () => {
+            expect(await files.listPossibleFileNames('mixed')).toEqual(['a.jsonl'])
+          })
+
+          it('include every entry the storage left unsaid, and none of them is looked at', async () => {
+            const { calls } = await workspaceConfinement()
+            const listFolder = calls!.listFolder.bind(calls)
+            const unsaid = vi.spyOn(calls!, 'listFolder').mockImplementation(async (fd) => (await listFolder(fd)).map((entry) => ({ ...entry, kind: 'unknown' as const })))
+            // The folder is held before the looks are watched for: opening it is not a look at an entry.
+            await files.list('mixed')
+            const looks: { mock: { calls: unknown[][] }; mockRestore: () => void }[] = [vi.spyOn(calls!, 'openAt'), vi.spyOn(calls!, 'openBeneathKernel')]
+            // Present on macOS only, so typed as optional: spied on through a type that says it is there.
+            if (calls!.statAt) looks.push(vi.spyOn(calls as unknown as { statAt: (...args: unknown[]) => Promise<unknown> }, 'statAt'))
+            try {
+              expect((await files.listPossibleFileNames('mixed')).sort()).toEqual(['a.jsonl', 'folder', 'link.jsonl'])
+              const lookedAt = looks.flatMap((look) => look.mock.calls.map((call) => call[1]))
+              expect(lookedAt.filter((name) => ['a.jsonl', 'folder', 'link.jsonl'].includes(String(name)))).toEqual([])
+              // A full listing still settles each one: the link is left out, the folder is a folder.
+              expect((await files.list('mixed')).map((entry) => `${entry.name}:${entry.kind}`).sort()).toEqual(['a.jsonl:file', 'folder:directory'])
+            } finally {
+              for (const spy of [unsaid, ...looks]) spy.mockRestore()
+            }
+          })
+
+          it('answer as a listing does for a folder that is not there', async () => {
+            expect(await outcome(files.listPossibleFileNames('nowhere'))).toBe('error:not-found')
+          })
         })
       })
     })

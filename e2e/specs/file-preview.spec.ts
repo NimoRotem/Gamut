@@ -652,7 +652,7 @@ test.describe('File Preview', () => {
     // Without it the left group is wider and the label stage would pass a cutoff that
     // collapses the picker for those users.
     await page.route('**/api/voice/configured', (route) =>
-      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ configured: true, supportsTts: true }) }),
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ capabilities: { stt: true, tts: true, conversation: 'chained' } }) }),
     )
     // The app already loaded in beforeEach; reload so no cached voice status predates the route.
     await appPage.reload()

@@ -1,11 +1,13 @@
 import type { ApiAgent } from '@shared/lib/types/api'
 import { avatarSource, type AvatarSource } from './avatar-source'
+import { useAvatarAddons } from './avatar-addons'
+import type { AvatarAddon } from './avatar-addon-art'
 import { OrbAvatar, type AvatarMotionState } from './orb-avatar'
 
 export type { AvatarMotionState } from './orb-avatar'
 
-// Stable per-slug resting gaze: FNV-1a, then
-// MurmurHash3's finaliser, so similar slugs do not cluster their gaze angles.
+// FNV-1a followed by MurmurHash3's finaliser spreads similar slugs across
+// gaze angles and accessory variants.
 function hashSeed(seed: string): number {
   let h = 2166136261
   for (let i = 0; i < seed.length; i++) {
@@ -45,9 +47,16 @@ interface AvatarViewProps {
  * working, knocking while awaiting input, and so on). Decorative — status text
  * elsewhere carries the accessible status, since motion alone isn't one.
  */
-export function AgentAvatar({ agent, ...rest }: { agent: Pick<ApiAgent, 'slug' | 'avatar'> } & AvatarViewProps) {
+export function AgentAvatar({ agent, size = 20, ...rest }: {
+  agent: Pick<ApiAgent, 'slug' | 'avatar' | 'teamBrain' | 'teamBrainSettingUp'>
+} & AvatarViewProps) {
+  const { pack, enabled } = useAvatarAddons()
   if (!agent.avatar) return null
-  return <AvatarView source={avatarSource(agent.avatar)} restingPhi={orbRestingPhi(agent.slug)} {...rest} />
+  // The slug survives renames. Include the pack so agents that match this season can differ next time.
+  const addon = enabled && pack && size >= 28 && rest.showsFace !== false && !agent.teamBrain && !agent.teamBrainSettingUp
+    ? pack.variants[hashSeed(`${pack.id}:${agent.slug}`) % pack.variants.length]
+    : undefined
+  return <AvatarView source={avatarSource(agent.avatar)} restingPhi={orbRestingPhi(agent.slug)} size={size} addon={addon} {...rest} />
 }
 
 /** Draws an avatar source. */
@@ -56,7 +65,7 @@ export function AvatarView({
   restingPhi = -90,
   size = 20,
   ...rest
-}: { source: AvatarSource; restingPhi?: number } & AvatarViewProps) {
+}: { source: AvatarSource; restingPhi?: number; addon?: AvatarAddon } & AvatarViewProps) {
   return <OrbAvatar orb={source.orb} shape={source.shape} diameter={size} restingPhi={restingPhi} {...rest} />
 }
 

@@ -162,6 +162,7 @@ describe('getProviderCatalog', () => {
     ['gpt-6-astra', ['low', 'medium', 'high', 'xhigh', 'max']],
     ['gpt-6.2-sol', ['low', 'medium', 'high', 'xhigh', 'max']],
     ['gpt-6.2-astra', ['low', 'medium', 'high', 'xhigh', 'max']],
+    ['gpt-6.3-astra', ['low', 'medium', 'high', 'xhigh', 'max']],
     ['grok-4.7', ['low', 'medium', 'high', 'xhigh']],
     ['grok-4.6', ['low', 'medium', 'high', 'xhigh']],
     ['grok-4.5', ['low', 'medium', 'high']],
@@ -357,13 +358,20 @@ describe('getProviderCatalog', () => {
       pricing: { inputPerMtok: 8, outputPerMtok: 40, cacheReadPerMtok: 0.4 },
       contextWindow: 1_050_000,
     })
+    expect(catalog.find((m) => m.id === 'gpt-6.3-astra')).toMatchObject({
+      family: 'gpt-astra',
+      isLatest: true,
+      supportedSpeeds: ['normal', 'fast'],
+      pricing: { inputPerMtok: 8, outputPerMtok: 40, cacheReadPerMtok: 0.4 },
+      contextWindow: 1_050_000,
+    })
     // Each OpenAI tier is its own family, so each bare alias rides its own tier.
     const gptLatest = catalog.filter((m) => m.family?.startsWith('gpt-') && m.isLatest)
     expect(gptLatest.map((m) => [m.family, m.id])).toEqual([
       ['gpt-luna', 'gpt-6-luna'],
       ['gpt-terra', 'gpt-6.1-terra'],
       ['gpt-sol', 'gpt-6.2-sol'],
-      ['gpt-astra', 'gpt-6.2-astra'],
+      ['gpt-astra', 'gpt-6.3-astra'],
     ])
     // Grok rides the same Responses wire (xai-responses upstream); bare id only.
     expect(catalog.find((m) => m.id === 'grok-4.7')).toMatchObject({
@@ -690,6 +698,7 @@ describe('getModelContextWindow', () => {
     expect(await getModelContextWindow('gpt-6.1-terra', 'platform')).toBe(1_050_000)
     expect(await getModelContextWindow('gpt-6.2-sol', 'platform')).toBe(1_050_000)
     expect(await getModelContextWindow('gpt-6.2-astra', 'platform')).toBe(1_050_000)
+    expect(await getModelContextWindow('gpt-6.3-astra', 'platform')).toBe(1_050_000)
     expect(await getModelContextWindow('gpt-6-luna', 'platform')).toBe(1_050_000)
   })
 

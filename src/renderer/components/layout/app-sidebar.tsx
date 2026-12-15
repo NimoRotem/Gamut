@@ -41,6 +41,7 @@ import {
   useSidebar,
 } from '@renderer/components/ui/sidebar'
 import { Alert, AlertDescription } from '@renderer/components/ui/alert'
+import { DEFAULT_AGENT_MODEL_ANCHOR } from '@renderer/components/settings/settings-catalog'
 import {
   FirewallBlockedSidebarBanner,
   OfflineSidebarBanner,
@@ -1065,34 +1066,44 @@ function UserMenu({ onOpenSettings }: { onOpenSettings: () => void }) {
   )
 }
 
-/**
- * Shows API key warning only for admins (who can actually fix it).
- * Isolated to avoid calling useSettings() for non-admin users.
- */
-function ApiKeyWarning({ onOpenSettings }: { onOpenSettings: () => void }) {
+function ModelSetupWarning({ from }: { from: string }) {
   const { isAuthMode, isAdmin } = useUser()
   const showAdminInfo = !isAuthMode || isAdmin
   const { data: settings } = useSettings({ enabled: showAdminInfo })
-  const { data: modelSettings } = useModelSettings()
+  const { data: modelSettings, isLoading } = useModelSettings()
+  if (!showAdminInfo || isLoading) return null
+
+  const globalConnections = modelSettings?.connections?.filter(connection => connection.userId === null)
   const selectedConnection = modelSettings?.connections?.find(
     connection => connection.id === modelSettings.defaultSelection?.llmProviderId
   )
-
+  const hasConfiguredConnection = globalConnections?.some(connection => connection.isConfigured)
+  const missingDefault = !selectedConnection && hasConfiguredConnection
   const activeProviderId = settings?.llmProvider ?? 'anthropic'
-  const activeKeyStatus = selectedConnection ?? settings?.apiKeyStatus?.[activeProviderId as keyof typeof settings.apiKeyStatus]
-  if (!showAdminInfo || !activeKeyStatus || activeKeyStatus.isConfigured) return null
+  const legacyKeyStatus = settings?.apiKeyStatus?.[activeProviderId as keyof typeof settings.apiKeyStatus]
+  const missingKey = selectedConnection
+    ? !selectedConnection.isConfigured
+    : globalConnections?.length ? !hasConfiguredConnection : legacyKeyStatus?.isConfigured === false
+  if (!missingDefault && !missingKey) return null
 
   return (
     <div className="px-2 pb-2">
       <Alert
         variant="destructive"
-        className="py-2 cursor-pointer hover:bg-destructive/20 transition-colors"
-        onClick={onOpenSettings}
+        className="py-2 hover:bg-destructive/20 transition-colors"
       >
-        <AlertTriangle className="h-4 w-4" />
+        <AlertTriangle className="h-4 w-4" aria-hidden="true" />
         <AlertDescription className="text-xs">
-          No API key configured.{' '}
-          <span className="underline">Click to set up</span>
+          {missingDefault ? 'No default model selected' : 'No API key configured.'}{' '}
+          <AppLink
+            to="/settings/$tab"
+            params={{ tab: 'llm' }}
+            search={{ from }}
+            hash={missingDefault ? DEFAULT_AGENT_MODEL_ANCHOR : undefined}
+            className={cn('underline after:absolute after:inset-0', missingDefault && 'block')}
+          >
+            {missingDefault ? 'Choose a model' : 'Click to set up'}
+          </AppLink>
         </AlertDescription>
       </Alert>
     </div>
@@ -1845,7 +1856,7 @@ export function AppSidebar() {
               </SidebarBannerStack>
             )}
 
-            <ApiKeyWarning onOpenSettings={() => openSettings('llm')} />
+            <ModelSetupWarning from={locationHref} />
             <SidebarGroupContent>
               <SidebarMenu className="gap-0.5 pt-2 pb-0">
                 <SidebarMenuItem>

@@ -134,7 +134,10 @@ describe('PlatformSkillsetProvider archive cache (no-git path)', () => {
    * Build an in-memory tar.gz buffer from flat path → content pairs.
    * Mirrors the format Pierre's getArchiveStream produces.
    */
-  async function buildTarGz(files: Record<string, string>): Promise<Buffer> {
+  async function buildTarGz(
+    files: Record<string, string>,
+    options: { paths?: string[]; prefix?: string } = {},
+  ): Promise<Buffer> {
     const srcDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'tar-src-'))
     try {
       for (const [relPath, content] of Object.entries(files)) {
@@ -142,12 +145,11 @@ describe('PlatformSkillsetProvider archive cache (no-git path)', () => {
         await fs.promises.mkdir(path.dirname(full), { recursive: true })
         await fs.promises.writeFile(full, content, 'utf-8')
       }
-      const chunks: Buffer[] = []
-      const stream = tar.c({ gzip: true, cwd: srcDir }, Object.keys(files))
-      for await (const chunk of stream) {
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
-      }
-      return Buffer.concat(chunks)
+      const archive = tar.create(
+        { gzip: true, cwd: srcDir, prefix: options.prefix },
+        options.paths ?? Object.keys(files),
+      )
+      return Buffer.from(await new Response(archive).arrayBuffer())
     } finally {
       await fs.promises.rm(srcDir, { recursive: true, force: true })
     }
@@ -254,18 +256,10 @@ describe('PlatformSkillsetProvider archive cache (no-git path)', () => {
   })
 
   it('populateCache drops __MACOSX entries silently', async () => {
-    const srcDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'tar-macosx-'))
-    await fs.promises.mkdir(path.join(srcDir, '__MACOSX'), { recursive: true })
-    await fs.promises.writeFile(path.join(srcDir, '__MACOSX/._junk'), 'rsrc')
-    await fs.promises.writeFile(path.join(srcDir, 'index.json'), '{}')
-    const chunks: Buffer[] = []
-    const stream = tar.c({ gzip: true, cwd: srcDir }, ['__MACOSX', 'index.json'])
-    for await (const chunk of stream) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
-    }
-    await fs.promises.rm(srcDir, { recursive: true, force: true })
-
-    mockArchiveFetch(Buffer.concat(chunks))
+    mockArchiveFetch(await buildTarGz(
+      { '__MACOSX/._junk': 'rsrc', 'index.json': '{}' },
+      { paths: ['__MACOSX', 'index.json'] },
+    ))
     const destDir = path.join(tmpDir, 'cache')
 
     await expect(provider.populateCache(destDir, makeRef())).resolves.toBeUndefined()
@@ -274,31 +268,10 @@ describe('PlatformSkillsetProvider archive cache (no-git path)', () => {
   })
 
   it('populateCache rejects tar entries with path traversal', async () => {
-    // Hand-craft a tar where an entry has a `..` segment. tar.x with our
-    // filter + strict should drop it without writing outside cacheDir.
-    const srcDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'tar-evil-'))
-    await fs.promises.writeFile(path.join(srcDir, 'evil.txt'), 'evil')
-    const tarGz = await new Promise<Buffer>((resolve, reject) => {
-      const chunks: Buffer[] = []
-      const stream = tar.c(
-        {
-          gzip: true,
-          cwd: srcDir,
-          prefix: '../escape',
-        },
-        ['evil.txt'],
-      )
-      stream.on('data', (c: Buffer) => chunks.push(c))
-      stream.on('end', () => resolve(Buffer.concat(chunks)))
-      stream.on('error', reject)
-    })
-    await fs.promises.rm(srcDir, { recursive: true, force: true })
-
-    mockArchiveFetch(tarGz)
+    mockArchiveFetch(await buildTarGz({ 'evil.txt': 'evil' }, { prefix: '../escape' }))
     const destDir = path.join(tmpDir, 'cache')
 
-    // The tar.x filter drops `..` entries silently, so populateCache resolves
-    // successfully but the escape path must not have been written.
+    // The filter skips the entry and lets the rest of the archive finish.
     await expect(
       provider.populateCache(destDir, makeRef()),
     ).resolves.toBeUndefined()
@@ -317,6 +290,21 @@ describe('PlatformSkillsetProvider archive cache (no-git path)', () => {
     expect(JSON.parse(await fs.promises.readFile(path.join(destDir, 'index.json'), 'utf-8')))
       .toEqual({ fresh: true })
     expect(await provider.isCacheReady(destDir)).toBe(true)
+  })
+
+  it.each([
+    ['invalid tar data', async () => Buffer.from('incomplete archive')],
+    ['a missing gzip trailer', async () => (await buildTarGz({ 'index.json': '{"fresh":true}' })).subarray(0, -8)],
+  ] as const)('refreshCache keeps the previous cache with %s', async (_problem, makeInvalidArchive) => {
+    const destDir = path.join(tmpDir, 'cache')
+    mockArchiveFetch(await buildTarGz({ 'index.json': '{"previous":true}' }))
+    await provider.populateCache(destDir, makeRef())
+
+    mockArchiveFetch(await makeInvalidArchive())
+    await expect(provider.refreshCache(destDir, makeRef())).rejects.toThrow()
+
+    expect(await fs.promises.readFile(path.join(destDir, 'index.json'), 'utf-8')).toBe('{"previous":true}')
+    expect(await fs.promises.readdir(tmpDir)).toEqual(['cache'])
   })
 
   it('refreshCache preserves the existing cache when the swap fails (ELECTRON-4G)', async () => {

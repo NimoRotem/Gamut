@@ -89,6 +89,19 @@ rule.
 - **A failed call's error number is read first thing in its callback**, and a
   number the system does not define is not believed: the call is made again
   (`native-calls.ts`). macOS has been seen to answer that way.
+- **On network storage, a look at a handle can fail with `ESTALE`, and the
+  operation is made once more** (`stale-handle.ts`). A cloud workspace is
+  written by the agent's machine while the host reads it. When the agent
+  replaces a file, the host still knows the name as the old file for a few
+  seconds, and the storage answers "stale" for it. A call that names a path
+  never shows this, because the kernel looks the name up again by itself. An
+  open beneath the held root followed by a look at what was opened gets no
+  such help. So `LocalFileOps.inRoot` runs its operation a second time, and
+  whatever looks at an opened file does so inside that operation. A write is
+  made again only while nothing of it is under way. Node has no name for this
+  error: `fs.fstat` fails with `code: 'Unknown system error -116'`, so it is
+  recognised by number (`isStaleHandle`). An `ESTALE` that happens twice is
+  thrown, never answered as "nothing there".
 - **Tests run every case on each tier.** `forceWorkspaceConfinementTierForTests`
   lowers the tier (`walk`, and `walk` with the one-call shortcuts dropped), so
   the older path is exercised on a current machine.

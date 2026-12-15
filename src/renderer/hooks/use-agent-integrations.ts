@@ -13,6 +13,7 @@ import { integrationSetupMetadataSchema } from '@shared/lib/agent-integrations/s
 import type { PublicAgentIntegration } from '@shared/lib/agent-integrations/public'
 import { isSettling } from '@shared/lib/agent-integrations/presentation'
 import { apiFetch } from '@renderer/lib/api'
+import { isRetryableRequestError, readHttpError } from '@renderer/lib/http-error'
 import type { StoredRuntimeOptions } from '@shared/lib/container/runtime-options'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 
@@ -46,6 +47,7 @@ export const agentIntegrationKeys = {
   list: (agentSlug: string | null, status?: string) => [...agentIntegrationKeys.lists(agentSlug), status] as const,
   detail: (id: string | null) => ['chat-integration', id] as const,
   status: (id: string | null) => ['chat-integration-status', id] as const,
+  setupCheck: (id: string | null) => ['chat-integration-setup-check', id] as const,
   sessions: (integrationId: string | null) => ['chat-integration-sessions', integrationId] as const,
   access: (integrationId: string) => ['chat-integration-access', integrationId] as const,
   sessionOwner: (agentSlug: string, sessionId: string | null) => ['chat-integration-session-owner', agentSlug, sessionId] as const,
@@ -408,6 +410,38 @@ export function useAgentIntegrationSetup(agentSlug: string, provider: string, na
     },
     staleTime: 60_000,
     enabled,
+  })
+}
+
+/**
+ * While a setup waits on someone outside Gamut, asks the provider every few
+ * seconds while it is on screen; `refetch` asks now. The background pass keeps
+ * asking every 5 minutes once it is closed. A failed check is its answer, shown
+ * beside the button, not an app error: the server reports an outage once.
+ */
+export function useAgentIntegrationSetupCheck(id: string | null, enabled: boolean) {
+  const queryClient = useQueryClient()
+  return useQuery({
+    queryKey: agentIntegrationKeys.setupCheck(id),
+    queryFn: async (): Promise<{ error?: string; stop?: boolean }> => {
+      try {
+        const response = await apiFetch(`/api/agent-integrations/${id}/finish-setup`, { method: 'POST' })
+        if (!response.ok) throw await readHttpError(response, 'Could not check the setup')
+        const result: PublicAgentIntegration = await response.json()
+        queryClient.setQueryData(agentIntegrationKeys.detail(id), result)
+        if (result.hasCredentials) await Promise.all([
+          queryClient.invalidateQueries({ queryKey: agentIntegrationKeys.lists(result.agentSlug) }),
+          queryClient.invalidateQueries({ queryKey: agentIntegrationKeys.status(id) }),
+        ])
+        return {}
+      } catch (failure) {
+        return { error: failure instanceof Error ? failure.message : 'Could not check the setup', stop: !isRetryableRequestError(failure) }
+      }
+    },
+    enabled: !!id && enabled,
+    refetchInterval: query => query.state.data?.stop ? false : 10_000,
+    refetchIntervalInBackground: false,
+    retry: false,
   })
 }
 

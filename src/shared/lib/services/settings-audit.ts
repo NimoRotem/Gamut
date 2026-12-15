@@ -62,6 +62,7 @@ const SECTION_RULES: Array<[prefix: string, label: string]> = [
   ['apiKeys.openaiApiKey', 'Voice'],
   ['apiKeys.exaApiKey', 'Web Search'],
   ['apiKeys.ydcApiKey', 'Web Search'],
+  ['apiKeys.contextApiKey', 'Web Search'],
   ['apiKeys.tavilyApiKey', 'Web Search'],
   ['apiKeys.firecrawlApiKey', 'Web Search'],
   ['apiKeys.keenableApiKey', 'Web Search'],

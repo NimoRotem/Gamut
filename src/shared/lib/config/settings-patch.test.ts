@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AppSettings } from './settings'
+import { WEB_PROVIDER_KEYS, webProviderKey, type WebApiKeyProviderId } from '../web-provider/api-keys'
 import {
   applySettingsPatch,
   settingsPatchSchema,
@@ -56,7 +57,13 @@ function currentSettings(): AppSettings {
   }
 }
 
+function hasWebProviderKey(id: WebApiKeyProviderId, settings: AppSettings) {
+  const key = webProviderKey(id)
+  return !!key && !!settings.apiKeys?.[key.field]
+}
+
 const applyContext: SettingsApplyContext = {
+  hasWebProviderKey,
   now: new Date('2026-08-03T12:34:56.000Z'),
   getProviderDefaultModels: vi.fn(() => ({
     summarizerModel: 'new-haiku',
@@ -67,6 +74,7 @@ const applyContext: SettingsApplyContext = {
 }
 
 const transitionContext: SettingsTransitionContext = {
+  hasWebProviderKey,
   hasRunningAgents: false,
   hostTotalMemoryBytes: 64 * 1024 ** 3,
   supportsCustomAgentImage: (runner) => runner !== 'lambda-microvm',
@@ -124,6 +132,23 @@ describe('settingsPatchSchema', () => {
 })
 
 describe('applySettingsPatch', () => {
+  it('applies Platform defaults on setup but preserves explicit routing on reconnect', () => {
+    const defaults = { llmProvider: 'platform', voice: { defaultRouting: { stt: 'platform', tts: 'platform', conversation: 'platform' } } } as const
+    const setup = applySettingsPatch(currentSettings(), defaults, applyContext)
+    expect(setup.voice?.routing).toEqual({ stt: 'platform', tts: 'platform', conversation: 'platform' })
+    const edited = applySettingsPatch(setup, { voice: { routing: { stt: 'deepgram', tts: null } } }, applyContext)
+    const reconnected = applySettingsPatch(edited, defaults, applyContext)
+    expect(reconnected.voice?.routing).toEqual({ stt: 'deepgram', tts: null, conversation: 'platform' })
+    // A deliberate Off is a choice too.
+    const off = applySettingsPatch(currentSettings(), { voice: { routing: { stt: null, tts: null, conversation: null } } }, applyContext)
+    expect(applySettingsPatch(off, defaults, applyContext).voice?.routing).toEqual({ stt: null, tts: null, conversation: null })
+  })
+
+  it('refuses the single-provider voice write that predates routing', () => {
+    expect(settingsPatchSchema.safeParse({ voice: { sttProvider: 'deepgram' } }).success).toBe(false)
+    expect(settingsPatchSchema.safeParse({ voice: { ttsVoice: 'aura-2-luna-en' } }).success).toBe(false)
+  })
+
   it('deep-merges container limits while preserving unrelated runtime settings', () => {
     const before = currentSettings()
     const after = applySettingsPatch(
@@ -232,6 +257,29 @@ describe('validateSettingsTransition', () => {
       context: { ...transitionContext, ...context },
     })
   }
+
+  it.each(WEB_PROVIDER_KEYS)('uses the declared key policy for $id', ({ id, field, requiresApiKey }) => {
+    const before = currentSettings()
+    const problems = problemsFor(before, { webProvider: id })
+    expect(problems.map(p => p.status)).toEqual(requiresApiKey ? [400] : [])
+
+    const setup = { webProvider: id, apiKeys: { [field]: 'fixture' } }
+    expect(problemsFor(before, setup)).toEqual([])
+    const active = applySettingsPatch(before, parsePatch(setup), applyContext)
+    const cleared = applySettingsPatch(active, parsePatch({ apiKeys: { [field]: '' } }), applyContext)
+    expect(cleared.webProvider).toBe(requiresApiKey ? undefined : id)
+    expect(active.webProvider).toBe(id)
+  })
+
+  it('keeps a pin with missing credentials through unrelated edits and respects an explicit replacement', () => {
+    const before: AppSettings = { ...currentSettings(), webProvider: 'context' }
+    const unrelated = { apiKeys: { exaApiKey: '' } }
+    expect(problemsFor(before, unrelated)).toEqual([])
+    expect(applySettingsPatch(before, unrelated, applyContext).webProvider).toBe('context')
+    const remove = { apiKeys: { contextApiKey: '' } }
+    expect(problemsFor(before, { ...remove, webProvider: 'context' })).toMatchObject([{ status: 400 }])
+    expect(applySettingsPatch(before, { ...remove, webProvider: 'native' }, applyContext).webProvider).toBe('native')
+  })
 
   it('allows an unchanged merged resource limit while agents are running', () => {
     expect(

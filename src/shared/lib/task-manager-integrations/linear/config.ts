@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { integrationRelayConfigShape } from '../../agent-integrations/transport'
+import { integrationMcpToolsSchema } from '../../mcp/connection-schema'
 
 export const LINEAR_SCOPES = ['read', 'write', 'app:mentionable', 'app:assignable'] as const
 export const linearIdentitySchema = z.object({
@@ -10,7 +11,6 @@ export const linearTokensSchema = z.object({
   accessToken: z.string().min(1), refreshToken: z.string().min(1),
   expiresAt: z.number().finite().positive(), scope: z.string(),
 })
-export const linearMcpToolsSchema = z.array(z.object({ name: z.string(), description: z.string().optional(), inputSchema: z.record(z.string(), z.unknown()).optional() }))
 export const MAX_LINEAR_PARTICIPATION = 1000
 export const linearParticipationSchema = z.object({
   workspaceId: z.string(), appUserId: z.string(),
@@ -25,7 +25,7 @@ export const linearConfigSchema = z.object({
   authorizedAt: z.number().optional(),
   authorizationVersion: z.string().optional(),
   oauth: z.object({ stateHash: z.string(), verifier: z.string(), expiresAt: z.number(), claimed: z.boolean().optional() }).optional(),
-  mcp: z.object({ available: z.boolean(), checkedAt: z.number(), tools: linearMcpToolsSchema.optional() }).optional(),
+  mcp: z.object({ available: z.boolean(), checkedAt: z.number(), tools: integrationMcpToolsSchema.optional() }).optional(),
   runOnStatusChange: z.boolean().default(false),
   participation: linearParticipationSchema.optional(),
   /** Present once webhooks are set up; then the relay is used whenever the host has one. */

@@ -27,6 +27,7 @@ If the page the provider sends your browser back to does not load (an error page
       if (result.status === 'continue' && result.url) {
         return textResult(`One more step: open this link in your browser and finish there:\n${result.url}\n\n${finishing(integration_id)}`)
       }
+      if (result.status === 'waiting') return textResult('Waiting for an owner of the account to approve. Gamut connects it on its own once they do.')
       return textResult(`Authorization complete. Integration status: ${result.status}.`)
     } catch (error) {
       return textResult(`Failed to authorize the integration: ${error instanceof XAgentError ? error.message : String(error)}`, true)
