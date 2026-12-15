@@ -518,6 +518,8 @@ export interface ActivityStatusFlags {
   isThinking?: boolean
   /** activeForm of the in-progress todo — replaces "Working..." as the label. */
   activeForm?: string | null
+  /** Between turns, the agents the session waits on. */
+  waitingFor?: string[]
 }
 
 /** One precedence order for both the label and its matching orb animation. */
@@ -527,6 +529,7 @@ export function deriveActivityStatus({
   apiRetry,
   isThinking,
   activeForm,
+  waitingFor,
 }: ActivityStatusFlags): { statusText: string; orbState: ActivityOrbState } {
   if (isAwaitingInput) return { statusText: 'Waiting for input...', orbState: 'waiting' }
   if (isCompacting) return { statusText: 'Compacting...', orbState: 'compacting' }
@@ -537,6 +540,7 @@ export function deriveActivityStatus({
     }
   }
   if (isThinking) return { statusText: 'Thinking...', orbState: 'working' }
+  if (waitingFor?.length) return { statusText: `Waiting for ${[...new Set(waitingFor)].join(', ')}`, orbState: 'working' }
   return { statusText: activeForm || 'Working...', orbState: 'working' }
 }
 

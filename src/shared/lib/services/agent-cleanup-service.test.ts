@@ -43,6 +43,7 @@ vi.mock('../agent-integrations/agent-integration-manager', () => ({ agentIntegra
 vi.mock('../error-reporting', () => ({ captureException: vi.fn(), addErrorBreadcrumb: vi.fn() }))
 import { createAgentIntegration, getAgentIntegration } from './agent-integration-service'
 import { cleanupAgentData } from './agent-cleanup-service'
+import { sessionWaits } from '@shared/lib/session-waits'
 import { getSettings, mutateSettings } from '../config/settings'
 
 const AGENT_SLUG = 'test-agent'
@@ -544,6 +545,20 @@ describe('agent-cleanup-service', () => {
 
       const agentPermissions = (await getSettings()).computerUse?.agentPermissions ?? {}
       expect(Object.keys(agentPermissions)).toEqual([OTHER_AGENT_SLUG])
+    })
+
+    it('deletes the waits its sessions hold with its other rows, all or none', async () => {
+      await sessionWaits.open({ waiter: { type: 'session', agentSlug: AGENT_SLUG, sessionId: 's1' }, on: { kind: 'agent-session', agentSlug: OTHER_AGENT_SLUG, sessionId: 'o1' }, since: 0, cardsBefore: [], noted: [] })
+      // One delete in the batch fails: nothing it holds is removed, the waits included.
+      insertChatIntegration('ci-1', AGENT_SLUG)
+      testSqlite.exec(`CREATE TRIGGER fail_delete BEFORE DELETE ON chat_integrations BEGIN SELECT RAISE(ABORT, 'boom'); END`)
+      await expect(cleanupAgentData(AGENT_SLUG)).rejects.toThrow()
+      await backgroundSettled()
+      expect(testDb.select().from(schema.sessionWaits).all()).toHaveLength(1)
+
+      testSqlite.exec('DROP TRIGGER fail_delete')
+      await cleanupAgentData(AGENT_SLUG)
+      expect(testDb.select().from(schema.sessionWaits).all()).toEqual([])
     })
 
     it('is a no-op for an agent with no peripherals', async () => {

@@ -11,6 +11,7 @@ import xAgentConnections from './routes/x-agent-connections'
 import xAgentMeetings from './routes/x-agent-meetings'
 import xAgentSessions from './routes/x-agent-sessions'
 import xAgentDecide from './routes/x-agent-decide'
+import xAgentSkills from './routes/x-agent-skills'
 import webSearch from './routes/web-search'
 import volumes from './routes/volumes'
 import volumeDefinitions from './routes/volume-definitions'
@@ -49,6 +50,7 @@ import runtimeStatusRouter from './routes/runtime-status'
 import webhookRelayRouter from './routes/webhook-relay'
 import firewallRouter from './routes/firewall'
 import voiceRouter from './routes/voice'
+import voiceConnectionsRouter from './routes/voice-connections'
 import llmRouter from './routes/llm'
 import llmRuntimeRouter from './routes/llm-runtime'
 import llmConnectionsRouter from './routes/llm-connections'
@@ -206,7 +208,6 @@ if (isAuthMode()) {
     return c.json({
       signupMode: authSettings.signupMode,
       allowLocalAuth: authSettings.allowLocalAuth,
-      allowSocialAuth: authSettings.allowSocialAuth,
       providers: publicProviders,
       passwordMinLength: authSettings.passwordMinLength,
       passwordRequireComplexity: authSettings.passwordRequireComplexity,
@@ -257,6 +258,7 @@ app.route('/api/x-agent/meetings', xAgentMeetings)
 app.route('/api/x-agent/rules', xAgentRules)
 app.route('/api/x-agent/sessions', xAgentSessions)
 app.route('/api/x-agent/decide', xAgentDecide)
+app.route('/api/x-agent/skills', xAgentSkills)
 app.route('/api/web-search', webSearch)
 app.route('/api/web-fetch', webFetch)
 app.route('/api/connected-accounts', connectedAccounts)
@@ -312,10 +314,12 @@ if (isAuthMode()) {
   app.route('/auth', platformSsoStart)
 }
 app.route('/api/voice/agents/:id/sessions/:sessionId/transcripts', voiceTranscripts)
+app.route('/api/voice/connections', voiceConnectionsRouter)
 app.route('/api/voice', voiceRouter)
 // Legacy prefix: the polyfill is cached for an hour in browsers and fetches
 // its token from the prefix it was built with, and third-party dashboards
-// may have the old paths baked in. Same router, same handlers.
+// may have the old paths baked in, and the watch app reads /api/stt/configured
+// (its fields: `voice/mobile-compat.ts`). Same router, same handlers.
 app.route('/api/stt', voiceRouter)
 app.route('/api/llm', llmRouter)
 app.route('/api/llm-runtime', llmRuntimeRouter)

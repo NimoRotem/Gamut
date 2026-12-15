@@ -205,10 +205,11 @@ export interface UpdateSettingsError {
   status: number
 }
 
-export function useUpdateSettings() {
+export function useUpdateSettings(options?: { scope: { id: string } }) {
   const queryClient = useQueryClient()
 
   return useMutation<GlobalSettingsResponse, UpdateSettingsError, UpdateSettingsParams>({
+    scope: options?.scope,
     mutationFn: async (data) => {
       const res = await apiFetch('/api/settings?runningAgents=omit', {
         method: 'PUT',
@@ -230,6 +231,8 @@ export function useUpdateSettings() {
       // Voice provider / key / default voice live in these settings, and the
       // speaker buttons and Voice tab gate on the derived status.
       queryClient.invalidateQueries({ queryKey: ['voice-configured'] })
+      // The personal settings response projects the active connection's voice.
+      if (patch.voice) queryClient.invalidateQueries({ queryKey: ['user-settings'] })
     },
   })
 }

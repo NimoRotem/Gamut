@@ -647,9 +647,8 @@ export class ClaudeCodeProcess extends EventEmitter {
   private capabilityPolicies: AgentCapabilityPolicies | undefined;
   // Connection metadata is mutable at runtime when Agent Settings changes.
   // The SDK snapshots MCP servers, allowed tool patterns, and the system prompt
-  // when query() is created. A connected-accounts change must therefore
-  // refresh a stale query before the next message is delivered; a remote-MCP
-  // change is pushed into the live query instead (see applyRemoteMcpServers).
+  // when query() is created. An idle send can rebuild the query with current
+  // accounts. A queued send gets the current list through UserPromptSubmit.
   private connectedAccountsSnapshot = '';
   // Drives change in a running container. A query keeps the drive list its prompt had, and a note carries the change.
   // Taken when the query is built: the prompt is also rendered without a new query (a runtime adopted on every send).
@@ -1161,7 +1160,9 @@ export class ClaudeCodeProcess extends EventEmitter {
     const remoteMcpConfigs = this.buildRemoteMcpServers();
     const remoteMcpToolPatterns = Object.keys(remoteMcpConfigs).map(name => `mcp__${name}__*`);
     this.drivesSeen = drivesSeen();
-    this.connectedAccountsSnapshot = connectedAccountsSnapshot();
+    const accountsAtLaunch = connectedAccountsSnapshot();
+    this.connectedAccountsSnapshot = accountsAtLaunch;
+    let lastAccountsInContext = accountsAtLaunch;
     this.remoteMcpsSnapshot = remoteMcpsSnapshot();
 
     // Browser tools are bound per-session via a getter read on every request:
@@ -1551,12 +1552,30 @@ export class ClaudeCodeProcess extends EventEmitter {
         return { behavior: 'allow' as const, updatedInput: toolInput };
       },
       hooks: {
-        // The transcript the CLI hands the hook does not yet hold this prompt,
-        // so its newest entry is the end of the previous exchange.
         UserPromptSubmit: [
           {
             hooks: [
               async (input) => {
+                if (input.agent_id) return {};
+                // Idle sends refresh the startup prompt. The SDK also calls
+                // this hook when it picks up a queued message, including a
+                // message folded into the running turn. Silent appends
+                // produce no prompt and never call this hook.
+                const accounts = connectedAccountsSnapshot();
+                if (accounts === accountsAtLaunch && accounts === lastAccountsInContext) return {};
+                lastAccountsInContext = accounts;
+                const lines = connectedAccountGroups().flatMap(({ displayNameJson, entries }) =>
+                  entries.map(({ nameJson, id, status }) =>
+                    `- ${displayNameJson}: ${nameJson} (ID: ${JSON.stringify(id)}, status: ${status})`));
+                const additionalContext = [
+                  'This is the current list of assigned personal OAuth accounts. Use it in place of older lists.',
+                  ...(lines.length > 0 ? lines : ['No personal OAuth accounts are assigned.']),
+                  'Use the listed IDs for proxy calls. Scripts can read the current CONNECTED_ACCOUNTS value from /workspace/.env.',
+                ].join('\n');
+                return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit' as const, additionalContext } };
+              },
+              async (input) => {
+                // The CLI has yet to append this prompt when it calls the hook.
                 const note = await elapsedTimeNote(input.transcript_path);
                 if (!note) return {};
                 return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit' as const, additionalContext: note } };
@@ -1995,6 +2014,8 @@ export class ClaudeCodeProcess extends EventEmitter {
       if (generation === this.queryGeneration) {
         this.isProcessing = false;
         this.isReady = false;
+        // The query's state ended with it: a late joiner must not hear its turn still runs.
+        this.lastSessionState = null;
       }
       this.emit('exit', 0);
     }
@@ -2037,6 +2058,12 @@ export class ClaudeCodeProcess extends EventEmitter {
   }
 
   private async sendMessageNow(content: string, uuid?: UUID, options?: SendOptions): Promise<void> {
+    const shouldQuery = options?.shouldQuery;
+    if (shouldQuery === false && !this.isCold()) {
+      this.enqueueUserMessage(content, uuid, shouldQuery);
+      return;
+    }
+
     const nextRuntime = options?.llmRuntime ?? (this.requiresConnectionRuntime && !this.llmRuntime
       ? await resolveSessionRuntime(this.sessionId) : undefined);
     const connectionChanged = nextRuntime !== undefined && (
@@ -2056,7 +2083,12 @@ export class ClaudeCodeProcess extends EventEmitter {
     const effort = options?.effort;
     const speed = options?.speed;
     const model = nextRuntime?.model ?? options?.model;
-    const connectedAccountsChanged =
+    // A result can be followed immediately by queued work. Wait for CLI
+    // idle, or a query that has yet to take a message, before reconfiguring.
+    const idle = this.lastSessionState === 'idle'
+      ? this.foregroundTurnEnded
+      : this.lastSessionState === null && this.pendingSends === 0;
+    const connectedAccountsChanged = shouldQuery !== false && idle &&
       connectedAccountsSnapshot() !== this.connectedAccountsSnapshot;
     const remoteMcpsChanged = remoteMcpsSnapshot() !== this.remoteMcpsSnapshot;
     // Absent means an older host that never sends it: keep what we have.
@@ -2169,8 +2201,7 @@ export class ClaudeCodeProcess extends EventEmitter {
       // baked at query creation. The new model (if also changed) is picked up by
       // the same restart. A capability block boundary flip re-queries for the
       // same reason: the tool lists and system prompt only apply at query
-      // creation — and so does a connected-accounts change, which reaches the
-      // model through the prompt alone.
+      // creation. For an idle send, rebuild that prompt if accounts changed.
       const reasons: string[] = [];
       if (connectionChanged) reasons.push('LLM provider configuration changed');
       if (effortChanged) reasons.push(`effort ${currentEffort} -> ${effort}`);
@@ -2242,6 +2273,10 @@ export class ClaudeCodeProcess extends EventEmitter {
       await this.waitForRemoteMcpsReady();
     }
 
+    this.enqueueUserMessage(content, uuid, shouldQuery);
+  }
+
+  private enqueueUserMessage(content: string, uuid: UUID | undefined, shouldQuery: boolean | undefined): void {
     // An unsupported built-in reaches the model as the user typed it: the CLI
     // runs no slash command in a client-composed turn. Such a turn also skips
     // the CLI's turn-start context (nested CLAUDE.md, skill listing), which
@@ -2250,7 +2285,6 @@ export class ClaudeCodeProcess extends EventEmitter {
       isUnsupportedCommand(content, unsupportedBuiltinCommands(this.cliCommands, this.runnableCommandNames));
 
     // Create SDK user message format
-    const shouldQuery = options?.shouldQuery;
     const message: SDKUserMessage = {
       type: 'user',
       session_id: this.claudeSessionId || this.sessionId,
@@ -2568,11 +2602,24 @@ export class ClaudeCodeProcess extends EventEmitter {
    * without a replay the host never learns the turn ended and shows the
    * session as working forever.
    *
-   * Only replays when the session is currently idle (a running turn will
-   * deliver its own frames live), and marks every frame `replayed: true` so
-   * the host can ignore the catch-up when it already saw the live copies.
+   * Only replays the turn's end when the session is currently idle (a
+   * running turn will deliver its own frames live). A turn still running,
+   * or held on the user, replays as running instead, so a host that lost
+   * track of it (restarted mid-turn) does not read it as idle until its next
+   * frame. Every frame is
+   * marked `replayed: true` so the host can ignore the catch-up when it
+   * already saw the live copies.
    */
   getLateJoinReplay(): unknown[] {
+    if (this.lastSessionState !== null && this.lastSessionState !== 'idle') {
+      return [{
+        type: 'system',
+        subtype: 'session_state_changed',
+        state: 'running',
+        session_id: this.claudeSessionId || this.sessionId,
+        replayed: true,
+      }];
+    }
     if (this.lastSessionState !== 'idle' || !this.lastResultMessage) {
       return [];
     }

@@ -477,7 +477,7 @@ function createSessionOps(
       state.runtime().noteSessionActivity()
       live.markIdle(sessionId)
     },
-    stopTask: async (sessionId, taskId) => (await client()).stopTask(sessionId, taskId),
+    stopTask: (sessionId, taskId) => delivery.stopTask(sessionId, taskId),
     contextBreakdown: (sessionId, refresh) => readSessionContext(store, sessionId, refresh, async () => {
       if (state.runtime().getCachedInfo().status !== 'running') return { breakdown: null }
       return (await client()).getContextBreakdown(sessionId)

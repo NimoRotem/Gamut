@@ -61,16 +61,28 @@ describe('workspace entry operations', () => {
       .rejects.toMatchObject<Partial<WorkspaceEntryOperationError>>({ status: 400 });
   });
 
-  it('rejects leaf symlinks instead of mutating their targets', async () => {
+  it('deletes a leaf link to a file as a link and keeps its target', async () => {
     if (process.platform === 'win32') return;
     const targetPath = path.join(workspaceRoot, 'reports', 'notes.md');
     const linkPath = path.join(workspaceRoot, 'reports', 'linked.md');
     await fs.promises.symlink(targetPath, linkPath);
 
-    await expect(deleteWorkspaceEntry({
-      path: '/workspace/reports/linked.md',
-      type: 'file',
-    }, workspaceRoot)).rejects.toMatchObject<Partial<WorkspaceEntryOperationError>>({ status: 404 });
+    await deleteWorkspaceEntry({ path: '/workspace/reports/linked.md', type: 'file' }, workspaceRoot);
+
+    await expect(fs.promises.lstat(linkPath)).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(fs.promises.readFile(targetPath, 'utf8')).resolves.toBe('notes');
+  });
+
+  // The Cloudflare host asks for the kind through the link, so a link to a folder arrives as a directory.
+  it('deletes a leaf link to a folder as a link and keeps the folder', async () => {
+    if (process.platform === 'win32') return;
+    const linkPath = path.join(workspaceRoot, 'linked-drafts');
+    await fs.promises.symlink(path.join('reports', 'drafts'), linkPath);
+
+    await deleteWorkspaceEntry({ path: '/workspace/linked-drafts', type: 'directory' }, workspaceRoot);
+
+    await expect(fs.promises.lstat(linkPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.promises.readFile(path.join(workspaceRoot, 'reports', 'drafts', 'old.md'), 'utf8'))
+      .resolves.toBe('draft');
   });
 });

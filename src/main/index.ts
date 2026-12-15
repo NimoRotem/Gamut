@@ -65,6 +65,7 @@ import {
 import { getPlatformBaseUrl, getPlatformCallbackUri } from '@shared/lib/platform-auth/config'
 import { osNotificationOptions, reviewIdOf, reviewNotificationId } from './os-notification-options'
 import { areOsNotificationsBlocked } from './notification-authorization'
+import { getBlockedMicrophonePermission, openMicrophoneSettings } from './microphone-permissions'
 import { probeNowPlaying, pauseNowPlaying, resumeNowPlaying, releaseAllNowPlaying, watchNowPlayingHolder } from './music-control'
 import { APPLE_PASSWORDS_CHROME_EXTENSION_URL } from '@shared/lib/credentials/apple-passwords-links'
 
@@ -140,6 +141,8 @@ import api from '../api'
 import { openDatabase } from '@shared/lib/db'
 import { initializeLocalAppState } from '@shared/lib/app-state'
 import { containerHost as containers, initializeAgentActors } from '@shared/lib/agent-actor'
+import { installVoiceWorkerLauncher } from '@shared/lib/voice/local/worker-host'
+import { electronVoiceWorkerLauncher } from './voice-worker-launcher'
 import { LocalAgentActor } from '@shared/lib/agent-actor/local-agent-actor'
 import { localHostPort as host } from '@shared/lib/host/local-host-port'
 import { installDesktopKeyManager } from './keys/install-desktop-key-manager'
@@ -580,6 +583,9 @@ ipcMain.on('renderer-painted', (event) => {
 ipcMain.handle('open-external', async (_event, url: string) => {
   await safeOpenExternalFromApp(url)
 })
+
+ipcMain.handle('get-blocked-microphone-permission', () => getBlockedMicrophonePermission())
+ipcMain.handle('open-microphone-settings', () => openMicrophoneSettings())
 
 // The Gamut sign-in in a sheet on the app's window (ASWebAuthenticationSession),
 // which the Mac App Store build uses instead of the default browser. Only the
@@ -1646,6 +1652,8 @@ async function startApp() {
   await initializeLocalAppState()
   // Then the agents: each one's actor runs in this process.
   initializeAgentActors((slug) => new LocalAgentActor(slug, { containers, host }))
+  // The Local voice provider's worker runs as a utility process here, forked elsewhere.
+  installVoiceWorkerLauncher(electronVoiceWorkerLauncher)
 
   // Key custody next, before the API serves anything: the vault seals through
   // it, and it checks a key against the sealed data (so after the database).

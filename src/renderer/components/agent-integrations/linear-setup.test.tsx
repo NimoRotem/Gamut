@@ -361,3 +361,15 @@ describe('Linear relay reconnection', () => {
     expect(JSON.parse(creates()[0][1].body).name).toBe('Issue Helper')
   })
 })
+
+it('resumes a setup whose keys were saved at the keys step, without creating another', async () => {
+  current = integration('reconnect_needed')
+  render(<Dialog open><DialogContent><LinearSetupForm agentSlug="a" onClose={onClose} integration={current} /></DialogContent></Dialog>, { wrapper })
+  expect(screen.getByTestId('integration-setup-step')).toHaveAttribute('data-step', '2')
+  expect(screen.getByRole('button', { name: 'Edit keys' })).toBeVisible()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Connect' })).toBeEnabled())
+  fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+  await waitFor(() => expect(authorizationCount).toBe(1))
+  expect(mocks.request).toHaveBeenCalledWith('/api/agent-integrations/int-1/authorize', expect.anything())
+  expect(creates()).toHaveLength(0)
+})

@@ -1,6 +1,6 @@
 import { queryOptions } from '@tanstack/react-query'
 import { apiFetch, apiJson } from '@renderer/lib/api'
-import type { ApiAgent } from '@shared/lib/types/api'
+import type { ApiAgent, ApiSession } from '@shared/lib/types/api'
 
 /**
  * Shared TanStack Query options consumed by route loaders and data hooks.
@@ -72,5 +72,5 @@ export const agentQuery = (slug: string) =>
 export const sessionQuery = (agentSlug: string, id: string) =>
   queryOptions({
     queryKey: ['session', id, agentSlug],
-    queryFn: () => apiJson(`/api/agents/${agentSlug}/sessions/${id}`),
+    queryFn: () => apiJson<ApiSession>(`/api/agents/${agentSlug}/sessions/${id}`),
   })

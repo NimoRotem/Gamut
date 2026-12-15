@@ -4,6 +4,7 @@ import { DialogProvider } from '@renderer/context/dialog-context'
 import { ModelAvailabilityActionProvider } from '@renderer/context/model-availability-action-context'
 import { UpdateStatusProvider } from '@renderer/context/update-status-context'
 import { UpdateToastNotifier } from '@renderer/components/update-toast-notifier'
+import { AvatarAddonsProvider } from '@renderer/components/agents/agent-avatar/avatar-addons'
 import { AppSidebar } from '@renderer/components/layout/app-sidebar'
 import { WindowControls } from '@renderer/components/layout/window-controls'
 import { ContainerSetupHandler } from '@renderer/components/settings/container-setup-handler'
@@ -187,20 +188,22 @@ function RootLayoutContent() {
             <ContainerSetupHandler />
             <WindowControls />
             <UpdateToastNotifier />
-            {/* Rendered here (inside the router) so it can use useNavigate. */}
-            <SearchDialogMount />
-            {/* Above the wizard ternary: the wizard replaces the outlet, so a
-                consumer inside the outlet may never commit an effect. */}
-            {/* Not on the consent page: an OAuth request carries `prompt=consent`,
-                which is not the signup handoff's `?prompt=` and must not be read as one. */}
-            {!standalone && <SignupHandoffConsumer />}
-            {wizardOpen && !standalone ? (
-              <Suspense fallback={null}>
-                <GettingStartedWizard agentOnly={wizardAgentOnly} onClose={() => setWizardOpen(false)} />
-              </Suspense>
-            ) : (
-              <Outlet />
-            )}
+            <AvatarAddonsProvider enabled={userSettings?.avatarAddonsEnabled}>
+              {/* Rendered here (inside the router) so it can use useNavigate. */}
+              <SearchDialogMount />
+              {/* Above the wizard ternary: the wizard replaces the outlet, so a
+                  consumer inside the outlet may never commit an effect. */}
+              {/* Not on the consent page: an OAuth request carries `prompt=consent`,
+                  which is not the signup handoff's `?prompt=` and must not be read as one. */}
+              {!standalone && <SignupHandoffConsumer />}
+              {wizardOpen && !standalone ? (
+                <Suspense fallback={null}>
+                  <GettingStartedWizard agentOnly={wizardAgentOnly} onClose={() => setWizardOpen(false)} />
+                </Suspense>
+              ) : (
+                <Outlet />
+              )}
+            </AvatarAddonsProvider>
           </OnboardingProvider>
         </UpdateStatusProvider>
       </ModelAvailabilityActionProvider>

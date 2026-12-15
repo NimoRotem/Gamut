@@ -519,6 +519,12 @@ class ReadAloudController {
     if (stream.ended) player.end()
   }
 
+  /** Do not send queued text or reuse a socket token after a connection change. */
+  resetConnection(): void {
+    this.stop()
+    this.dropCredentials()
+  }
+
   private dropCredentials(): void {
     this.credentials = null
     this.credentialsGeneration++

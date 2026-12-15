@@ -12,6 +12,7 @@ import { background } from '@shared/lib/background'
 import type { ContainerRuntime } from '@shared/lib/container/container-runtime'
 import { MessageNotAcceptedError } from '@shared/lib/container/message-dispatch-error'
 import type { ContainerClient, ContainerSession, SendMessageOptions, SendMessageResult } from '@shared/lib/container/types'
+import { captureException } from '@shared/lib/error-reporting'
 import { sessionMetadataHolds } from '@shared/lib/services/session-metadata-holds'
 import type { SessionMetadata } from '@shared/lib/types/agent'
 import { DeliveryError, StartError, type DeliveryErrorCode } from './delivery-errors'
@@ -27,6 +28,7 @@ import type {
   StartSessionRequest,
   StopSessionOptions,
   StopSessionResult,
+  StopSessionTaskResult,
   UserMessageEcho,
 } from './types'
 
@@ -38,6 +40,7 @@ export interface SessionDelivery {
   start(request: StartSessionRequest): Promise<ContainerSession>
   attach(sessionId: string, options?: { metadata?: SessionMetadata | null; replayTerminal?: boolean }): Promise<void>
   stop(sessionId: string, options: StopSessionOptions): Promise<StopSessionResult>
+  stopTask(sessionId: string, taskId: string): Promise<StopSessionTaskResult>
 }
 
 /** What the multi-step session ops call outside the live sessions, handed in so their test can stand in for each. */
@@ -171,7 +174,7 @@ export function createSessionDelivery(
       if (request.cancelAwaiting) await live.cancelAwaitingInput(sessionId)
       // Decided with the mark, nothing awaited between: a turn that started
       // while this send waited its turn, or that the attach revealed, counts.
-      const mark = live.markSending(sessionId)
+      const mark = request.keepOpenRequests ? live.markSending(sessionId, { keepOpenRequests: true }) : live.markSending(sessionId)
       // A message joining a running turn must not carry the runtime: the
       // container treats a change as an interrupt and restart of the turn.
       if (mark.queued) {
@@ -336,14 +339,25 @@ export function createSessionDelivery(
     return session
   }
 
+  const stopWaits = (sessionId: string, waitId?: string) =>
+    deps.host.call('stopSessionWaits', { agentSlug: slug, sessionId, ...(waitId !== undefined && { waitId }) })
+
   const stop: SessionDelivery['stop'] = async (sessionId, options) => {
     if (options.ifActive && !live.isActive(sessionId)) {
       return { path: 'skipped-idle', interrupted: false, processKept: false, escalated: false }
     }
+    if (options.scope === 'all') {
+      // Close the outgoing waits before the stop reports its outcome to any caller.
+      try {
+        await stopWaits(sessionId)
+      } catch (error) {
+        captureException(error, { tags: { component: 'session-delivery', operation: 'stop-waits' }, extra: { agentSlug: slug, sessionId } })
+      }
+    }
     // A turn stop leaves background tasks running, but only ones the user
     // can see and stop one by one. With only untracked work open (a task a
     // subagent launched, say) it would leave the session pinned "working"
-    // with nothing to stop it from.
+    // with nothing to stop it from. This escalation affects container tasks.
     const escalated = options.scope === 'turn' && !!options.escalateUntracked && live.hasOnlyUntrackedBackgroundWork(sessionId)
     const scope = escalated ? 'all' : options.scope
     const finish = (result: StopSessionResult) => {
@@ -385,7 +399,13 @@ export function createSessionDelivery(
     }
   }
 
-  return { deliver, start, attach, stop }
+  const stopTask: SessionDelivery['stopTask'] = async (sessionId, taskId) => {
+    if (await stopWaits(sessionId, taskId)) return 'stopped'
+    if (runtime().getCachedInfo().status !== 'running') return 'not-running'
+    return (await (await client()).stopTask(sessionId, taskId)) ? 'stopped' : 'not-stopped'
+  }
+
+  return { deliver, start, attach, stop, stopTask }
 }
 
 /**

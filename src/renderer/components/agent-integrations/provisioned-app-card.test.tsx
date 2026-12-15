@@ -3,7 +3,6 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeChatIntegration } from './test-factories'
-import { fakeLoginWindow } from '@renderer/test/fake-login-window'
 
 const AGENT = { slug: 'a', name: 'Infra Agent', description: '', avatar: { color: 'tonal-amber', shape: 'circle' } }
 const state = vi.hoisted(() => ({ requests: [] as Array<{ url: string; method: string; body: any }> }))
@@ -36,14 +35,6 @@ beforeEach(() => {
 })
 
 describe('the app a team directory created', () => {
-  it('finishes an install that was left halfway', async () => {
-    const integration = makeChatIntegration({ id: 'int-1', provider: 'slack', provisionedApp: { directoryId: 'd', installed: false, name: 'Infra Agent', iconSet: true } })
-    render(<ProvisionedAppCard integration={integration} />, { wrapper })
-    fireEvent.click(screen.getByTestId('provisioned-app-finish-install'))
-    await waitFor(() => expect(fakeLoginWindow.navigate).toHaveBeenCalledWith('https://provider.test/install?state=s'))
-    expect(state.requests).toEqual([{ url: '/api/agent-integrations/int-1/authorize', method: 'POST', body: {} }])
-  })
-
   it('renames it and gives it the agent’s avatar as its icon', async () => {
     const integration = makeChatIntegration({ id: 'int-1', provider: 'slack', slack,
       provisionedApp: { directoryId: 'd', installed: true, name: 'Infra Agent', iconSet: false, settingsUrl: 'https://api.slack.com/apps/A1' } })

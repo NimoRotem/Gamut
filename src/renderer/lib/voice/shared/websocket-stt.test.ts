@@ -431,6 +431,26 @@ describe('finalize', () => {
     expect(ws.readyState).toBe(FakeWebSocket.OPEN)
   })
 
+  it('openai: a chained call takes the transcript after VAD without committing trailing silence', async () => {
+    const adapter = createSttAdapter('openai-realtime')
+    const connecting = adapter.connect('token')
+    const ws = FakeWebSocket.instances[0]
+    ws.simulateOpen()
+    await connecting
+    const events: TranscriptEvent[] = []
+    adapter.onTranscript(event => {
+      events.push(event)
+      if (event.type === 'speech_ended') adapter.finalize()
+    })
+    ws.simulateMessage({ type: 'input_audio_buffer.speech_stopped', item_id: 'a' })
+    ws.simulateMessage({ type: 'input_audio_buffer.committed', item_id: 'a' })
+    adapter.sendAudio(chunkOf(4, 0))
+    expect(events).toEqual([])
+    ws.simulateMessage({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'a', transcript: 'hello' })
+    expect(events.map(e => e.type)).toEqual(['final', 'speech_ended', 'finalized'])
+    expect(jsonSent(ws)).not.toContainEqual({ type: 'input_audio_buffer.commit' })
+  })
+
   it('openai: commits the pending audio and reports finalized on its transcript', async () => {
     const adapter = createSttAdapter('openai-realtime')
     const connectPromise = adapter.connect('token')

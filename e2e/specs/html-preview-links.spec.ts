@@ -1,0 +1,32 @@
+import { test, expect } from '@playwright/test'
+import { createAgent, createSession, gotoAgentSession, waitForSessionIdle } from '../helpers/agents'
+
+test('only user clicks open HTML table links in a new tab and the preview stays in place', async ({ page, request, context }, testInfo) => {
+  const agent = await createAgent(request, `Link Preview ${testInfo.workerIndex}-${Date.now()}`)
+  const session = await createSession(request, agent, 'html preview links')
+  await waitForSessionIdle(request, agent, session)
+
+  // The reply also tries to click Report from a script on load.
+  const requests: string[] = []
+  await context.route('https://example.test/**', async route => {
+    requests.push(route.request().url())
+    await route.fulfill({ contentType: 'text/html', body: 'Report page' })
+  })
+  await gotoAgentSession(page, agent, session)
+  const preview = page.frameLocator('iframe[title="HTML preview"]')
+  const table = preview.getByRole('table')
+  await expect(table).toBeVisible()
+  await table.evaluate(el => { el.dataset.original = 'yes' })
+  await preview.getByRole('link', { name: 'Notes' }).click()
+
+  const [report] = await Promise.all([page.waitForEvent('popup'), table.getByText('Report', { exact: true }).click()])
+  await expect(report).toHaveURL('https://example.test/report?year=2026#summary')
+  await report.close()
+  const [details] = await Promise.all([page.waitForEvent('popup'), table.getByRole('link', { name: 'Details' }).press('Enter')])
+  await expect(details).toHaveURL('https://example.test/details')
+  await details.close()
+
+  expect(requests).toHaveLength(2)
+  await expect(table).toHaveAttribute('data-original', 'yes')
+  await expect(page.locator('pre code.language-html')).toHaveCount(0)
+})

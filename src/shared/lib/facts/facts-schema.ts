@@ -59,6 +59,11 @@ export const serverCapabilitiesSchema = z.object({
   canFindHostApps: z.boolean(),
   /** Run git and gh on the machine, for private skillsets and publishing to them. */
   canRunHostGit: z.boolean(),
+  /**
+   * Run open speech models in a worker process of its own (the Local voice
+   * provider). Absent from an older server's facts, which had no such provider.
+   */
+  canRunVoiceModels: z.boolean().default(false),
 })
 export type ServerCapabilities = z.infer<typeof serverCapabilitiesSchema>
 

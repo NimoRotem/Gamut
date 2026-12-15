@@ -177,7 +177,7 @@ describe.skipIf(!ENABLED)('Stop while only a background subagent is live (real C
 
       const session = await manager.createSession({
         initialMessage:
-          'Use the Bash tool with run_in_background set to true to run exactly this command: `sleep 10 && echo BG_DONE`. ' +
+          'Use the Bash tool with run_in_background set to true to run exactly this command: `sleep 12 && echo BG_DONE`. ' +
           'Do not wait for it. As soon as it is launched reply with just the word "started" and end your turn. ' +
           'When you are later notified that it finished, reply with just the word "finished".',
         metadata: { isAutomated: true },

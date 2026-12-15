@@ -237,13 +237,11 @@ export class ChatInputBuilder {
     return `/workspace/uploads/${uploadName}`
   }
 
-  /** Pre-warm the agent container so it's ready when the user's message arrives. */
+  /** Keep the attachment when the selected dictation provider cannot transcribe files. */
   private async tryTranscribeAudio(audioBuffer: Buffer, mimeType: string): Promise<string | null> {
     try {
-      const { getConfiguredVoiceProvider } = await import('@shared/lib/voice')
-      const provider = await getConfiguredVoiceProvider()
-      if (!provider || !provider.supportsTranscription()) return null
-      const transcript = await provider.transcribe(audioBuffer, mimeType)
+      const { transcribeVoiceMessage } = await import('@shared/lib/voice')
+      const transcript = await transcribeVoiceMessage(audioBuffer, mimeType)
       return transcript || null
     } catch (err) {
       console.error('[ChatAgentIntegration] Audio transcription failed:', err)

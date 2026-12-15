@@ -234,6 +234,7 @@ import { askTeamBrainTool, invokeAgentTool, waitForSessionTool } from './run-too
 import { getFileDownload, prepareFileUpload } from './file-tools'
 import { listSessions } from './session-tools'
 import { getGuide } from './guide-tools'
+import { sessionWaits } from '@shared/lib/session-waits'
 
 function person(userId: string, isAdmin = false): McpCallContext {
   return { userId, isAdmin, publicBaseUrl: 'https://gamut.test', credential: { kind: 'installation-token' }, scopes: ['read', 'run'] }
@@ -334,6 +335,17 @@ describe('the wait', () => {
     }, 200)
     const waited = await call(waitForSessionTool, { agent: 'alpha', session_id: value.session_id, wait_seconds: 5 }, person('alice'))
     expect(waited.value).toMatchObject({ status: 'completed', last_message: 'Done at last' })
+  })
+
+  it('a session idle while it waits on a session it invoked answers running, not completed', async () => {
+    const { value } = await call(invokeAgentTool, { agent: 'alpha', prompt: 'Delegate [slow]', wait_seconds: 0 }, person('alice'))
+    const session = fake.state.sessions.get(value.session_id)!
+    await sessionWaits.open({ waiter: { type: 'session', agentSlug: session.agent, sessionId: session.id }, on: { kind: 'agent-session', agentSlug: 'beta', sessionId: 'callee' }, since: Date.now(), cardsBefore: [], noted: [] })
+    fake.say(session, 'Asked beta')
+    session.active = false
+
+    const waited = await call(waitForSessionTool, { agent: 'alpha', session_id: session.id, wait_seconds: 1 }, person('alice'))
+    expect(waited.value.status).toBe('running')
   })
 
   it('a turn that ends with an API error answers failed', async () => {

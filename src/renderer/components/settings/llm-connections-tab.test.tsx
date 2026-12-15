@@ -5,12 +5,17 @@ import userEvent from '@testing-library/user-event'
 
 const state = vi.hoisted(() => ({
   data: {} as Record<string, unknown>,
+  loading: false,
+  hash: '',
   mutate: vi.fn(),
   autoModel: false,
 }))
+vi.mock('@tanstack/react-router', () => ({
+  useRouterState: ({ select }: { select: (router: { location: { hash: string } }) => unknown }) => select({ location: { hash: state.hash } }),
+}))
 vi.mock('@renderer/hooks/use-experiment', () => ({ useExperiment: () => state.autoModel }))
 vi.mock('@renderer/hooks/use-llm-connections', () => ({
-  useLlmConnections: () => ({ data: state.data }),
+  useLlmConnections: () => ({ data: state.loading ? undefined : state.data, isLoading: state.loading }),
   useConnectionMutation: () => ({ mutate: state.mutate, mutateAsync: state.mutate, isPending: false }),
 }))
 vi.mock('@renderer/hooks/use-settings', () => ({
@@ -50,6 +55,8 @@ import { selectAllMarkdownComposer } from '@renderer/components/messages/markdow
 
 beforeEach(() => {
   vi.clearAllMocks()
+  state.loading = false
+  state.hash = ''
   state.autoModel = false
   // Radix Select needs these in jsdom.
   HTMLElement.prototype.hasPointerCapture = () => false
@@ -62,6 +69,17 @@ beforeEach(() => {
 })
 
 describe('global helper settings', () => {
+  it('focuses the requested default model row after the data arrives', () => {
+    state.loading = true
+    state.hash = 'default-model-for-agents'
+    const { rerender } = render(<LlmConnectionsTab />)
+    expect(screen.queryByText('Default model for agents')).not.toBeInTheDocument()
+
+    state.loading = false
+    rerender(<LlmConnectionsTab />)
+    expect(document.getElementById('default-model-for-agents')).toHaveFocus()
+  })
+
   it('does not claim inheritance without an app default', () => {
     state.data.defaultSelection = null
     render(<LlmConnectionsTab />)

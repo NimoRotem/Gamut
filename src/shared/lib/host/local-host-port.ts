@@ -91,6 +91,11 @@ async function hostWorkFor(event: GlobalFeedEvent): Promise<void> {
     const { widgetRefreshService } = await import('@shared/lib/services/widget-refresh-service')
     widgetRefreshService.afterSessionSettled(event.agentSlug)
   }
+  // A session went idle, started a turn, or started or stopped waiting on a person: a session waiting on it may hear now.
+  if ((event.type === 'session_idle' || event.type === 'session_active' || event.type === 'session_awaiting_input' || event.type === 'session_input_provided') && typeof event.agentSlug === 'string' && typeof event.sessionId === 'string') {
+    const { afterCalleeEvent } = await import('@shared/lib/services/x-agent/wait-notices')
+    await afterCalleeEvent({ ...event, agentSlug: event.agentSlug, sessionId: event.sessionId })
+  }
   // A widget's refresh ran and its script failed: that is the agent's code, and
   // no turn is going to notice on its own. Ask the agent to fix it.
   if (event.type === 'widget_snapshot_ready' && typeof event.agentSlug === 'string' && typeof event.widgetSlug === 'string' && typeof event.error === 'string' && event.error) {
@@ -120,6 +125,7 @@ export const localHostCalls: HostCallHandlers = {
   computerUseAppIcon: async ({ app }) => (await import('@shared/lib/computer-use/app-icon')).getAppIconBase64(app),
   hostScript: async ({ script, scriptType }) => (await import('./script')).runHostScript(script, scriptType),
   loginRequest: async (request) => (await import('@shared/lib/browser-vault/login-host')).decideLoginRequest(request),
+  stopSessionWaits: async ({ waitId, ...waiter }) => (await import('@shared/lib/services/x-agent/wait-notices')).stopWaitsOf(waiter, waitId),
 }
 
 /** What each host event does in this process. */
@@ -130,6 +136,7 @@ export const localHostEvents: HostEventHandlers = {
   computerUseTurnEnded: async ({ sessionId }) => {
     if (!isE2EMock()) (await computerUse()).endComputerUseTurn(sessionId)
   },
+  sessionSettled: async (settle) => (await import('@shared/lib/services/x-agent/wait-notices')).afterCalleeSettled(settle),
 }
 
 export const localHostPort = createLocalHostPort({ calls: localHostCalls, events: localHostEvents })

@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import type { ApiKeySettings } from '../config/settings'
 import { APP_VERSION } from '../config/version'
 import { NonRetryableError } from '../utils/retry'
 import { isUrlAllowed } from './allowed-sites'
@@ -132,8 +131,6 @@ function readableError(err: unknown, hasKey: boolean): unknown {
 export class TavilyWebProvider extends BaseWebProvider {
   readonly id: WebProviderId = 'tavily'
   readonly name = 'Tavily'
-  protected readonly settingsKeyField: keyof ApiKeySettings = 'tavilyApiKey'
-  protected readonly envVarName = 'TAVILY_API_KEY'
 
   /** Validates against the usage endpoint, which spends no credits. */
   async validateKey(apiKey: string): Promise<{ valid: boolean; error?: string }> {

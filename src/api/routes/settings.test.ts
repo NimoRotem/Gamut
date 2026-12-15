@@ -166,13 +166,12 @@ vi.mock('../../main/host-browser', () => ({
 }))
 
 const mockVoiceGetApiKeyStatus = vi.fn()
-const mockVoiceValidateKey = vi.fn()
 
 vi.mock('@shared/lib/voice', () => ({
   getVoiceProvider: (id: string) => ({
     getApiKeyStatus: () => mockVoiceGetApiKeyStatus(id),
     apiKeyStatusFrom: () => mockVoiceGetApiKeyStatus(id),
-    validateKey: (...args: unknown[]) => mockVoiceValidateKey(id, ...args),
+    hasTtsVoice: (voice: string) => voice === (id === 'deepgram' ? 'luna' : 'marin'),
   }),
 }))
 
@@ -342,7 +341,6 @@ function setupDefaults() {
     if (id === 'openai') return { isConfigured: false, source: 'none' }
     return { isConfigured: false, source: 'none' }
   })
-  mockVoiceValidateKey.mockResolvedValue({ valid: true })
   mockGetVoiceSettings.mockReturnValue({})
   mockGetReadiness.mockReturnValue({ ready: true })
   mockEnsureImageReady.mockResolvedValue(undefined)
@@ -445,7 +443,9 @@ describe('settings route', () => {
       ['apiKeys', { apiKeys: { anthropicApiKey: 123 } }],
       ['agentLimits', { agentLimits: { maxTurns: 'many' } }],
       ['auth', { auth: { signupMode: 'sometimes' } }],
-      ['voice', { voice: { sttProvider: 'unknown' } }],
+      ['voice', { voice: { routing: { stt: 'unknown' } } }],
+      // The single-provider write from before routing.
+      ['voice', { voice: { sttProvider: 'deepgram' } }],
       ['analyticsTargets', { analyticsTargets: [{ type: 'amplitude', config: {}, enabled: 'yes' }] }],
       ['computerUse', { computerUse: { agentPermissions: { agent: { grants: [{ level: 'root', grantType: 'always' }] } } } }],
     ])('rejects a malformed %s patch', async (_name, request) => {
@@ -1280,25 +1280,26 @@ describe('settings route', () => {
       expect(saved.auth.signupMode).toBe('closed')
     })
 
-    it('merges voice settings with existing', async () => {
+    it('merges a routing edit with the routing stored, keeping each connection\'s settings', async () => {
       mockGetSettings.mockReturnValue({
         ...defaultSettings(),
-        voice: { sttProvider: 'deepgram' },
+        voice: { routing: { stt: 'deepgram', tts: 'deepgram', conversation: 'chained' }, connections: { deepgram: { ttsVoice: 'luna' } } },
       })
 
-      const res = await putSettings({
-        voice: { sttProvider: 'openai' },
-      })
+      const res = await putSettings({ voice: { routing: { tts: 'openai' } } })
 
       expect(res.status).toBe(200)
       const saved = mockUpdateSettings.mock.calls[0][0]
-      expect(saved.voice.sttProvider).toBe('openai')
+      expect(saved.voice).toEqual({ routing: { stt: 'deepgram', tts: 'openai', conversation: 'chained' }, connections: { deepgram: { ttsVoice: 'luna' } } })
+      // The response carries the routing alone; each connection answers for itself.
+      expect((await res.json()).voice).toEqual({ routing: { stt: 'deepgram', tts: 'openai', conversation: 'chained' } })
+      expect((await putSettings({ voice: { routing: { conversation: 'deepgram' } } })).status).toBe(400)
     })
 
     it('preserves voice settings when not provided', async () => {
       mockGetSettings.mockReturnValue({
         ...defaultSettings(),
-        voice: { sttProvider: 'deepgram' },
+        voice: { routing: { stt: 'deepgram', tts: null, conversation: null } },
       })
 
       const res = await putSettings({
@@ -1307,7 +1308,7 @@ describe('settings route', () => {
 
       expect(res.status).toBe(200)
       const saved = mockUpdateSettings.mock.calls[0][0]
-      expect(saved.voice).toEqual({ sttProvider: 'deepgram' })
+      expect(saved.voice).toEqual({ routing: { stt: 'deepgram', tts: null, conversation: null } })
     })
   })
 
@@ -1345,80 +1346,6 @@ describe('settings route', () => {
 
       expect(res.status).toBe(400)
       expect(mockUpdateSettings).not.toHaveBeenCalled()
-    })
-  })
-
-  // =========================================================================
-  // STT key validation
-  // =========================================================================
-  describe('POST /validate-stt-key', () => {
-    async function validateVoiceKey(body: Record<string, unknown>): Promise<Response> {
-      return app.request('http://localhost/api/settings/validate-stt-key', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      })
-    }
-
-    it('returns 400 when apiKey is missing', async () => {
-      const res = await validateVoiceKey({ provider: 'deepgram' })
-      expect(res.status).toBe(400)
-      const body = await res.json()
-      expect(body.error).toContain('API key is required')
-    })
-
-    it('returns 400 when provider is missing', async () => {
-      const res = await validateVoiceKey({ apiKey: 'test-key' })
-      expect(res.status).toBe(400)
-      const body = await res.json()
-      expect(body.error).toContain('Invalid provider')
-    })
-
-    it('returns 400 when provider is invalid', async () => {
-      const res = await validateVoiceKey({ provider: 'foobar', apiKey: 'test-key' })
-      expect(res.status).toBe(400)
-      const body = await res.json()
-      expect(body.error).toContain('Invalid provider')
-    })
-
-    it('returns valid: true for a valid deepgram key', async () => {
-      mockVoiceValidateKey.mockResolvedValue({ valid: true })
-
-      const res = await validateVoiceKey({ provider: 'deepgram', apiKey: 'dg-test-key' })
-      expect(res.status).toBe(200)
-      const body = await res.json()
-      expect(body.valid).toBe(true)
-      expect(mockVoiceValidateKey).toHaveBeenCalledWith('deepgram', 'dg-test-key')
-    })
-
-    it('returns valid: true for a valid openai key', async () => {
-      mockVoiceValidateKey.mockResolvedValue({ valid: true })
-
-      const res = await validateVoiceKey({ provider: 'openai', apiKey: 'sk-test-key' })
-      expect(res.status).toBe(200)
-      const body = await res.json()
-      expect(body.valid).toBe(true)
-      expect(mockVoiceValidateKey).toHaveBeenCalledWith('openai', 'sk-test-key')
-    })
-
-    it('returns valid: false with error for an invalid key', async () => {
-      mockVoiceValidateKey.mockResolvedValue({ valid: false, error: 'Invalid API key' })
-
-      const res = await validateVoiceKey({ provider: 'deepgram', apiKey: 'bad-key' })
-      expect(res.status).toBe(200)
-      const body = await res.json()
-      expect(body.valid).toBe(false)
-      expect(body.error).toBe('Invalid API key')
-    })
-
-    it('handles validateKey throwing an error', async () => {
-      mockVoiceValidateKey.mockRejectedValue(new Error('Network timeout'))
-
-      const res = await validateVoiceKey({ provider: 'openai', apiKey: 'test-key' })
-      expect(res.status).toBe(200)
-      const body = await res.json()
-      expect(body.valid).toBe(false)
-      expect(body.error).toBe('Network timeout')
     })
   })
 
@@ -2098,6 +2025,38 @@ describe('settings route', () => {
       const res = await putSettings({ webProvider: 'platform' })
       expect(res.status).toBe(200)
       expect(mockUpdateSettings.mock.calls[0][0].webProvider).toBe('platform')
+    })
+
+    describe('Context.dev key and selection', () => {
+      beforeEach(() => { vi.stubEnv('CONTEXT_DEV_API_KEY', '') })
+      afterEach(() => { vi.unstubAllEnvs() })
+
+      it('does not displace the active provider with an unconfigured one', async () => {
+        mockGetSettings.mockReturnValue({ ...defaultSettings(), webProvider: 'exa' })
+        expect((await putSettings({ webProvider: 'context' })).status).toBe(400)
+        expect((await putSettings({ webProvider: 'context', apiKeys: { contextApiKey: '  ' } })).status).toBe(400)
+        expect(mockUpdateSettings).not.toHaveBeenCalled()
+      })
+
+      it('saves and selects together, then restores automatic selection when the last key is removed', async () => {
+        const saved = await (await putSettings({ webProvider: 'context', apiKeys: { contextApiKey: 'fixture-key' } })).json()
+        expect(saved).toMatchObject({
+          webProvider: 'context', webFetchMode: 'native', webProviderIsDefault: false,
+          apiKeyStatus: { context: { isConfigured: true, source: 'settings' } },
+        })
+        expect(JSON.stringify(saved)).not.toContain('fixture-key')
+        const removed = await (await putSettings({ apiKeys: { contextApiKey: '' } })).json()
+        expect(removed).toMatchObject({ webProviderIsDefault: true, apiKeyStatus: { context: { isConfigured: false } } })
+        expect(removed.webProvider).not.toBe('context')
+      })
+
+      it('allows an environment key to activate Context and to take over when a saved key is removed', async () => {
+        vi.stubEnv('CONTEXT_DEV_API_KEY', 'env-fixture')
+        expect((await putSettings({ webProvider: 'context' })).status).toBe(200)
+        await putSettings({ apiKeys: { contextApiKey: 'override' } })
+        const removed = await (await putSettings({ apiKeys: { contextApiKey: '' } })).json()
+        expect(removed).toMatchObject({ webProvider: 'context', apiKeyStatus: { context: { source: 'env' } } })
+      })
     })
 
     it('returns saved web site lists after editing and reopening settings', async () => {

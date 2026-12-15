@@ -101,6 +101,17 @@ describe('LiveSessions', () => {
       expect(sessions().isActive(SESSION_ID)).toBe(true)
     })
 
+    it('keeps a cold-attached session active when the runtime replays that its turn still runs', async () => {
+      sessions().unsubscribe(SESSION_ID)
+      const release = holdNextAttach()
+      const attaching = sessions().attachReplaying(SESSION_ID, mockClient)
+      mockClient.emit({ type: 'system', subtype: 'capabilities', session_state_events: true, process_instance: 'warm-process' })
+      mockClient.emit({ type: 'system', subtype: 'session_state_changed', state: 'running', replayed: true })
+      release()
+      await attaching
+      expect(sessions().isActive(SESSION_ID)).toBe(true)
+    })
+
     it.each(['send', 'output', 'result'] as const)('preserves a new %s during attachment', async (kind) => {
       const release = holdNextAttach()
       const attaching = sessions().attachReplaying(SESSION_ID, mockClient)

@@ -141,6 +141,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return ipcRenderer.invoke('open-external', url)
   },
 
+  getBlockedMicrophonePermission: (): Promise<'denied' | 'restricted' | null> => {
+    return ipcRenderer.invoke('get-blocked-microphone-permission')
+  },
+  openMicrophoneSettings: (): Promise<void> => {
+    return ipcRenderer.invoke('open-microphone-settings')
+  },
+
   // The Gamut sign-in in a sheet on the app's window (ASWebAuthenticationSession).
   // Resolves when the sheet closes; 'browser' means there was no sheet to show
   // and the URL went to the default browser instead.
@@ -575,6 +582,8 @@ declare global {
       onWindowMaximizedChange: (callback: (isMaximized: boolean) => void) => () => void
       removeWindowMaximizedChange: () => void
       openExternal: (url: string) => Promise<void>
+      getBlockedMicrophonePermission: () => Promise<'denied' | 'restricted' | null>
+      openMicrophoneSettings: () => Promise<void>
       startPlatformSignIn?: (url: string, withApple?: boolean) => Promise<'completed' | 'cancelled' | 'failed' | 'browser'>
       cancelPlatformSignIn?: () => Promise<void>
       openApplePasswordsExtension: () => Promise<void>

@@ -845,6 +845,25 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['platform-notifications'] })
   })
 
+  it('voice_connections_changed refreshes voice settings, and what voice can do when a model landed', () => {
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <GlobalNotificationHandler />
+      </QueryClientProvider>
+    )
+
+    // A download moved on: only the settings listing changes.
+    simulateSSEMessage(getLatestEventSource(), { type: 'voice_connections_changed', capabilities: false })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['voice-connections'] })
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ['voice-configured'] })
+
+    // A model landed: every client's voice capabilities change too.
+    simulateSSEMessage(getLatestEventSource(), { type: 'voice_connections_changed', capabilities: true })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['voice-configured'] })
+  })
+
   it('session_mention_withdrawn refreshes the inbox, the session list and the agent rows', () => {
     const keys = [['notifications', 15, 0, 'all'], ['agents'], ['agents', 'agent-x'], ['sessions', 'agent-x'], ['session', 'sess-1', 'agent-x']]
     keys.forEach(key => queryClient.setQueryData(key, key.length === 1 ? [{ slug: 'agent-x' }] : {}))

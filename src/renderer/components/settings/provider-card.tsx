@@ -10,10 +10,26 @@ interface ProviderCardProps {
   nameSuffix?: ReactNode
   description?: ReactNode
   selected: boolean
+  /** Show setup before a provider with a required key can be selected. */
+  expanded?: boolean
   disabled?: boolean
   disabledReason?: string
   onSelect: () => void
   children?: ReactNode
+}
+
+/** The dot of a Settings radio choice; the element carrying role="radio" draws it. */
+export function RadioIndicator({ selected, disabled = false }: { selected: boolean; disabled?: boolean }) {
+  return (
+    <div
+      aria-hidden
+      className={`mt-0.5 h-4 w-4 rounded-full border-2 shrink-0 flex items-center justify-center ${
+        selected ? 'border-primary' : disabled ? 'border-muted-foreground/20' : 'border-muted-foreground/40'
+      }`}
+    >
+      {selected && <div className="h-2 w-2 rounded-full bg-primary" />}
+    </div>
+  )
 }
 
 /** Radio card that expands its provider-specific settings when selected. */
@@ -24,6 +40,7 @@ export function ProviderCard({
   nameSuffix,
   description,
   selected,
+  expanded = selected,
   disabled = false,
   disabledReason,
   onSelect,
@@ -57,13 +74,7 @@ export function ProviderCard({
           disabled ? 'cursor-not-allowed' : 'cursor-pointer'
         }`}
       >
-        <div
-          className={`mt-0.5 h-4 w-4 rounded-full border-2 shrink-0 flex items-center justify-center ${
-            selected ? 'border-primary' : 'border-muted-foreground/40'
-          }`}
-        >
-          {selected && <div className="h-2 w-2 rounded-full bg-primary" />}
-        </div>
+        <RadioIndicator selected={selected} />
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium">{name}</span>
@@ -81,16 +92,16 @@ export function ProviderCard({
         </div>
       </div>
 
-      {/* Expanded settings area when selected */}
+      {/* Expanded settings area */}
       <div
         className={`grid transition-all duration-200 ease-in-out ${
-          selected && children ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
+          expanded && children ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
         }`}
       >
         <div className="overflow-hidden">
-          {/* Only mount when selected: a collapsed grid-rows-[0fr] still leaves
+          {/* Only mount when expanded: a collapsed grid-rows-[0fr] still leaves
               inputs in the DOM and keyboard tab order, so render conditionally. */}
-          {selected && children && (
+          {expanded && children && (
             <div className="px-4 pb-6 pt-5 border-t border-border/50">{children}</div>
           )}
         </div>

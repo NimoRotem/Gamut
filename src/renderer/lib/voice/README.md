@@ -6,7 +6,7 @@ React hooks connect the UI and agent session to this package. Vendor protocols s
 | --- | --- | --- |
 | `contracts/` | STT, TTS and agent-conversation interfaces; settings metadata types | nothing in this package |
 | `shared/` | Leaf utilities: microphone capture, PCM conversion, WebSocket STT lifecycle, HTTP TTS, and `speech/` (playback, segmentation, highlighting data, hold sound, browser audio workarounds) | `contracts/` |
-| `providers/openai/`, `providers/deepgram/` | Vendor protocols: transcription, TTS, Live session/media and mapping, errors, settings metadata | `contracts/`, `shared/`, `services/` |
+| `providers/openai/`, `providers/deepgram/`, `providers/local/` | Provider protocols: transcription, TTS, Live session/media and mapping, errors, settings metadata. `local/` is the app's own dictation socket ([docs/local-voice.md](../../../../docs/local-voice.md)) | `contracts/`, `shared/`, `services/` |
 | `registry/` | Select implementations by provider or engine and expose settings metadata; the only place that imports provider code | everything |
 | `services/` | App-wide services that compose providers through the registry: the read-aloud singleton and the microphone listener | `contracts/`, `shared/`, `registry/` |
 | `conversation/` | In-session voice: the coordinator that owns the agent loop, and the provider-independent chained engine (listener + read-aloud) | `contracts/`, `services/` |
@@ -15,6 +15,8 @@ React hooks connect the UI and agent session to this package. Vendor protocols s
 A **conversation** (`contracts/conversation.ts`) is voice inside an agent session: the coordinator drives the agent, and an engine handles speech turn-taking. The `VoiceAgent*` names in that contract (`VoiceAgentCoordinator`, `VoiceAgentState`) refer to the session's agent, not a separate spoken assistant.
 
 ## Registry entrypoints
+
+The host resolves `voice.routing` into independent dictation, read-aloud and conversation choices. A provider id names one connection. Chained mode uses the selected STT and TTS connections, while a Live call uses its own connection. The renderer reads `capabilities` from `/api/voice/configured`. The flat `configured`, `conversationEngine` and `supportsTts` beside it are for the shipped iOS and watch apps alone, computed in one place (`src/shared/lib/voice/mobile-compat.ts`) that also keeps them off calls they cannot make (a chained call needs Deepgram for both sockets); it goes once those apps read `capabilities`. Voice settings are stored only in the routed shape: data migration 13 moved the single-provider settings that came before.
 
 There is one entrypoint per capability (`stt`, `tts`, `conversation`, `catalog`) rather than one per provider, so a consumer that only needs dictation or read-aloud never loads the Live session code. Each entrypoint is a `Record` over the provider or engine union checked with `satisfies`, so adding a member to the union without an implementation is a type error. TTS is selected by the connection transport the host reports; the websocket branch is the Deepgram speak protocol today. `catalog.ts` owns the platform option because which vendor backs it is the host's decision.
 
@@ -38,9 +40,15 @@ The mic shows "connecting" until the microphone is heard, then "recording": the 
 
 The shortcut is Control+M on every platform (`lib/dictation-shortcut.ts` says why, and which mic it means when several are mounted). While dictating, the same shortcut stops and keeps the text, and Enter stops and sends on a surface that passes `onSend` to `VoiceInputButton`; the button shows both as a hint.
 
+## Connections in settings
+
+Settings → Voice treats each provider as a connection, as Model Providers does for LLM connections. `GET /api/voice/connections` (admin) lists every connection with the roles it can take and, for each, whether it can take it now or what it needs (`VoiceAvailability`), plus where its key comes from. `PUT /api/voice/connections/:id` is the one save: the provider's own `connectionSaveSchema` says which fields it takes (a key, its default voice), and `prepareConnectionSave` checks them before the settings write, trying a new key with the vendor. A refused save stores nothing. The contract types are in `src/shared/lib/voice/connection-types.ts`; the routes only carry `src/shared/lib/voice/connections.ts`.
+
+The renderer branches on what the host reports, never on provider names: a connection with a `credential` gets the key field, one whose presentation names `managedIn` gets a button to where it is set up, and the selectors disable a provider for a role from its `roles` availability. There is no separate validation endpoint: a key is checked only as part of its connection's save.
+
 ## Extending a provider
 
-Implement the relevant contracts in the provider directory, add the provider to each registry record (the compiler lists the ones you missed), add its settings metadata to `catalog.ts`, and keep provider tests beside the implementation. Generic session and UI code should not need new protocol branches.
+List the provider only for the capabilities it implements in `src/shared/lib/voice/provider-types.ts`. The host registry type-checks those contracts. Give it what settings need: `availability` per role if it is not simply "has a key", a narrower `connectionSaveSchema` if it takes fewer fields, and its own checks in `prepareConnectionSave` for any field it adds. Add the corresponding renderer adapters and settings metadata in `catalog.ts` (`keyEntry` for where its key comes from), and keep protocol tests beside their implementation.
 
 Tests sit beside what they exercise: the shared WebSocket STT lifecycle cases live in `shared/`, run against both vendor adapters; registry tests cover selection only; Live and TTS protocol tests live beside their implementations.
 

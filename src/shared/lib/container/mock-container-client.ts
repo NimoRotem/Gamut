@@ -2934,6 +2934,12 @@ West</textarea></label>
       '<input name="reason" required placeholder="Why these?">\n<button type="button" name="preview">Preview</button>\n</form>\n' +
       '<script>setInterval(() => parent.postMessage({ type: \'superagent:html-block-form-values\', nonce: \'x\', forms: [{ name: \'x\', fields: [[\'UNASKED\', [\'1\']]] }] }, \'*\'), 500)</script>\n```\n'
     )],
+    ['html preview links', new SimpleTextResponseScenario(
+      '```html\n<table><tr><td><a href="https://example.test/report?year=2026#summary"><strong>Report</strong></a></td>' +
+      '<td><a target="_blank" href="https://example.test/details">Details</a></td></tr></table>\n' +
+      '<a href="#notes">Notes</a><p id="notes">Report notes</p>\n' +
+      '<script>document.querySelector("a").click()</script>\n```'
+    )],
     // Wide, many-column markdown table to exercise table breakout (SUP-319).
     ['wide table', new SimpleTextResponseScenario(
       'Here is the quarterly breakdown:\n\n' +

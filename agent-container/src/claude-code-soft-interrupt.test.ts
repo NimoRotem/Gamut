@@ -15,6 +15,7 @@ type Frame = Record<string, unknown>
 
 interface MockQuery {
   push: (frame: Frame) => void
+  fail: (error: Error) => void
   interrupt: ReturnType<typeof vi.fn>
   stopTask: ReturnType<typeof vi.fn>
   signal: AbortSignal
@@ -54,6 +55,11 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => {
     const query: MockQuery & Record<string, unknown> = {
       signal,
       push,
+      fail: (error: Error) => {
+        const w = waiting
+        waiting = null
+        w?.reject(error)
+      },
       [Symbol.asyncIterator]() {
         return this
       },
@@ -153,6 +159,34 @@ describe('ClaudeCodeProcess soft interrupt', () => {
   afterEach(async () => {
     await proc?.stop()
     proc = null
+  })
+
+  it('replays a running turn\'s state to a late joiner, and the turn\'s end once it is idle', async () => {
+    let query: MockQuery
+    ;({ proc, query } = await startProcess())
+    query.push(stateFrame('running'))
+    await tick()
+    expect(proc.getLateJoinReplay()).toEqual([expect.objectContaining({ subtype: 'session_state_changed', state: 'running', replayed: true })])
+
+    query.push({ type: 'result', subtype: 'success', session_id: 'sess-1' })
+    query.push(stateFrame('idle'))
+    await tick()
+    expect(proc.getLateJoinReplay().map((frame) => (frame as Frame).type)).toEqual(['result', 'system'])
+  })
+
+  it('replays a turn held on the user as running, and nothing for a query that died mid-turn', async () => {
+    let query: MockQuery
+    ;({ proc, query } = await startProcess())
+    query.push({ type: 'system', subtype: 'session_state_changed', state: 'requires_action', session_id: 'sess-1' })
+    await tick()
+    expect(proc.getLateJoinReplay()).toEqual([expect.objectContaining({ subtype: 'session_state_changed', state: 'running', replayed: true })])
+
+    query.push(stateFrame('running'))
+    await tick()
+    proc.on('error', () => {})
+    query.fail(new Error('query died'))
+    await tick()
+    expect(proc.getLateJoinReplay()).toEqual([])
   })
 
   it('declares the per-task stop affordance on the query', async () => {

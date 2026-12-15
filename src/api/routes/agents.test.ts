@@ -221,10 +221,11 @@ vi.mock('../middleware/auth', () => ({
   getResolvedAgent: (c: any) => agentRegistry.get(c.get('agentId') ?? c.req.param('id')),
   getAuthorizedAgentRole: (c: any) => c.get('authorizedAgentRole') ?? null,
   getMeetingParticipant: () => mockMeetingParticipant.value,
-  // As the real one outside a signed-in workspace.
-  canUseAgent: async () => true,
+  // As the real one outside a signed-in workspace, unless a test says otherwise.
+  canUseAgent: async (...args: unknown[]) => (await mockCanUseAgent(...args)) ?? true,
 }))
 const mockMeetingParticipant = vi.hoisted(() => ({ value: null as unknown }))
+const mockCanUseAgent = vi.hoisted(() => vi.fn(async (..._args: unknown[]): Promise<boolean | undefined> => undefined))
 
 // Container host — a manager-shaped mock (slug as first argument) adapted into
 // the per-agent runtime shape the actor gets from containerHost.createRuntime(slug).
@@ -426,6 +427,18 @@ vi.mock('@shared/lib/db', () => ({
     update: () => ({ set: (...args: unknown[]) => mockDbUpdateSet(...args) }),
     transaction: (cb: (...a: unknown[]) => unknown) => mockTransaction(cb),
   },
+}))
+
+// The session waits live in a table this file's database does not have.
+vi.mock('@shared/lib/services/x-agent/wait-notices', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@shared/lib/services/x-agent/wait-notices')>(),
+  recheckWaiter: vi.fn(async () => {}),
+  closeWaitsOf: vi.fn(async () => {}),
+  stopWaitsOf: vi.fn(async () => false),
+}))
+vi.mock('@shared/lib/session-waits', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@shared/lib/session-waits')>(),
+  sessionWaits: { heldBy: vi.fn(async () => []), touching: vi.fn(async () => []), all: vi.fn(async () => []), deleteHeldBy: vi.fn(async () => {}) },
 }))
 
 vi.mock('@shared/lib/db/schema', () => ({
@@ -958,6 +971,8 @@ import { notificationManager } from '@shared/lib/notifications/notification-mana
 import { appendMentions } from '@shared/lib/utils/mentions'
 import { appendComputerUseNote } from '@shared/lib/utils/computer-use-note'
 import { listSessions, listSessionsByIds, getSessionMessagesWithCompact, getSessionMessagesPage, getSessionMessagesDelta, getSessionSummary, sessionExists, sessionIsKnown, isSessionRegistered, deleteSession, getSession, getSessionWithMetadata, getSessionMetadata, updateSessionName, registerSession, readSessionMetadata, updateSessionMetadata } from '@shared/lib/services/session-service'
+import { sessionWaits } from '@shared/lib/session-waits'
+import { stopWaitsOf } from '@shared/lib/services/x-agent/wait-notices'
 import { createScheduledTask, getPendingWakeForSession, listCompletedOneTimeTasks, listPendingScheduledTasks, listPendingWakesByAgent, updateScheduleExpression } from '@shared/lib/services/scheduled-task-service'
 import { listArtifactsFromFilesystem } from '@shared/lib/services/artifact-service'
 import { scanArtifactsIn } from '@shared/lib/services/artifact-scan'
@@ -12043,6 +12058,19 @@ describe('session existence guards read metadata, not the transcript', () => {
     })
   })
 
+  it('lists the sessions it waits on', async () => {
+    vi.mocked(sessionWaits.heldBy).mockResolvedValueOnce([{
+      id: 'w1', createdAt: new Date('2026-03-01T09:00:00Z'), on: { agentSlug: 'helper-b', sessionId: 's9', toolUseId: 'invoke-b' },
+    }] as never)
+
+    const res = await getReq(app, '/api/agents/test-agent/sessions/sess-1')
+
+    expect(sessionWaits.heldBy).toHaveBeenCalledWith({ type: 'session', agentSlug: 'test-agent', sessionId: 'sess-1' })
+    expect((await res.json()).waitingOn).toEqual([
+      { agentSlug: 'helper-b', sessionId: 's9', toolUseId: 'invoke-b', waitId: 'w1', openedAt: '2026-03-01T09:00:00.000Z' },
+    ])
+  })
+
   it.each([
     ['the pending wake', () => { vi.mocked(getPendingWakeForSession).mockRejectedValue(new Error('db down')) }],
     ['the fork source', () => {
@@ -12545,23 +12573,34 @@ describe('cross-agent session scoping', () => {
       expect(mockLiveSessions.markInterrupted).toHaveBeenCalledWith(ATTACKER, OWN_SESSION)
     })
 
-    it('stops only the turn by default, sparing background tasks', async () => {
+    it('stops only the turn by default, sparing background tasks and waits', async () => {
       const res = await postJson(app, url(OWN_SESSION, '/interrupt'), {})
 
       expect(res.status).toBe(200)
+      expect(stopWaitsOf).not.toHaveBeenCalled()
       expect(mockInterruptSession).toHaveBeenCalledWith(OWN_SESSION, { scope: 'turn' })
       expect(mockLiveSessions.markInterrupted).toHaveBeenCalledWith(ATTACKER, OWN_SESSION, { processKept: true, turnGenerationBefore: 0 })
       await expect(res.json()).resolves.toMatchObject({ success: true, processKept: true })
     })
 
-    it('passes a full stop through as scope all', async () => {
+    it('passes a full stop through as scope all, ending the waits', async () => {
       mockInterruptSession.mockResolvedValue({ interrupted: true, processKept: false })
 
       const res = await postJson(app, url(OWN_SESSION, '/interrupt'), { scope: 'all' })
 
       expect(res.status).toBe(200)
+      expect(stopWaitsOf).toHaveBeenCalledWith({ agentSlug: ATTACKER, sessionId: OWN_SESSION }, undefined)
       expect(mockInterruptSession).toHaveBeenCalledWith(OWN_SESSION, { scope: 'all' })
       expect(mockLiveSessions.markInterrupted).toHaveBeenCalledWith(ATTACKER, OWN_SESSION, { processKept: false, turnGenerationBefore: 0 })
+    })
+
+    it('still stops the session when ending its waits fails', async () => {
+      vi.mocked(stopWaitsOf).mockRejectedValueOnce(new Error('database busy'))
+
+      const res = await postJson(app, url(OWN_SESSION, '/interrupt'), { scope: 'all' })
+
+      expect(res.status).toBe(200)
+      expect(mockInterruptSession).toHaveBeenCalledWith(OWN_SESSION, { scope: 'all' })
     })
 
     it('drops background-task state when a turn stop had to restart the process', async () => {
@@ -12695,6 +12734,18 @@ describe('cross-agent session scoping', () => {
       const res = await postJson(app, url(OWN_SESSION, '/tasks/bg_123/stop'), {})
 
       expect(res.status).toBe(500)
+    })
+
+    it('stops a wait the session holds by its id, though the agent is asleep', async () => {
+      const waitId = '0b9f4c1e-2a7d-4e58-9c3b-6f1d2e8a7b40'
+      vi.mocked(stopWaitsOf).mockResolvedValueOnce(true)
+      mockGetCachedInfo.mockReturnValue({ status: 'stopped', port: 0 })
+
+      const res = await postJson(app, url(OWN_SESSION, `/tasks/${waitId}/stop`), {})
+
+      expect(res.status).toBe(200)
+      expect(mockStopTask).not.toHaveBeenCalled()
+      expect(stopWaitsOf).toHaveBeenCalledWith({ agentSlug: ATTACKER, sessionId: OWN_SESSION }, waitId)
     })
   })
 

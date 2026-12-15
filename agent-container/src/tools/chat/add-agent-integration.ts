@@ -15,7 +15,7 @@ export const addAgentIntegrationTool = tool(
   'add_agent_integration',
   `Give this agent its own identity on an external service: a chat bot, its own email inbox, its own Linear or GitHub app.
 
-Call list_agent_integrations first: the integration may already exist. Then call list_available_integration_providers for the provider's fields and setup steps, and pass those fields in config.
+Call list_agent_integrations first: the integration may already exist. Finish an unfinished one instead of adding another: with authorize_agent_integration when it has an authorization step, otherwise hand it to the user with request_integration_setup. Then call list_available_integration_providers for the provider's fields and setup steps, and pass those fields in config.
 
 Some providers are connected when this returns. Others return a next step to finish in your browser, ending with authorize_agent_integration.
 

@@ -1,6 +1,6 @@
 import { globalModelPricingPatchSchema } from '../llm-provider/global-pricing-schema'
 import { extractCatalogPricing, patchGlobalModelPricing } from '../llm-provider/global-pricing'
-import { VOICE_PROVIDERS } from '../voice/provider-types'
+import { patchVoiceSettings, voiceSettingsPatchSchema } from '../voice/routing'
 import { decisionSettingsSchema } from '../decision/types'
 import { COMPUTER_USE_INPUT_MODES } from '../computer-use/types'
 import { z } from 'zod'
@@ -30,6 +30,7 @@ import {
 import { customEnvVarsSchema } from '../container/reserved-env-vars'
 import { modelCatalogSettingsSchema } from '../llm-provider/model-catalog-schema'
 import { LLM_PROVIDER_IDS, type LlmProviderId } from '../llm-provider/provider-types'
+import { webProviderKey, type WebApiKeyProviderId } from '../web-provider/api-keys'
 import { WEB_PROVIDER_IDS } from '../web-provider/types'
 import { authNumberSettingsSchema } from './auth-number-settings'
 
@@ -147,6 +148,7 @@ export const apiKeySettingsPatchSchema = z.object({
   nangoSecretKey: z.string(),
   accountProviderUserId: z.string(),
   exaApiKey: z.string(),
+  contextApiKey: z.string().trim(),
   ydcApiKey: z.string(),
   tavilyApiKey: z.string(),
   firecrawlApiKey: z.string(),
@@ -207,16 +209,9 @@ const authSettingsPatchSchema = z.object({
   requireAdminApproval: z.boolean(),
   defaultUserRole: z.enum(['member', 'admin']),
   allowLocalAuth: z.boolean(),
-  allowSocialAuth: z.boolean(),
   passwordMaxLength: z.number(),
   passwordRequireComplexity: z.boolean(),
   ...authNumberSettingsSchema.shape,
-}).partial().strict()
-
-const voiceSettingsPatchSchema = z.object({
-  sttProvider: z.enum(VOICE_PROVIDERS),
-  // An id from the provider's catalogue; the route checks it against the provider.
-  ttsVoice: z.string().min(1),
 }).partial().strict()
 
 const decisionSettingsPatchSchema = decisionSettingsSchema.strict()
@@ -280,12 +275,16 @@ interface ProviderDefaultModels {
   dashboardBuilderModel: string
 }
 
-export interface SettingsApplyContext {
+interface WebProviderContext {
+  hasWebProviderKey(id: WebApiKeyProviderId, settings: AppSettings): boolean
+}
+
+export interface SettingsApplyContext extends WebProviderContext {
   now: Date
   getProviderDefaultModels(provider: LlmProviderId): ProviderDefaultModels | undefined
 }
 
-export interface SettingsTransitionContext {
+export interface SettingsTransitionContext extends WebProviderContext {
   hasRunningAgents: boolean
   hostTotalMemoryBytes: number
   supportsCustomAgentImage(runner: ContainerRunner): boolean
@@ -429,7 +428,7 @@ export const appSettingsComponent = {
 export const apiKeySettingsComponent = {
   schema: apiKeySettingsPatchSchema,
 
-  apply({ before, patch }: ComponentApplyArgs<ApiKeySettingsPatch>): AppSettings {
+  apply({ before, patch, context }: ComponentApplyArgs<ApiKeySettingsPatch>): AppSettings {
     if (!patch) return before
 
     let apiKeys = before.apiKeys
@@ -439,10 +438,14 @@ export const apiKeySettingsComponent = {
       else apiKeys[field] = value
     }
 
-    return {
-      ...before,
-      apiKeys: apiKeys && Object.keys(apiKeys).length > 0 ? apiKeys : undefined,
+    const after = { ...before, apiKeys: apiKeys && Object.keys(apiKeys).length > 0 ? apiKeys : undefined }
+    // Only explicit removal of the last required key clears a pin. A simultaneous
+    // provider choice is applied next and validated against the merged keys.
+    const key = webProviderKey(before.webProvider)
+    if (key?.requiresApiKey && patch[key.field] === '' && !context.hasWebProviderKey(key.id, after)) {
+      delete after.webProvider
     }
+    return after
   },
 
   validate(_args: ComponentValidateArgs<ApiKeySettingsPatch>): SettingsProblem[] {
@@ -499,7 +502,11 @@ export const providerSettingsComponent = {
     }
   },
 
-  validate(_args: ComponentValidateArgs<ProviderSettingsPatch>): SettingsProblem[] {
+  validate({ patch, after, context }: ComponentValidateArgs<ProviderSettingsPatch>): SettingsProblem[] {
+    const key = webProviderKey(patch?.webProvider)
+    if (key?.requiresApiKey && !context.hasWebProviderKey(key.id, after)) {
+      return [{ status: 400, message: 'Add an API key before selecting this web provider.' }]
+    }
     return []
   },
 } satisfies SettingsComponent<typeof providerSettingsPatchSchema>
@@ -519,7 +526,7 @@ export const generalSettingsComponent = {
       customEnvVars:
         patch.customEnvVars !== undefined ? patch.customEnvVars : before.customEnvVars,
       auth: patch.auth !== undefined ? { ...before.auth, ...patch.auth } : before.auth,
-      voice: patch.voice !== undefined ? { ...before.voice, ...patch.voice } : before.voice,
+      voice: patch.voice !== undefined ? patchVoiceSettings(before.voice, patch.voice) : before.voice,
       decision: patch.decision !== undefined ? { ...before.decision, ...patch.decision } : before.decision,
       computerUse:
         patch.computerUse !== undefined
@@ -601,9 +608,10 @@ export function applySettingsPatch(
     patch: pickProviderPatch(patch),
     context,
   })
+  const general = pickGeneralPatch(patch)
   after = generalSettingsComponent.apply({
     before: after,
-    patch: pickGeneralPatch(patch),
+    patch: general,
     context,
   })
   return after

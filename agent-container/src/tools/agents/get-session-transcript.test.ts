@@ -42,7 +42,6 @@ describe('get_agent_session_transcript limit rendering', () => {
       {
         slug: 'target',
         sessionId: 'sess-1',
-        sync: false,
         limit: 2,
       },
       expect.anything(),
@@ -71,7 +70,6 @@ describe('get_agent_session_transcript limit rendering', () => {
       {
         slug: 'target',
         sessionId: 'sess-1',
-        sync: false,
         fullTranscript: true,
       },
       expect.anything(),

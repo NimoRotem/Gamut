@@ -13,8 +13,8 @@ import type { LabeledBackgroundTask } from '@renderer/lib/background-task-label'
 interface StopSessionDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** The background work that would survive a plain stop. */
-  tasks: LabeledBackgroundTask[]
+  /** The background work that would survive a plain stop. A wait is on an agent it called. */
+  tasks: Array<LabeledBackgroundTask & { isWait?: boolean }>
   /**
    * A response is being generated. When false the agent is only waiting on
    * its background tasks, so there is no turn to stop by itself.
@@ -34,6 +34,11 @@ interface StopSessionDialogProps {
 export function StopSessionDialog({ open, onOpenChange, tasks, turnInProgress, onStopTurn, onStopAll }: StopSessionDialogProps) {
   const count = tasks.length
   const noun = count === 1 ? 'background task' : 'background tasks'
+  // Stopping a wait stops only the waiting: the agent it called works on.
+  const waits = tasks.filter((task) => task.isWait).length
+  const commands = count - waits
+  const endsNote = commands === 0 ? '' : ` Stopping ends ${waits === 0 ? (count === 1 ? 'it' : 'them') : `the ${commands === 1 ? 'task' : 'tasks'}`} now.`
+  const waitNote = waits === 0 ? '' : ` ${waits === 1 ? 'An agent it called keeps' : 'Agents it called keep'} working, and stopping only stops waiting for ${waits === 1 ? 'it' : 'them'}.`
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
@@ -44,8 +49,8 @@ export function StopSessionDialog({ open, onOpenChange, tasks, turnInProgress, o
           </AlertDialogTitle>
           <AlertDialogDescription>
             {turnInProgress
-              ? `The agent is running ${count} ${noun} alongside this response. They can keep running after the response is stopped.`
-              : `The agent is waiting on ${count} ${noun}. Stopping ends ${count === 1 ? 'it' : 'them'} now.`}
+              ? `The agent is running ${count} ${noun} alongside this response. They can keep running after the response is stopped.${waitNote}`
+              : `The agent is waiting on ${count} ${noun}.${endsNote}${waitNote}`}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <ul className="max-h-48 space-y-1 overflow-y-auto text-sm" data-testid="stop-session-dialog-tasks">
@@ -72,7 +77,7 @@ export function StopSessionDialog({ open, onOpenChange, tasks, turnInProgress, o
             className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             onClick={onStopAll}
           >
-            {turnInProgress ? 'Stop everything' : `Stop ${count === 1 ? 'task' : 'tasks'}`}
+            {turnInProgress ? 'Stop everything' : commands === 0 ? 'Stop waiting' : `Stop ${count === 1 ? 'task' : 'tasks'}`}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

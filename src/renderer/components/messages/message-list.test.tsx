@@ -11,6 +11,7 @@ import { MessageList } from './message-list'
 // instanceof check sees.
 import { TranscriptNotFoundError } from '@renderer/hooks/use-messages'
 import { useDraftText } from '@renderer/context/drafts-context'
+import { SessionTrayProvider, useRequiredTray, useTrayState } from '@renderer/context/session-tray-context'
 import { renderWithProviders } from '@renderer/test/test-utils'
 import { createUserMessage, createAssistantMessage, createToolCall, createCompactBoundary } from '@renderer/test/factories'
 import type { ProviderErrorPresentation } from '@shared/lib/llm-provider/error-presentation'
@@ -287,6 +288,35 @@ describe('MessageList', () => {
     )
     expect(screen.getByText('Hi')).toBeInTheDocument()
     expect(screen.getByText('Hello!')).toBeInTheDocument()
+  })
+
+  it('shows a persisted agent finish between the caller’s replies and opens the called session', () => {
+    function TrayTarget() {
+      const { tabs } = useTrayState(useRequiredTray())
+      const call = tabs.find(tab => tab.kind === 'utility' && tab.id === 'invoked-agents')
+      return <output aria-label="Opened session">{call?.kind === 'utility' ? JSON.stringify(call.target) : null}</output>
+    }
+
+    mockMessagesData.data = [
+      createUserMessage({ content: { text: 'Ask Agent A to check the news.' } }),
+      createAssistantMessage({ content: { text: 'Agent A is working on it.' } }),
+      createUserMessage({ content: { text: '[SYSTEM] Agent "Agent A" (agent-a, session s9) finished: completed.\nIts last message:\n> Text for the caller agent.' } }),
+      createAssistantMessage({ content: { text: 'Here are the headlines.' } }),
+    ]
+    renderWithProviders(
+      <SessionTrayProvider agentSlug="agent-1" sessionId="s-1">
+        <MessageList sessionId="s-1" agentSlug="agent-1" />
+        <TrayTarget />
+      </SessionTrayProvider>,
+    )
+
+    const row = screen.getByTestId('agent-finished-notice')
+    expect(row).toHaveTextContent('Agent A finished')
+    expect(screen.getByText('Agent A is working on it.').compareDocumentPosition(row)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(row.compareDocumentPosition(screen.getByText('Here are the headlines.'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(screen.queryByText('Text for the caller agent.')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Agent A finished. View session' }))
+    expect(screen.getByRole('status', { name: 'Opened session' })).toHaveTextContent('{"slug":"agent-a","sessionId":"s9"}')
   })
 
   it('shows outbound reports beside the completed conversation, with the time each was sent', () => {

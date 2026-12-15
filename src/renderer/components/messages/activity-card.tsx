@@ -1,6 +1,6 @@
 import { CalledAgentAvatar, type CalledSessionState } from '@renderer/components/agents/called-agent-avatar'
 import { cn } from '@shared/lib/utils'
-import { ChevronDown, ChevronRight, Circle, CircleCheckBig, Loader2, Monitor, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, Circle, CircleCheckBig, Loader2, Monitor, Pause, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 
 import { useElapsedTimer } from '@renderer/hooks/use-elapsed-timer'
@@ -49,7 +49,7 @@ export interface ActivityBackgroundTask {
   detail?: string | null
 }
 
-/** A conversation this turn started or continued with another agent (invoke_agent). */
+/** A conversation the caller is waiting on or whose wait ended this turn. */
 export interface ActivityAgentCall {
   key: string
   /** The called agent's name. */
@@ -58,10 +58,12 @@ export interface ActivityAgentCall {
   agent?: Pick<ApiAgent, 'slug' | 'avatar'> | null
   /** What this session asked of it. */
   prompt: string
-  /** Working while the called session is; completed once it has stopped. */
+  /** The called session's activity while the wait is open. */
   state: CalledSessionState
-  /** The called session; null until the call has returned it, and the row cannot open before then. */
-  sessionId: string | null
+  /** The session the wait is on. */
+  sessionId: string
+  /** The session's open wait on it: the row times it and can stop it. */
+  wait?: { id: string; openedAt: string }
 }
 
 export interface ActivityComputerUse {
@@ -291,6 +293,7 @@ export function ActivityCard({
                 call={call}
                 tracerRow={computerUseRows + subagents.length + index}
                 onOpen={onOpenAgentCall && call.sessionId ? () => onOpenAgentCall(call) : undefined}
+                onStopTask={onStopTask}
               />
             ))}
 
@@ -342,12 +345,14 @@ function formatActivityCount(count: number, singular: string, plural: string): s
   return `${count} ${count === 1 ? singular : plural}`
 }
 
-function AgentCallActivityRow({ call, tracerRow, onOpen }: {
+function AgentCallActivityRow({ call, tracerRow, onOpen, onStopTask }: {
   call: ActivityAgentCall
   tracerRow: number
   onOpen?: () => void
+  onStopTask?: (taskId: string) => Promise<void>
 }) {
   const running = call.state !== 'idle'
+  const elapsed = useElapsedTimer(call.wait?.openedAt ?? null)
   const fullText = call.prompt ? `${call.name} ${call.prompt}` : call.name
   const content = (
     <>
@@ -365,7 +370,7 @@ function AgentCallActivityRow({ call, tracerRow, onOpen }: {
       data-tracer-live={running ? 'true' : undefined}
     >
       <div className={cn('flex items-center gap-1.5', !running && 'text-muted-foreground')}>
-        <RowMark>{running ? null : <span>✓</span>}</RowMark>
+        <RowMark>{running ? null : call.wait ? <Pause aria-label="Paused" className="h-2.5 w-2.5" /> : <span aria-label="Wait closed">✓</span>}</RowMark>
         {onOpen ? (
           <button
             type="button"
@@ -380,6 +385,12 @@ function AgentCallActivityRow({ call, tracerRow, onOpen }: {
           </button>
         ) : (
           <span className="flex min-w-0 flex-1 items-center gap-1" title={fullText}>{content}</span>
+        )}
+        {elapsed && (
+          <span className="shrink-0 text-muted-foreground tabular-nums">{elapsed}</span>
+        )}
+        {onStopTask && call.wait && (
+          <StopTaskButton taskId={call.wait.id} label={`Stop waiting for ${call.name}`} onStop={onStopTask} />
         )}
       </div>
     </li>

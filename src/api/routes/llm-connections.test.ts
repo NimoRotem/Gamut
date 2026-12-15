@@ -103,6 +103,41 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
+describe('initial app model', () => {
+  it('saves the only eligible global connection’s default and keeps it when another is added', async () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', '')
+    await request('', 'POST', draft('alice'), 'alice')
+    await request('', 'POST', { name: 'Unconfigured Anthropic', provider: 'anthropic' })
+    expect(state.settings.llmDefault).toBeUndefined()
+
+    const created = await request('', 'POST', {
+      name: 'Anthropic API', provider: 'anthropic', config: { apiKeys: { anthropicApiKey: 'test-key' } },
+    })
+    expect(created.status).toBe(201)
+    const { id } = await created.json()
+    const selection = { llmProviderId: id, model: 'opus' }
+    expect(state.settings.llmDefault).toEqual(selection)
+    expect((await request('', 'POST', draft())).status).toBe(201)
+    expect(await (await request('')).json()).toMatchObject({ defaultSelection: selection })
+  })
+
+  it('leaves the app default unset when more than one global connection qualifies', async () => {
+    const { id } = await (await request('', 'POST', draft())).json()
+    // An older profile may already have a configured connection without a default.
+    delete state.settings.llmDefault
+    expect((await request(`/${id}`, 'PUT', { ...draft(), name: 'Renamed' })).status).toBe(200)
+    expect((await request('', 'POST', draft())).status).toBe(201)
+    expect(await (await request('')).json()).toMatchObject({ defaultSelection: null })
+  })
+
+  it('sets the app default when an edit configures the only eligible connection', async () => {
+    const { id } = await (await request('', 'POST', { ...draft(), config: {} })).json()
+    expect(state.settings.llmDefault).toBeUndefined()
+    expect((await request(`/${id}`, 'PUT', draft())).status).toBe(200)
+    expect(state.settings.llmDefault).toEqual({ llmProviderId: id, model: 'model' })
+  })
+})
+
 describe('connection API ownership and root protection', () => {
   it('exposes provider model availability only to connection viewers', async () => {
     const created = await request('', 'POST', draft('alice'), 'alice')
@@ -164,7 +199,7 @@ describe('connection API ownership and root protection', () => {
     expect(write.status).toBe(200)
     expect(await write.json()).toEqual({
       success: true,
-      before: { defaultSelection: null, summarizerSelection: null },
+      before: { defaultSelection: { llmProviderId: id, model: 'model' }, summarizerSelection: null },
       after: { defaultSelection: { llmProviderId: id, model: 'model' }, summarizerSelection: null },
     })
     expect((await request(`/${id}`, 'DELETE')).status).toBe(400)

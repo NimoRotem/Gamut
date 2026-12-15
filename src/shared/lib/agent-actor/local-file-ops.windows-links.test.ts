@@ -146,6 +146,7 @@ describe.each(TIERS)('LocalFileOps on the %s tier, with links planted in the wor
     expect(await text(await files.read('folder-symlink-inside/a.txt'))).toBe('inside')
     expect((await files.stat('folder-symlink-inside/a.txt'))?.kind).toBe('file')
     expect((await files.list('folder-symlink-inside')).map((entry) => entry.name)).toEqual(['a.txt'])
+    expect(await files.listPossibleFileNames('folder-symlink-inside')).toEqual(['a.txt'])
     await files.write('folder-symlink-inside/new.txt', bytes('written'))
     expect(fs.readFileSync(path.join(root, 'real', 'new.txt'), 'utf-8')).toBe('written')
     await files.putDoc('folder-symlink-inside/deep/doc.txt', 'doc')
@@ -211,6 +212,10 @@ describe.each(TIERS)('LocalFileOps on the %s tier, with links planted in the wor
       run('list shows nothing from outside', async () => {
         const listed = await answer(files.list(link.name))
         if ('value' in listed) expect(listed.value).toEqual([])
+      })
+
+      run('the fast transcript listing reveals no outside filenames', async () => {
+        expect(await answer(files.listPossibleFileNames(link.name))).toEqual({ refused: 'not-found' })
       })
 
       run('read is refused', async () => {

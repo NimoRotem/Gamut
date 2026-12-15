@@ -71,6 +71,15 @@ async function assertEntryType(entryPath: string, type: WorkspaceEntryType): Pro
   }
 }
 
+async function isSymbolicLink(entryPath: string): Promise<boolean> {
+  try {
+    return (await fs.promises.lstat(entryPath)).isSymbolicLink();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
 export async function renameWorkspaceEntry(
   request: RenameWorkspaceEntryRequest,
   workspaceRoot = CONTAINER_WORKSPACE_ROOT,
@@ -102,6 +111,11 @@ export async function deleteWorkspaceEntry(
   workspaceRoot = CONTAINER_WORKSPACE_ROOT,
 ): Promise<void> {
   const entryPath = resolveWorkspaceEntry(request.path, workspaceRoot);
+  // A link is removed as a link, whatever its target is; the target is never touched.
+  if (await isSymbolicLink(entryPath)) {
+    await fs.promises.unlink(entryPath);
+    return;
+  }
   await assertEntryType(entryPath, request.type);
 
   if (request.type === 'directory') {

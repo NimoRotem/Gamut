@@ -105,7 +105,7 @@ test('a real caller sends and downloads the same binary through a real callee', 
     'Invokes another agent with a binary attachment and downloads its delivered result.',
     [
       'This agent is the sender in a live x-agent file-transfer probe.',
-      'Follow the user workflow exactly. Use list_agents, invoke_agent with the supplied attachment and sync=true,',
+      'Follow the user workflow exactly. Use list_agents, invoke_agent with the supplied attachment,',
       'get_agent_session_transcript to discover delivered files, and download_agent_file with the returned identifiers.',
       'Never claim success unless download_agent_file succeeds. Do not ask questions.',
     ].join(' '),
@@ -141,9 +141,9 @@ test('a real caller sends and downloads the same binary through a real callee', 
 
   const prompt = [
     `Run the x-agent binary roundtrip with ${calleeName} (${calleeSlug}).`,
-    `Invoke that exact agent with sync=true and attach the ${FIXTURE_NAME} file from this message.`,
+    `Invoke that exact agent and attach the ${FIXTURE_NAME} file from this message.`,
     `Tell it to copy the attachment byte-for-byte to ${DELIVERED_PATH}, verify with cmp, and call deliver_file.`,
-    'After the invocation, call get_agent_session_transcript using the returned session id, with sync=true if needed.',
+    'After its finish notice arrives, call get_agent_session_transcript using the returned session id.',
     'Use the delivered file metadata to call download_agent_file. Then run sha256sum on the downloaded file.',
     `Finish with exactly ROUNDTRIP_COMPLETE ${EXPECTED_SHA256}. Do not stop before the download succeeds.`,
   ].join(' ')

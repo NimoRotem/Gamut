@@ -532,6 +532,7 @@ it('a first key save leaves the default and summarizer another writer chose mean
   state.settings.llmLegacyProviderId = undefined
   await runDataMigrations(handle.db, [importLlmConnections])
   const other = await add('Other')
+  delete state.settings.llmDefault
   state.settings.apiKeys = { anthropicApiKey: 'first-key' }
   expect(state.settings.llmDefault).toBeUndefined()
   state.beforeNextWrite = () => {
@@ -545,6 +546,16 @@ it('a first key save leaves the default and summarizer another writer chose mean
   expect(state.beforeNextWrite).toBeUndefined()
   expect(state.settings.llmDefault).toEqual({ llmProviderId: other, model: 'a' })
   expect(state.settings.llmSummarizer).toEqual({ llmProviderId: other, model: 'a' })
+})
+
+it('initializing the app default leaves a selection another writer made meanwhile', async () => {
+  const selection = { llmProviderId: 'concurrently-configured', model: 'opus' }
+  state.beforeNextWrite = () => {
+    state.settings = { ...state.settings, llmDefault: selection }
+  }
+  await add()
+  expect(state.beforeNextWrite).toBeUndefined()
+  expect(state.settings.llmDefault).toEqual(selection)
 })
 
 it('legacy model updates preserve explicit pins without replacing connection-local catalog edits', async () => {

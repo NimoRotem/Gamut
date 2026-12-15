@@ -4,7 +4,7 @@ import { OPENAI_TTS_VOICES } from './openai-voices'
 import { OPENAI_LIVE_VOICES, resolveOpenAILiveVoice } from './openai-live-voices'
 import type { TtsVoiceInfo } from './tts-preferences'
 import type { TtsSynthesisInput, TtsSynthesisProvider } from './tts-types'
-import { BaseVoiceProvider, type VoiceProviderSettings } from './voice-provider'
+import { BaseSpeechProvider, type VoiceProviderSettings } from './voice-provider'
 import { getSettings, type AppSettings, type VoiceProvider } from '../config/settings'
 import { configuredLlmClientFrom, createSummarizerText } from '../llm-provider/helpers'
 import { background } from '../background'
@@ -31,7 +31,7 @@ const MIME_TO_EXT: Record<string, string> = {
 
 export type { OpenaiVoiceMessages }
 
-export class OpenaiVoiceProvider extends BaseVoiceProvider implements LiveConversationProvider, TtsSynthesisProvider {
+export class OpenaiVoiceProvider extends BaseSpeechProvider implements LiveConversationProvider, TtsSynthesisProvider {
   readonly id: VoiceProvider = 'openai'
   readonly name: string = 'OpenAI'
   protected readonly settingsKeyField = 'openaiApiKey' as const
@@ -76,7 +76,7 @@ export class OpenaiVoiceProvider extends BaseVoiceProvider implements LiveConver
     return response.body
   }
 
-  override getConversationEngine() {
+  getConversationEngine() {
     return 'openai-live' as const
   }
 
@@ -216,10 +216,6 @@ export class OpenaiVoiceProvider extends BaseVoiceProvider implements LiveConver
       throw new Error(`${this.name} returned an unexpected response: missing client secret value`)
     }
     return data.value
-  }
-
-  override supportsTranscription(): boolean {
-    return true
   }
 
   override async transcribeAudio(apiKey: string, audioBuffer: Buffer, mimeType: string): Promise<string> {

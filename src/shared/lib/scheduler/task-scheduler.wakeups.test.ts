@@ -380,7 +380,8 @@ describe('scheduled tasks fired by their wakeups', () => {
       await armed({ id: 'one-off', scheduleType: 'at', isRecurring: false, nextExecutionAt: new Date(NOW.getTime() + 1_000) })
       await advance(1_000)
       expect(sessionsStarted()).toBe(1)
-      expect((taskManager() as LocalTaskManager).scheduled()).toEqual([])
+      // Only the session waits' start sweep is left, a minute after start.
+      expect((taskManager() as LocalTaskManager).scheduled().map((job) => job.id)).toEqual(['agent.session-waits-sweep'])
     })
 
     it('executes due tasks one at a time, whatever comes due together', async () => {

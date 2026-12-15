@@ -1,5 +1,5 @@
-import { VOICE_PROVIDER_OPTIONS, PROVIDER_CONFIG, isApiKeyProvider, getConversationNotice, type ApiKeyProvider } from '@renderer/lib/voice/registry/catalog'
-import { useState, useCallback } from 'react'
+import { VOICE_PROVIDER_OPTIONS, getConversationNotice } from '@renderer/lib/voice/registry/catalog'
+import { useState, useCallback, type ReactNode } from 'react'
 import {
   Select,
   SelectContent,
@@ -7,191 +7,29 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@renderer/components/ui/select'
-import { Input } from '@renderer/components/ui/input'
-import { Label } from '@renderer/components/ui/label'
 import { Button } from '@renderer/components/ui/button'
 import { Switch } from '@renderer/components/ui/switch'
 import { Alert, AlertDescription } from '@renderer/components/ui/alert'
 import { useSettings, useUpdateSettings } from '@renderer/hooks/use-settings'
 import { useUserSettings, useUpdateUserSettings } from '@renderer/hooks/use-user-settings'
 import { useUser } from '@renderer/context/user-context'
-import { apiFetch } from '@renderer/lib/api'
-import { AlertTriangle, Eye, EyeOff, Check, Loader2, ExternalLink, Square, Volume2 } from 'lucide-react'
+import { AlertTriangle, Loader2, Square, Volume2 } from 'lucide-react'
 import { useIsTtsConfigured, useVoiceConversationEngine, useTtsVoices, useVoiceInput } from '@renderer/hooks/use-voice-input'
 import { readAloud } from '@renderer/lib/voice/services/read-aloud'
 import { useReadAloud } from '@renderer/hooks/use-read-aloud'
 import { VoiceInputButton, VoiceInputError } from '@renderer/components/ui/voice-input-button'
-import { usePlatformAuthStatus } from '@renderer/hooks/use-platform-auth'
-import type { ApiKeyStatus, VoiceProvider } from '@shared/lib/config/settings'
+import { useSaveVoiceConnection, useVoiceConnections } from '@renderer/hooks/use-voice-connections'
+import type { VoiceProvider } from '@shared/lib/config/settings'
+import type { VoiceConnectionView } from '@shared/lib/voice/connection-types'
+import { STT_PROVIDERS, TTS_PROVIDERS, LIVE_PROVIDERS } from '@shared/lib/voice/provider-types'
+import { voiceRouting, type VoiceRouting } from '@shared/lib/voice/routing'
+// The one place settings mention the shipped iOS app's limits; it goes with the compat layer.
+import { supportsMobileChainedCall } from '@shared/lib/voice/mobile-compat'
 import { TTS_SPEEDS, resolveHoldSound, resolveTtsSpeed, resolveUserMusic, type TtsVoiceInfo } from '@shared/lib/voice/tts-preferences'
 import { userMusicSupported } from '@renderer/hooks/use-user-music'
 import { MicrophoneSettings } from './microphone-settings'
-import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
-
-function SttApiKeyInput({ provider, disabled }: { provider: ApiKeyProvider; disabled: boolean }) {
-  const { data: settings } = useSettings()
-  const updateSettings = useUpdateSettings()
-  const config = PROVIDER_CONFIG[provider]
-
-  const [apiKeyInput, setApiKeyInput] = useState('')
-  const [showApiKey, setShowApiKey] = useState(false)
-  const [isValidating, setIsValidating] = useState(false)
-  const [validationResult, setValidationResult] = useState<{ valid: boolean; error?: string } | null>(null)
-  const [isRemoving, setIsRemoving] = useState(false)
-
-  const apiKeyStatus: ApiKeyStatus | undefined = settings?.apiKeyStatus?.[config.statusField]
-  const isBusy = isValidating || isRemoving
-
-  const handleValidateAndSave = async () => {
-    if (!apiKeyInput.trim()) return
-    setIsValidating(true)
-    setValidationResult(null)
-
-    try {
-      const res = await apiFetch('/api/settings/validate-stt-key', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ provider, apiKey: apiKeyInput.trim() }),
-      })
-      const result = await res.json()
-      setValidationResult(result)
-
-      if (result.valid) {
-        await updateSettings.mutateAsync({
-          apiKeys: { [config.apiKeyField]: apiKeyInput.trim() },
-        })
-        setApiKeyInput('')
-        setShowApiKey(false)
-      }
-    } catch {
-      setValidationResult({ valid: false, error: 'Failed to validate API key' })
-    } finally {
-      setIsValidating(false)
-    }
-  }
-
-  const handleRemoveApiKey = async () => {
-    setIsRemoving(true)
-    try {
-      await updateSettings.mutateAsync({
-        apiKeys: { [config.apiKeyField]: '' },
-      })
-      setValidationResult(null)
-    } catch (error) {
-      console.error('Failed to remove API key:', error)
-    } finally {
-      setIsRemoving(false)
-    }
-  }
-
-  return (
-    <div className="space-y-2">
-      <Label htmlFor={`${provider}-api-key`}>
-        {VOICE_PROVIDER_OPTIONS.find(p => p.value === provider)?.label} API Key
-      </Label>
-
-      {apiKeyStatus?.isConfigured && (
-        <div className="flex items-center gap-2">
-          <span
-            className={`text-xs px-2 py-0.5 rounded-full ${
-              apiKeyStatus.source === 'settings'
-                ? 'bg-green-500/10 text-green-700 dark:text-green-400'
-                : 'bg-blue-500/10 text-blue-700 dark:text-blue-400'
-            }`}
-          >
-            {apiKeyStatus.source === 'settings'
-              ? 'Using saved setting'
-              : 'Using environment variable'}
-          </span>
-        </div>
-      )}
-
-      <div className="relative">
-        <Input
-          id={`${provider}-api-key`}
-          type={showApiKey ? 'text' : 'password'}
-          value={apiKeyInput}
-          onChange={(e) => {
-            setApiKeyInput(e.target.value)
-            setValidationResult(null)
-          }}
-          placeholder={apiKeyStatus?.isConfigured ? '••••••••••••••••' : config.placeholder}
-          className="pr-10"
-          disabled={disabled || isBusy}
-        />
-        <button
-          type="button"
-          onClick={() => setShowApiKey(!showApiKey)}
-          className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-          disabled={disabled || isBusy}
-        >
-          {showApiKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-        </button>
-      </div>
-
-      {validationResult && (
-        <Alert variant={validationResult.valid ? 'default' : 'destructive'}>
-          {validationResult.valid ? (
-            <Check className="h-4 w-4" />
-          ) : (
-            <AlertTriangle className="h-4 w-4" />
-          )}
-          <AlertDescription>
-            {validationResult.valid
-              ? 'API key is valid and has been saved.'
-              : validationResult.error || 'Invalid API key'}
-          </AlertDescription>
-        </Alert>
-      )}
-
-      <p className="text-xs text-muted-foreground">
-        {apiKeyStatus?.source === 'settings'
-          ? 'Your API key is saved locally. Enter a new key to replace it.'
-          : apiKeyStatus?.source === 'env'
-            ? `Save a key here to override the ${config.envVar} environment variable.`
-            : (
-              <>
-                Get your API key from the{' '}
-                <a
-                  href={config.dashboardUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-primary hover:underline inline-flex items-center gap-1"
-                >
-                  {config.dashboardLabel}
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-              </>
-            )}
-      </p>
-
-      <div className="flex gap-2">
-        {apiKeyInput.trim() && (
-          <Button size="sm" onClick={handleValidateAndSave} disabled={isBusy}>
-            {isValidating ? (
-              <>
-                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                Validating...
-              </>
-            ) : (
-              'Validate & save'
-            )}
-          </Button>
-        )}
-        {apiKeyStatus?.source === 'settings' && (
-          <Button
-            size="sm"
-            variant="soft"
-            onClick={handleRemoveApiKey}
-            disabled={isBusy}
-          >
-            {isRemoving ? 'Removing...' : 'Remove saved key'}
-          </Button>
-        )}
-      </div>
-    </div>
-  )
-}
+import { SettingField, SettingRow, SettingsCard, SettingsSection } from './setting-row'
+import { VoiceConnections } from './voice-connections'
 
 function VoiceTest() {
   const [transcript, setTranscript] = useState('')
@@ -232,8 +70,6 @@ function VoiceTest() {
     </div>
   )
 }
-
-const VALID_PROVIDERS = new Set(VOICE_PROVIDER_OPTIONS.map(p => p.value))
 
 const VOICE_PREVIEW_ID = 'settings-voice-preview'
 const VOICE_PREVIEW_TEXT = 'Hi! This is how your agent will sound when it reads a reply out loud.'
@@ -345,44 +181,48 @@ function PersonalVoiceSection({ heading, offerWorkspaceDefault }: { heading: str
   return (
     <SettingsSection title={heading} data-testid="personal-voice-section">
       <SettingsCard>
-        <SettingRow
-          name="Voice"
-          help="Used when an agent's reply is read aloud. Only you hear your choice."
-          htmlFor="tts-voice"
-          right={
-            <VoicePicker
-              id="tts-voice"
-              voices={voices}
-              value={offerWorkspaceDefault ? ownVoice : (ownVoice ?? workspaceDefault ?? null)}
-              disabled={isLoading}
-              workspaceDefault={offerWorkspaceDefault ? workspaceDefault : undefined}
-              onChange={(ttsVoice) => updateUserSettings.mutate({ voice: { ttsVoice } }, { onSuccess: () => readAloud.restart() })}
+        {voices.length > 0 && (
+          <>
+            <SettingRow
+              name="Voice"
+              help="Used when an agent's reply is read aloud. Only you hear your choice."
+              htmlFor="tts-voice"
+              right={
+                <VoicePicker
+                  id="tts-voice"
+                  voices={voices}
+                  value={offerWorkspaceDefault ? ownVoice : (ownVoice ?? workspaceDefault ?? null)}
+                  disabled={isLoading}
+                  workspaceDefault={offerWorkspaceDefault ? workspaceDefault : undefined}
+                  onChange={(ttsVoice) => updateUserSettings.mutate({ voice: { ttsVoice } }, { onSuccess: () => readAloud.restart() })}
+                />
+              }
             />
-          }
-        />
-        <SettingRow
-          name="Speed"
-          htmlFor="tts-speed"
-          right={
-            <Select
-              variant="row"
-              value={String(speed)}
-              onValueChange={(v) => updateUserSettings.mutate({ voice: { ttsSpeed: Number(v) } }, { onSuccess: () => readAloud.restart() })}
-              disabled={isLoading}
-            >
-              <SelectTrigger id="tts-speed">
-                {/* A stored speed off the preset list still needs a readable trigger. */}
-                <SelectValue>{speedOption?.label ?? `${speed}×`}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {TTS_SPEEDS.map((s) => (
-                  <SelectItem key={s.value} value={String(s.value)}>{s.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          }
-        />
-        <VoicePreviewRow />
+            <SettingRow
+              name="Speed"
+              htmlFor="tts-speed"
+              right={
+                <Select
+                  variant="row"
+                  value={String(speed)}
+                  onValueChange={(v) => updateUserSettings.mutate({ voice: { ttsSpeed: Number(v) } }, { onSuccess: () => readAloud.restart() })}
+                  disabled={isLoading}
+                >
+                  <SelectTrigger id="tts-speed">
+                    {/* A stored speed off the preset list still needs a readable trigger. */}
+                    <SelectValue>{speedOption?.label ?? `${speed}×`}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {TTS_SPEEDS.map((s) => (
+                      <SelectItem key={s.value} value={String(s.value)}>{s.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              }
+            />
+            <VoicePreviewRow />
+          </>
+        )}
         <SettingRow
           name="Hold sound in voice mode"
           help="A soft loop while the agent works, so silence never reads as a dropped call."
@@ -418,32 +258,124 @@ function PersonalVoiceSection({ heading, offerWorkspaceDefault }: { heading: str
 
 /**
  * Admin, shared deployments only: what people hear until they pick their own
- * voice. The status endpoint already resolves the stored default against the
- * provider's catalogue (and a settings save invalidates it), so it is read
- * from there rather than re-derived from the raw setting.
+ * voice. Each connection has its own voices, so this sits in the section of
+ * the connection that reads aloud and is saved on it. The status endpoint
+ * already resolves the stored default against the provider's catalogue, so it
+ * is read from there rather than re-derived from the raw setting.
  */
-function DefaultVoiceSection({ disabled }: { disabled: boolean }) {
+function DefaultVoiceField({ connection, disabled }: { connection: VoiceProvider; disabled: boolean }) {
   const { voices, defaultVoice } = useTtsVoices()
-  const updateSettings = useUpdateSettings()
-
+  const saveConnection = useSaveVoiceConnection()
+  if (voices.length === 0) return null
   return (
-    <SettingsSection title="Default voice" data-testid="default-voice-section">
-      <SettingsCard>
-        <SettingRow
-          name="Voice for anyone who hasn't picked their own"
-          htmlFor="tts-default-voice"
-          right={
-            <VoicePicker
-              id="tts-default-voice"
-              voices={voices}
-              value={defaultVoice ?? null}
-              disabled={disabled}
-              onChange={(ttsVoice) => { if (ttsVoice) updateSettings.mutate({ voice: { ttsVoice } }) }}
-            />
-          }
-        />
-      </SettingsCard>
-    </SettingsSection>
+    <div data-testid="default-voice-setting">
+      <SettingField
+        name="Default voice"
+        help="What everyone hears until they pick their own voice."
+        htmlFor="tts-default-voice"
+        right={
+          <VoicePicker
+            id="tts-default-voice"
+            voices={voices}
+            value={defaultVoice ?? null}
+            disabled={disabled || saveConnection.isPending}
+            onChange={(ttsVoice) => {
+              if (ttsVoice) saveConnection.mutate({ id: connection, save: { ttsVoice } }, { onSuccess: () => readAloud.restart() })
+            }}
+          />
+        }
+      />
+      {saveConnection.error && <p className="mt-1 text-xs text-destructive" role="alert">{saveConnection.error.message}</p>}
+    </div>
+  )
+}
+
+const routes = {
+  stt: { label: 'Speech-to-text', providers: STT_PROVIDERS, help: 'Dictation and transcription of audio messages.' },
+  tts: { label: 'Text-to-speech', providers: TTS_PROVIDERS, help: 'Read agent replies aloud.' },
+  conversation: { label: 'Voice mode', providers: LIVE_PROVIDERS, help: 'Talk in real time, or use the speech-to-text and text-to-speech providers selected above.' },
+} satisfies Record<keyof VoiceRouting, { label: string; providers: readonly VoiceProvider[]; help: string }>
+
+/** Why a provider cannot take a role now, by provider ('chained' for voice mode's composed engine). */
+type UnavailableReasons = Partial<Record<VoiceProvider | 'chained', string>>
+
+/**
+ * Each role's unavailable providers, as the host reports its connections. A
+ * provider the host does not list (Local where it cannot run) is unavailable.
+ */
+function unavailableByRole(connections: readonly VoiceConnectionView[]): Record<keyof VoiceRouting, UnavailableReasons> {
+  const reasons = (role: keyof VoiceRouting): UnavailableReasons => Object.fromEntries(VOICE_PROVIDER_OPTIONS.flatMap(({ value }) => {
+    const connection = connections.find(entry => entry.id === value)
+    if (!connection) return [[value, 'Not available on this server']]
+    const availability = connection.roles[role]
+    return availability && !availability.ready ? [[value, availability.reason]] : []
+  }))
+  return { stt: reasons('stt'), tts: reasons('tts'), conversation: reasons('conversation') }
+}
+
+function ProviderRow({ role, routing, unavailable, disabled }: {
+  role: keyof VoiceRouting
+  routing: VoiceRouting
+  unavailable: UnavailableReasons
+  disabled: boolean
+}) {
+  const update = useUpdateSettings()
+  const { label, providers, help } = routes[role]
+  const value = routing[role]
+  const options = VOICE_PROVIDER_OPTIONS.filter(p => providers.some(id => id === p.value))
+  const selected = options.find(p => p.value === value)
+  const id = `${role}-provider`
+  const chained = value === 'chained'
+  let status: ReactNode
+  if (value && unavailable[value]) {
+    status = unavailable[value]
+  } else if (chained && !supportsMobileChainedCall(routing)) {
+    status = 'Chained calls on iOS require Deepgram for both speech providers.'
+  } else if (role === 'stt' && selected?.docsUrl) {
+    status = <a href={selected.docsUrl} target="_blank" rel="noopener noreferrer" className="hover:underline">Supported languages ↗</a>
+  }
+  return (
+    <SettingRow
+      name={label}
+      htmlFor={id}
+      help={help}
+      status={status}
+      right={
+        <Select
+          variant="row"
+          value={value ?? 'off'}
+          disabled={disabled || update.isPending}
+          onValueChange={(choice) => {
+            const provider = options.find(p => p.value === choice)?.value
+            const next = role === 'conversation' && choice === 'chained' ? 'chained' : provider
+            if (choice !== 'off' && (!next || unavailable[next])) return
+            const voice = { routing: { [role]: next ?? null } }
+            if (role === 'tts') update.mutate({ voice }, { onSuccess: () => readAloud.resetConnection() })
+            else update.mutate({ voice })
+          }}
+        >
+          <SelectTrigger id={id}>
+            <SelectValue>{chained ? 'Chained' : selected?.label ?? 'Off'}</SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="off">Off</SelectItem>
+            {options.map(p => (
+              <SelectItem key={p.value} value={p.value} disabled={!!unavailable[p.value]}>
+                {p.label}
+                <span className="text-muted-foreground ml-2">
+                  {unavailable[p.value] ?? p.models[role]}
+                </span>
+              </SelectItem>
+            ))}
+            {role === 'conversation' && (
+              <SelectItem value="chained" disabled={!!unavailable.chained}>
+                Chained<span className="text-muted-foreground ml-2">{unavailable.chained ?? 'Use both speech providers'}</span>
+              </SelectItem>
+            )}
+          </SelectContent>
+        </Select>
+      }
+    />
   )
 }
 
@@ -454,29 +386,42 @@ export function VoiceTab() {
   // endpoint is admin-only too, so members must not even ask for it.
   const showAdminFeatures = !isAuthMode || isAdmin
   const { data: settings, isLoading } = useSettings({ enabled: showAdminFeatures })
-  const updateSettings = useUpdateSettings()
-  const { data: platformAuth } = usePlatformAuthStatus()
+  const { data: connectionsData } = useVoiceConnections({ enabled: showAdminFeatures })
   const ttsAvailable = useIsTtsConfigured()
   const conversationEngine = useVoiceConversationEngine()
   const conversationNotice = getConversationNotice(conversationEngine)
-  const isPlatformConnected = platformAuth?.connected ?? false
-  const rawProvider = settings?.voice?.sttProvider
-  const selectedProvider = rawProvider && VALID_PROVIDERS.has(rawProvider) ? rawProvider : undefined
-
-  const hasKeyConfigured = selectedProvider && (
-    selectedProvider === 'platform'
-      ? isPlatformConnected
-      : isApiKeyProvider(selectedProvider) && settings?.apiKeyStatus?.[PROVIDER_CONFIG[selectedProvider].statusField]?.isConfigured
-  )
-
-  const providerInfo = selectedProvider ? VOICE_PROVIDER_OPTIONS.find(p => p.value === selectedProvider) : undefined
+  const routing = voiceRouting(settings?.voice)
+  // What each connection can take now is the host's answer; chained composes the two speech choices.
+  const unavailableFor = unavailableByRole(connectionsData?.connections ?? [])
+  if (!routing.stt || !routing.tts) unavailableFor.conversation.chained = 'Choose both speech providers to use this mode.'
+  else if (unavailableFor.stt[routing.stt] || unavailableFor.tts[routing.tts]) unavailableFor.conversation.chained = 'Connect both speech providers to use this mode.'
 
   return (
     <div className="space-y-6">
       <MicrophoneSettings />
 
-      {ttsAvailable && (
-        <PersonalVoiceSection heading={isAuthMode ? 'Your voice' : 'Text-to-speech'} offerWorkspaceDefault={isAuthMode} />
+      {showAdminFeatures && (
+        <SettingsSection title="Providers">
+          <SettingsCard>
+            {(['stt', 'tts', 'conversation'] as const).map(role => (
+              // Until the host says what each connection can take, nothing is offered as ready.
+              <ProviderRow key={role} role={role} routing={routing} unavailable={unavailableFor[role]} disabled={isLoading || !connectionsData} />
+            ))}
+          </SettingsCard>
+        </SettingsSection>
+      )}
+
+      {showAdminFeatures && (
+        <VoiceConnections
+          connections={connectionsData?.connections}
+          routing={routing}
+          disabled={isLoading}
+          ttsSettings={ttsAvailable && isAuthMode && routing.tts ? <DefaultVoiceField connection={routing.tts} disabled={isLoading} /> : undefined}
+        />
+      )}
+
+      {(ttsAvailable || conversationEngine) && (
+        <PersonalVoiceSection heading={isAuthMode ? 'Your voice' : 'Playback'} offerWorkspaceDefault={isAuthMode} />
       )}
 
       {conversationNotice && (
@@ -490,86 +435,12 @@ export function VoiceTab() {
         </p>
       )}
 
-      {showAdminFeatures && (
-        <>
-          <SettingsSection title="Voice provider">
-            <SettingsCard>
-              <SettingRow
-                name="Provider"
-                htmlFor="stt-provider"
-                // What the selected provider needs and costs: it changes with the pick.
-                status={providerInfo && (
-                  <>
-                    {providerInfo.note}
-                    {providerInfo.docsUrl && (
-                      <>
-                        {' '}
-                        <a
-                          href={providerInfo.docsUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-primary hover:underline inline-flex items-center gap-0.5"
-                        >
-                          View details
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
-                      </>
-                    )}
-                  </>
-                )}
-                right={
-                  <Select
-                    variant="row"
-                    value={selectedProvider ?? ''}
-                    onValueChange={(value) => {
-                      if (value === 'platform' && !isPlatformConnected) return
-                      updateSettings.mutate({ voice: { sttProvider: value as VoiceProvider } })
-                    }}
-                    disabled={isLoading}
-                  >
-                    <SelectTrigger id="stt-provider">
-                      {/* The list names each provider's models; the row shows only the provider. */}
-                      <SelectValue placeholder="Select a provider">{providerInfo?.label}</SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      {VOICE_PROVIDER_OPTIONS.map((provider) => (
-                        <SelectItem
-                          key={provider.value}
-                          value={provider.value}
-                          disabled={'platformOnly' in provider && provider.platformOnly && !isPlatformConnected}
-                        >
-                          {provider.label}
-                          {'platformOnly' in provider && provider.platformOnly && !isPlatformConnected
-                            ? <span className="text-muted-foreground ml-2">(requires platform login)</span>
-                            : <span className="text-muted-foreground ml-2">({provider.model})</span>
-                          }
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                }
-              />
-            </SettingsCard>
-          </SettingsSection>
-
-          {selectedProvider && isApiKeyProvider(selectedProvider) && (
-            <SettingsSection title="API key">
-              <SettingsCard className="py-3 px-4">
-                <SttApiKeyInput key={selectedProvider} provider={selectedProvider} disabled={isLoading} />
-              </SettingsCard>
-            </SettingsSection>
-          )}
-
-          {ttsAvailable && isAuthMode && <DefaultVoiceSection disabled={isLoading} />}
-
-          {hasKeyConfigured && selectedProvider && (
-            <SettingsSection title="Test">
-              <SettingsCard className="py-3 px-4">
-                <VoiceTest />
-              </SettingsCard>
-            </SettingsSection>
-          )}
-        </>
+      {showAdminFeatures && routing.stt && !unavailableFor.stt[routing.stt] && (
+        <SettingsSection title="Test">
+          <SettingsCard className="py-3 px-4">
+            <VoiceTest />
+          </SettingsCard>
+        </SettingsSection>
       )}
     </div>
   )
