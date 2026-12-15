@@ -4,7 +4,7 @@ import https from 'https'
 import { z } from 'zod'
 import { BaseContainerClient, CONTAINER_INTERNAL_PORT } from './base-container-client'
 import type { ContainerConfig, ContainerInfo, ContainerStats, StartOptions, StopOptions, StopResult } from './types'
-import { deploymentCatalog, resolveResourceLevel } from './resource-levels'
+import { resolveResourceLevel } from './resource-levels'
 import { getSettings, type AppSettings } from '@shared/lib/config/settings'
 import { captureException } from '@shared/lib/error-reporting'
 import { isRunningInKubernetes } from './runtime-env'
@@ -298,7 +298,7 @@ export async function buildAgentPodManifest(
   envVars: Record<string, string>,
   ownerRef?: OwnerReference | null,
   /** The settings the start read; read here when absent. */
-  startSettings?: Pick<AppSettings, 'container'>,
+  startSettings?: AppSettings,
   resourceLevel?: string | null,
 ): Promise<KubeResource> {
   const settings = startSettings ?? await getSettings()
@@ -306,9 +306,7 @@ export async function buildAgentPodManifest(
   // envVars is already the final agent env (built by the client via buildAgentEnv);
   // this builder only serializes it into pod env entries.
   const env = Object.entries(envVars).map(([name, value]) => ({ name, value }))
-  const catalog = deploymentCatalog(process.env.AGENT_RESOURCE_CATALOG)
-  const limits = catalog ? resolveResourceLevel(catalog, resourceLevel) : settings.container.resourceLimits
-  const resources = buildAgentContainerResources(limits)
+  const resources = buildAgentContainerResources(resolveResourceLevel(PlatformK8sRuntimeClient.resourceLevels(settings), resourceLevel))
 
   const spec: Record<string, unknown> = {
     automountServiceAccountToken: false,
