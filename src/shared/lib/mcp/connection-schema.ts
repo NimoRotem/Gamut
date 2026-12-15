@@ -8,6 +8,8 @@ export const mcpRefreshResponseSchema = z.object({
   scope: z.string().nullish().catch(undefined),
 })
 
+export const integrationMcpToolsSchema = z.array(z.object({ name: z.string(), description: z.string().optional(), inputSchema: z.record(z.string(), z.unknown()).optional() }))
+
 const cachedToolSchema = z.object({
   name: z.string(),
   title: z.string().optional().catch(undefined),
