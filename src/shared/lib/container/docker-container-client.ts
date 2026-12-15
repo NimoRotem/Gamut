@@ -35,11 +35,11 @@ async function readDockerCapacity(): Promise<ResourceCapacity | null> {
 export class DockerContainerClient extends BaseContainerClient {
   static readonly runnerName = 'docker'
 
-  static resourceLevels(settings: AppSettings): ResourceLevel[] {
+  protected static runtimeResourceLevels(settings: AppSettings): ResourceLevel[] {
     return buildResourceLevels(settings, DOCKER_LEVEL_SIZES)
   }
 
-  static async describeResourceLevels(settings: AppSettings): Promise<ResourceLevel[]> {
+  protected static async describeRuntimeResourceLevels(settings: AppSettings): Promise<ResourceLevel[]> {
     const capacity = await readDockerCapacity()
     return buildResourceLevels(settings, DOCKER_LEVEL_SIZES, (size) => capacity ? overCapacityWarning(size, capacity, 'Docker') : undefined)
   }

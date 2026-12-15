@@ -314,7 +314,7 @@ describe('start() beforeRun', () => {
 
 describe('start() resource level', () => {
   class LeveledClient extends TestContainerClient {
-    static resourceLevels(settings: AppSettings): ResourceLevel[] {
+    protected static runtimeResourceLevels(settings: AppSettings): ResourceLevel[] {
       return buildResourceLevels(settings, [{ id: 'large', cpu: 4, memoryGiB: 8 }])
     }
   }

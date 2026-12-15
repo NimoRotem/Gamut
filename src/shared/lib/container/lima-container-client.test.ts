@@ -36,6 +36,8 @@ vi.mock('./base-container-client', () => ({
   BaseContainerClient: class {
     config: any
     constructor(config: any) { this.config = config }
+    static resourceLevels(settings: any) { return (this as any).runtimeResourceLevels(settings) }
+    static describeResourceLevels(settings: any) { return (this as any).describeRuntimeResourceLevels(settings) }
   },
   checkCommandAvailable: vi.fn(),
   execWithPath: vi.fn(),

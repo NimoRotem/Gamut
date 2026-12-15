@@ -14,7 +14,6 @@ import { captureException } from '@shared/lib/error-reporting'
 import { BaseContainerClient, CONTAINER_INTERNAL_PORT, withVolumesEnv } from './base-container-client'
 import type { ContainerInfo, ContainerStats, StartOptions, StopOptions, StopResult } from './types'
 import { deploymentCatalog } from './resource-levels'
-import type { AppSettings } from '@shared/lib/config/settings'
 
 const START_TIMEOUT_MS = 120_000
 
@@ -53,8 +52,8 @@ export function openContainerWebSocket(target: { url: string; protocols?: string
 }
 
 export class CloudflareContainerRuntimeClient extends BaseContainerClient {
-  static resourceLevels(settings: AppSettings) {
-    return deploymentCatalog(installed?.resourceCatalog, true) ?? super.resourceLevels(settings)
+  protected static deploymentResourceLevels() {
+    return deploymentCatalog(installed?.resourceCatalog, true)
   }
 
   static readonly runnerName = 'cloudflare-container'

@@ -80,8 +80,8 @@ interface KubePodMetrics {
 }
 
 export class PlatformK8sRuntimeClient extends BaseContainerClient {
-  static resourceLevels(settings: AppSettings) {
-    return deploymentCatalog(process.env.AGENT_RESOURCE_CATALOG) ?? super.resourceLevels(settings)
+  protected static deploymentResourceLevels() {
+    return deploymentCatalog(process.env.AGENT_RESOURCE_CATALOG)
   }
 
   static readonly runnerName = 'kubernetes'

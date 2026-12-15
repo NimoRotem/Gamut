@@ -29,7 +29,7 @@ import type {
   StopResult,
 } from './types'
 import { deploymentCatalog, resolveResourceLevel } from './resource-levels'
-import { getSettings, isAutoResumeOnUnexpectedDeathEnabled, type AppSettings } from '@shared/lib/config/settings'
+import { getSettings, isAutoResumeOnUnexpectedDeathEnabled } from '@shared/lib/config/settings'
 import { captureException, addErrorBreadcrumb } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
 import { setBootstrapEnv, clearBootstrapEnv } from './agent-bootstrap-env-store'
@@ -913,9 +913,9 @@ async function honorMicrovmAutoResume(plan: UnexpectedDeathPlan): Promise<Unexpe
 }
 
 export class LambdaMicroVmRuntimeClient extends BaseContainerClient {
-  static resourceLevels(settings: AppSettings) {
-    const catalog = process.env.MICROVM_PROXY_URL && deploymentCatalog(process.env.AGENT_RESOURCE_CATALOG)
-    return catalog || super.resourceLevels(settings)
+  // Only the managed path can start another size: it asks the controller for that size's image.
+  protected static deploymentResourceLevels() {
+    return process.env.MICROVM_PROXY_URL ? deploymentCatalog(process.env.AGENT_RESOURCE_CATALOG) : undefined
   }
 
   static readonly runnerName = 'lambda-microvm'

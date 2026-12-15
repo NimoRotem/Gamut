@@ -513,12 +513,12 @@ const LIMA_LEVEL_SIZES: readonly ResourceLevelSize[] = [
 export class LimaContainerClient extends BaseContainerClient {
   static readonly runnerName = 'lima'
 
-  static resourceLevels(settings: AppSettings): ResourceLevel[] {
+  protected static runtimeResourceLevels(settings: AppSettings): ResourceLevel[] {
     return buildResourceLevels(settings, LIMA_LEVEL_SIZES)
   }
 
   /** Every agent's container shares the one VM, so a level larger than the VM cannot be had. */
-  static async describeResourceLevels(settings: AppSettings): Promise<ResourceLevel[]> {
+  protected static async describeRuntimeResourceLevels(settings: AppSettings): Promise<ResourceLevel[]> {
     const memoryBytes = parseVmMemoryBytes(settings.container.runtimeSettings?.lima?.vmMemory || DEFAULT_LIMA_VM_MEMORY)
     return buildResourceLevels(settings, LIMA_LEVEL_SIZES, (size) =>
       memoryBytes === null ? undefined : overCapacityWarning(size, { cpu: LIMA_VM_CPUS, memoryBytes }, "the built-in runtime's VM"))

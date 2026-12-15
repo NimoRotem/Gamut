@@ -182,11 +182,11 @@ export const appleContainerProvisionIO = {
 export class AppleContainerClient extends BaseContainerClient {
   static readonly runnerName = 'apple-container'
 
-  static resourceLevels(settings: AppSettings): ResourceLevel[] {
+  protected static runtimeResourceLevels(settings: AppSettings): ResourceLevel[] {
     return buildResourceLevels(settings, APPLE_LEVEL_SIZES)
   }
 
-  static async describeResourceLevels(settings: AppSettings): Promise<ResourceLevel[]> {
+  protected static async describeRuntimeResourceLevels(settings: AppSettings): Promise<ResourceLevel[]> {
     return buildResourceLevels(settings, APPLE_LEVEL_SIZES, appleLevelWarning)
   }
 
