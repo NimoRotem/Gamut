@@ -523,7 +523,13 @@ function createWorkspaceZipStream(
     // export. Fail the stream rather than finalize a zip missing the file.
     const stat = await files.stat(workspacePath)
     if (!stat || stat.kind !== 'file') throw new WorkspaceFileError('not-found', `${workspacePath}: File not found`)
-    const body = await files.read(workspacePath)
+    const body = await files.read(workspacePath).catch((err: unknown) => {
+      // Gone between the stat and the open: name the file, as the stat check does.
+      if (err instanceof WorkspaceFileError && err.code === 'not-found') {
+        throw new WorkspaceFileError('not-found', `${workspacePath}: File not found`)
+      }
+      throw err
+    })
     if (stopped) {
       await body.cancel().catch(() => undefined)
       return
