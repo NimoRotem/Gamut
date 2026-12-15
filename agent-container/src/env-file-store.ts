@@ -122,11 +122,14 @@ export async function readEnvFileOrNull(filePath: string): Promise<string | null
   }
 }
 
-/** Quote a value for the env file: always double-quoted, with backslashes,
- *  embedded quotes and newlines escaped so one value can never break the file's
- *  line structure. Mirrors the host's serializeEnvFile escaping (the inverse of
- *  its parseEnvFile unescape) so values round-trip across both writers. */
+/** Quote a value for the env file. Agents source it in a shell, where single
+ *  quotes keep `$` and backticks literal, so a value without `'` or a line break
+ *  is single-quoted. Any other value is double-quoted with backslashes,
+ *  embedded quotes and newlines escaped so it can never break the file's line
+ *  structure. Mirrors the host's serializeEnvFile (the inverse of its
+ *  parseEnvFile) so values round-trip across both writers. */
 function encodeEnvValue(value: string): string {
+  if (!/['\r\n]/.test(value)) return `'${value}'`;
   return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r?\n/g, '\\n')}"`;
 }
 
