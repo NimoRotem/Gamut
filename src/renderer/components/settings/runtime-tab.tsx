@@ -650,7 +650,7 @@ export function RuntimeTab() {
             <SettingRow
               name="Default resources"
               status={defaultLevel.extraCost ? `Managed by your deployment. ${defaultLevel.extraCost}` : 'Managed by your deployment.'}
-              right={<span>{formatResourceSize(defaultLevel)}</span>}
+              right={<span className="text-xs text-muted-foreground">{formatResourceSize(defaultLevel)}</span>}
             />
           ) : resourceSizes.length > 0 ? (
             <DefaultResourcesRow
