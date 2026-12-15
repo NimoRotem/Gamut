@@ -1,0 +1,1 @@
+CREATE INDEX `message_author_writer_latest_idx` ON `message_author` (`agent_slug`,`session_id`,`user_id`,`author_agent_slug`,"created_at" desc,"id" desc);

@@ -1,5 +1,16 @@
-import { test, expect } from '@playwright/test'
-import { createAgent, createSession, uniqueName, waitForSessionIdle } from '../helpers/agents'
+import { test, expect, type APIRequestContext, type TestInfo } from '@playwright/test'
+import { createAgent, createSession, uniqueName, waitForSessionIdle, type TestAgent } from '../helpers/agents'
+
+// One more session than the six-row slice so expansion needs the full list.
+async function seedSessions(request: APIRequestContext, agent: TestAgent, testInfo: TestInfo) {
+  const sessions = []
+  for (let i = 0; i < 7; i += 1) {
+    const session = await createSession(request, agent, `Message ${i} ${uniqueName(testInfo, 'bounded')}`)
+    await waitForSessionIdle(request, agent, session)
+    sessions.push(session)
+  }
+  return sessions
+}
 
 /**
  * A session page shows five of the agent's sessions (its sidebar row) and two
@@ -11,12 +22,7 @@ test.describe('Session list requests', () => {
   test('a session page reads only bounded session lists until "Show all"', async ({ page, request }, testInfo) => {
     test.setTimeout(90_000)
     const agent = await createAgent(request, uniqueName(testInfo, 'Bounded Lists'))
-    const sessions = []
-    for (let i = 0; i < 7; i += 1) {
-      const session = await createSession(request, agent, `Message ${i} ${uniqueName(testInfo, 'bounded')}`)
-      await waitForSessionIdle(request, agent, session)
-      sessions.push(session)
-    }
+    const sessions = await seedSessions(request, agent, testInfo)
     const opened = sessions[sessions.length - 1]
 
     // GET /api/agents/<agent>/sessions[?query]: the list route, not a session's own.
@@ -53,51 +59,60 @@ test.describe('Session list requests', () => {
     await expect(rows).toHaveCount(5)
   })
 
-  test('the agent home reads the full list for the row, and leaving it keeps the newest rows', async ({ page, request }, testInfo) => {
+  test('Agent Home shares recent sessions until expanded, then keeps the sidebar current when leaving', async ({ page, request }, testInfo) => {
     test.setTimeout(90_000)
     const agent = await createAgent(request, uniqueName(testInfo, 'Live Full List'))
-    const first = await createSession(request, agent, `First ${uniqueName(testInfo, 'live')}`)
-    await waitForSessionIdle(request, agent, first)
+    const sessions = await seedSessions(request, agent, testInfo)
+    const newest = sessions[sessions.length - 1]
 
     const listPath = `/api/agents/${agent.slug}/sessions`
-    const isRecentRead = (href: string) => {
-      const [path, search = ''] = href.replace(/^https?:\/\/[^/]+/, '').split('?')
-      return path === listPath && new URLSearchParams(search).get('with_total') === 'true'
-    }
-    const recentReads: string[] = []
+    const isRecentRead = (url: URL) => url.pathname === listPath && url.searchParams.get('with_total') === 'true'
+    const isFullRead = (url: URL) => url.pathname === listPath && !url.searchParams.has('limit')
+    let recentReads = 0
+    let fullReads = 0
     page.on('request', (req) => {
-      if (req.method() === 'GET' && isRecentRead(req.url())) recentReads.push(req.url())
+      if (req.method() !== 'GET') return
+      const url = URL.parse(req.url())!
+      if (isFullRead(url)) fullReads++
+      if (isRecentRead(url)) recentReads++
     })
 
-    // The home lists every session, so the row's slice follows the home's reads.
     await page.goto(`/agents/${agent.slug}`)
     const sidebarRow = (id: string) => page.locator(`[data-testid="session-item-${id}"]`)
-    await expect(sidebarRow(first.id)).toBeVisible()
-    const readsOnArrival = recentReads.length
+    await expect(sidebarRow(newest.id)).toBeVisible()
+    const expand = page.getByTestId('home-see-all-sessions')
+    await expect(expand).toBeVisible()
+    expect(recentReads).toBeGreaterThan(0)
+    expect(fullReads).toBe(0)
 
-    // A session started elsewhere reaches the row through the home's read.
+    const fullList = page.waitForResponse(response => isFullRead(URL.parse(response.url())!) && response.ok())
+    await expand.click()
+    await (await fullList).finished()
+    const readsOnExpansion = recentReads
+
+    // While expanded, the full list supplies the sidebar without a second read.
     const fresh = await createSession(request, agent, `Fresh ${uniqueName(testInfo, 'live')}`)
     await expect(sidebarRow(fresh.id)).toBeVisible()
     await waitForSessionIdle(request, agent, fresh)
     await expect(sidebarRow(fresh.id)).toBeVisible()
-    expect(recentReads.length).toBe(readsOnArrival)
+    expect(recentReads).toBe(readsOnExpansion)
 
     // Leave the home with the slice's own read held: the row keeps the session
     // the home's read brought in, before and after that read lands.
     let release!: () => void
     const held = new Promise<void>((resolve) => { release = resolve })
     let heldReads = 0
-    await page.route((url) => isRecentRead(url.href), async (route) => {
+    await page.route(isRecentRead, async (route) => {
       heldReads += 1
       await held
       await route.continue()
     })
-    await sidebarRow(first.id).click()
+    await sidebarRow(newest.id).click()
     await expect(page.locator('[data-testid="message-list"]')).toBeVisible()
     await expect(sidebarRow(fresh.id)).toBeVisible()
-    await expect(sidebarRow(first.id)).toBeVisible()
+    await expect(sidebarRow(newest.id)).toBeVisible()
     // The slice may still be fresh from the home's last read, and then reads nothing.
-    const landed = heldReads > 0 ? page.waitForResponse((res) => isRecentRead(res.url())) : Promise.resolve(null)
+    const landed = heldReads > 0 ? page.waitForResponse((res) => isRecentRead(URL.parse(res.url())!)) : Promise.resolve(null)
     release()
     await landed
     await expect(sidebarRow(fresh.id)).toBeVisible()

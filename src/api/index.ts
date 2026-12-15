@@ -40,6 +40,7 @@ import remoteMcps from './routes/remote-mcps'
 import commonMcpServers from './routes/common-mcp-servers'
 import userSettingsRouter from './routes/user-settings'
 import todosRouter from './routes/todos'
+import presence from './routes/presence'
 import agentSuggestionRouter from './routes/agent-suggestion'
 import profileRouter from './routes/profile'
 import homeGraph from './routes/home-graph'
@@ -291,6 +292,7 @@ app.route('/api/remote-mcps', remoteMcps)
 app.route('/api/common-mcp-servers', commonMcpServers)
 app.route('/api/user-settings', userSettingsRouter)
 app.route('/api/todos', todosRouter)
+app.route('/api/presence', presence)
 app.route('/api/agent-suggestion', agentSuggestionRouter)
 app.route('/api/profile', profileRouter)
 app.route('/api/home-graph', homeGraph)

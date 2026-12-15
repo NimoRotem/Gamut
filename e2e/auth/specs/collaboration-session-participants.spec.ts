@@ -30,7 +30,7 @@ test('agent home rows show who wrote in each session of a shared agent', async (
     const soloId = (await solo.json()).id as string
     await page.goto(`/agents/${slug}`)
     await expect(page.getByTestId(`session-row-menu-${soloId}`)).toBeAttached({ timeout: 15_000 })
-    await expect(page.getByTestId(`session-participants-${soloId}`)).toHaveCount(0)
+    await expect(page.getByTestId(`presence-row-session-${soloId}`)).toHaveCount(0)
 
     expect((await page.request.post(`${endpoint}/access`, { data: { userId: member.id, role: 'user' } })).ok()).toBeTruthy()
 
@@ -48,10 +48,21 @@ test('agent home rows show who wrote in each session of a shared agent', async (
     expect(list.find(s => s.id === soloId)?.participants?.map(p => p.id)).toEqual([owner.id])
 
     await page.reload()
-    const jointFaces = page.getByTestId(`session-participants-${jointId}`)
-    await expect(jointFaces).toHaveAttribute('title', `${member.name}, ${owner.name}`, { timeout: 15_000 })
+    const jointFaces = page.getByTestId(`presence-row-session-${jointId}`)
+    // Nobody has either session open (the owner is on the agent's home), so everyone who wrote is away.
+    await expect(jointFaces).toHaveAccessibleName(`Nobody is here. Took part: ${member.name}, ${owner.name}. Show everyone`, { timeout: 15_000 })
     await expect(jointFaces.getByRole('img', { includeHidden: true })).toHaveCount(2)
-    await expect(page.getByTestId(`session-participants-${soloId}`)).toHaveAttribute('title', owner.name)
+    await expect(page.getByTestId(`presence-row-session-${soloId}`)).toHaveAccessibleName(`Nobody is here. Took part: ${owner.name}. Show everyone`)
+
+    // The faces are the session header's row at a smaller size: a click opens
+    // the same list, and does not open the session the row stands for.
+    await jointFaces.click()
+    const roster = page.getByTestId(`presence-row-session-${jointId}-list`)
+    await expect(roster.getByRole('region', { name: 'Took part' }).getByRole('listitem')).toHaveCount(2)
+    await expect(page).toHaveURL(new RegExp(`/agents/${slug}$`))
+    // From the list, someone's last message opens the session at it.
+    await roster.getByTestId(`presence-row-session-${jointId}-jump-user:${member.id}`).click()
+    await expect(page).toHaveURL(new RegExp(`/agents/${slug}/sessions/${jointId}`))
   } finally {
     await Promise.all(contexts.map(context => context.close()))
   }

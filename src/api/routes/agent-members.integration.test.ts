@@ -157,6 +157,21 @@ describe('authorized agent roster', () => {
     expect(await (await batch('admin', [emptyAgent])).json()).toEqual({ [emptyAgent]: { status: 200, members: [] } })
   })
 
+  it('fits the D1 parameter limit when every slug in a non-admin batch resolves', async () => {
+    const { agents } = await import('@shared/lib/db/schema')
+    const slugs = [agentSlug, ...Array.from({ length: 99 }, (_, i) => `batch-agent-${i}`)]
+    await db.db.insert(agents).values(slugs.slice(1).map(slug => ({ slug, name: slug, createdAt: new Date(0), runtime: 'local' }))).run()
+    const prepare = vi.spyOn(Database.prototype, 'prepare')
+    try {
+      const response = await batch('owner', slugs)
+      expect(response.status).toBe(200)
+      expect(Object.keys(await response.json())).toHaveLength(100)
+      for (const [statement] of prepare.mock.calls) expect(String(statement).split('?').length - 1).toBeLessThanOrEqual(100)
+    } finally {
+      prepare.mockRestore()
+    }
+  })
+
   it('resolves a whole batch with one agents read: the same statements for 1 slug and for the most a batch may hold', async () => {
     // Every form a slug takes: bare, display, legacy compound, unknown, unsafe; then padding up to the limit.
     const mixed = [agentSlug, `launch-${secondAgent}`, privateAgent, 'missing', emptyAgent, '../etc', `launch-${agentSlug}`]
