@@ -2940,6 +2940,21 @@ West</textarea></label>
       '<a href="#notes">Notes</a><p id="notes">Report notes</p>\n' +
       '<script>document.querySelector("a").click()</script>\n```'
     )],
+    ['html preview pictures', new SimpleTextResponseScenario(
+      'Review the weekly orders chart and add any notes.\n\n```html\n' +
+      `<form aria-label="Weekly orders review">
+<label>Review notes <input name="notes" placeholder="Add a note"></label>
+<picture><source srcset="https://example.test/preview-chart.png">
+  <img src="/workspace/uploads/images/preview.png" alt="Weekly orders chart" style="display:block;max-width:100%;height:auto;border-radius:8px">
+</picture>
+</form>
+<img src="file:///workspace/uploads/images/preview.png" alt="Same chart" hidden>
+<img src="/workspace/uploads/images/missing.png" alt="" data-testid="missing-picture">
+<img src="/workspace/uploads/images/corrupt.png" alt="" data-testid="corrupt-picture">
+<img src="https://example.test/preview-chart.png" alt="" data-testid="remote-picture">
+<script>document.querySelector('input[name="notes"]').dataset.ready = 'yes'</script>
+` + '\n```'
+    )],
     // Wide, many-column markdown table to exercise table breakout (SUP-319).
     ['wide table', new SimpleTextResponseScenario(
       'Here is the quarterly breakdown:\n\n' +
