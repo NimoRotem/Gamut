@@ -28,12 +28,14 @@ import {
   useSetTodoStatus,
   useStartTodo,
   useStartingTodoIds,
+  useTodoAgentSuggestion,
   useUpdateTodo,
   type TodoView,
 } from '@renderer/hooks/use-todos'
 import { MOD, ShortcutTooltip } from './todo-shortcuts'
 import { AgentDropdown } from '@renderer/components/agents/agent-dropdown'
 import { AgentAvatar } from '@renderer/components/agents/agent-avatar/agent-avatar'
+import { AutoSelected } from '@renderer/components/ui/auto-selected'
 import { useTodoAgents } from './todo-shared'
 
 /** Which draft the dialog shows: a new one (not saved until there is something in it) or a saved one. */
@@ -435,6 +437,29 @@ function DraftForm({ initial, expanded, onToggleExpand, onClose, flushCloseRef }
   const hasAgent = !!agent || fields.newAgent
   const written = !!(fields.title.trim() || fields.description.trim() || files.attachments.length)
   const canStart = hasAgent && !alreadyStarting && written && !finishing && !saveBlocked
+  // Attachments live in the agent's workspace, so the agent is fixed while there are any.
+  const agentLocked = files.attachments.length > 0
+
+  // The decision model picks the agent until the person does. As the text
+  // changes a clear answer replaces its earlier pick; no answer leaves it.
+  const [autoSelected, setAutoSelected] = useState(false)
+  const suggestion = useTodoAgentSuggestion(
+    fields,
+    // Not while files wait for an agent: they would be uploaded to one nobody chose.
+    (!hasAgent || autoSelected) && !agentLocked && !askAgent && !alreadyStarting && !finishing && !saveBlocked,
+  )
+  const suggestedSlug = suggestion.agentSlug && bySlug.has(suggestion.agentSlug) ? suggestion.agentSlug : null
+  useEffect(() => {
+    if (!suggestedSlug || suggestedSlug === fieldsRef.current.agentSlug || closingRef.current) return
+    setAutoSelected(true)
+    change({ agentSlug: suggestedSlug, newAgent: false })
+  // `change` only touches refs and setters.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [suggestedSlug])
+  const pickAgent = (pick: Pick<DraftFields, 'agentSlug' | 'newAgent'>) => {
+    setAutoSelected(false)
+    change(pick)
+  }
 
   // Model, effort and speed follow the chosen agent's defaults, as in the
   // composer, until the person picks; a pick is kept with the draft.
@@ -466,13 +491,11 @@ function DraftForm({ initial, expanded, onToggleExpand, onClose, flushCloseRef }
   // `change` only touches refs and setters.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pickedModel, pickedLlmProviderId, pickedEffort, pickedSpeed])
-  // Attachments live in the agent's workspace, so the agent is fixed while there are any.
-  const agentLocked = files.attachments.length > 0
   const agentPicker = (
     <AgentDropdown
       value={fields.agentSlug}
-      onValueChange={(slug) => change({ agentSlug: slug, newAgent: false })}
-      onSelectNew={() => change({ agentSlug: null, newAgent: true })}
+      onValueChange={(slug) => pickAgent({ agentSlug: slug, newAgent: false })}
+      onSelectNew={() => pickAgent({ agentSlug: null, newAgent: true })}
       newSelected={fields.newAgent}
       disabled={alreadyStarting || agentLocked || saveBlocked}
       testId="todo-agent"
@@ -662,7 +685,7 @@ function DraftForm({ initial, expanded, onToggleExpand, onClose, flushCloseRef }
             <DialogDescription>Files are uploaded to that agent&apos;s workspace.</DialogDescription>
           </DialogHeader>
           {/* The draft's own picker, shown in place. No New Agent row: a new agent has no workspace yet. */}
-          <AgentDropdown value={null} onValueChange={(slug) => change({ agentSlug: slug, newAgent: false })} inline testId="todo-attach-agent" />
+          <AgentDropdown value={null} onValueChange={(slug) => pickAgent({ agentSlug: slug, newAgent: false })} inline testId="todo-attach-agent" />
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setAskAgent(null)}>Cancel</Button>
           </DialogFooter>
@@ -787,12 +810,14 @@ function DraftForm({ initial, expanded, onToggleExpand, onClose, flushCloseRef }
               <span data-testid="todo-attach-needs-agent">{attachPicker}</span>
             </ShortcutTooltip>
           )}
-          {agentLocked && !alreadyStarting ? (
-            <ShortcutTooltip label={REMOVE_FILES_TO_CHANGE_AGENT}>
-              {/* A span keeps the tooltip working while the picker is disabled. */}
-              <span data-testid="todo-agent-locked">{agentPicker}</span>
-            </ShortcutTooltip>
-          ) : agentPicker}
+          <AutoSelected deciding={suggestion.deciding} selected={autoSelected && !!agent} tagTestId="todo-agent-auto-selected">
+            {agentLocked && !alreadyStarting ? (
+              <ShortcutTooltip label={REMOVE_FILES_TO_CHANGE_AGENT}>
+                {/* A span keeps the tooltip working while the picker is disabled. */}
+                <span data-testid="todo-agent-locked">{agentPicker}</span>
+              </ShortcutTooltip>
+            ) : agentPicker}
+          </AutoSelected>
           {hasAgent && (
             <ComposerOptions
               state={composerOptions}

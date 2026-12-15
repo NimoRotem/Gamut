@@ -80,6 +80,47 @@ and print JSON on stdout; see the reference.
 The command runs inside this container as the agent's user, in `/workspace`,
 with `$CLAUDE_PROJECT_DIR` set to the workspace root.
 
+## Checks That Need Judgment
+
+When a check needs judgment rather than a pattern ("does this command delete
+files outside /workspace?", "is this message asking to send money?"), have a
+command hook ask the decision model with `/opt/gamut/bin/decide.py`. It reads
+the hook's input JSON from stdin and asks one yes/no question about it:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /opt/gamut/bin/decide.py --yesno 'Does this command delete or overwrite files outside /workspace?' --block-above",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+- `--block-above` blocks when the probability of yes is above `0.5`, with the
+  question as the reason: it denies a `PreToolUse` call or blocks a
+  `UserPromptSubmit` message through the JSON output. Otherwise it lets the
+  event through.
+- A refused answer or a failed call exits `0`, so the check never blocks work
+  because the model could not answer.
+- Write the question so that yes means block. `0.5` is the default. Give a
+  number only when the user asks for it: higher (`--block-above 0.9`) to block
+  less, lower to block more.
+- Each run is one decision call, billed like any other model call. Keep the
+  matcher narrow, and use a plain command hook when a pattern is enough.
+- Without `--block-above` it prints the answer as JSON, for scripts that
+  decide for themselves:
+  `{"source": "decision-model", "answers": {"answer": {"type": "yesno", "probability": 0.93}}}`.
+
 ## Scope and Timing
 
 Hooks apply to every session of this agent: scheduled tasks, webhook triggers,

@@ -27,11 +27,18 @@ export type XAgentReview = {
   targetAgentSlug: string
   targetAgentName: string
   operation: 'list' | 'read' | 'invoke' | 'create'
+  /** The invoke_agent call awaiting this decision, when sent by the caller. */
+  toolUseId?: string
   preview?: string
   fileTransfer?: XAgentFileTransfer
   runtime?: XAgentRuntime
   /** Compatibility with pending reviews created by an older host. */
   attachments?: string[]
+}
+
+export type XAgentReviewRequest = Omit<XAgentReview, 'attachments'> & {
+  /** The session the call came from, when the request named one. */
+  callerSessionId?: string
 }
 
 export function requiresOneTimeXAgentReview(review: Pick<XAgentReview, 'operation'> | undefined): boolean {

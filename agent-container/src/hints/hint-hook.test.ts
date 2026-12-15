@@ -60,6 +60,55 @@ describe('createHintsHook', () => {
     await expect(hook(bash('PreToolUse', 'sleep 30'), 'tool-4', options)).resolves.toEqual({})
   })
 
+  describe('after', () => {
+    const shownAfter = { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: tagged('script-it', 'Write a script.') } }
+    const scriptIt = (repeat: Hint['repeat']): Hint => ({
+      ...hint('script-it', 'Write a script.', [{ event: 'PostToolUse', tool: '@connected-mcp' }], repeat), after: 3,
+    })
+    const mcp = (tool_name: string, source = 'dynamic', agent_id?: string) =>
+      ({ hook_event_name: 'PostToolUse', tool_name, tool_input: {}, mcp_server: { name: 'x', source }, agent_id }) as HookInput
+    const runner = (hook: ReturnType<typeof createHintsHook>) => async (count: number, input: HookInput) => {
+      const results = []
+      for (let i = 0; i < count; i++) results.push(await hook(input, `tool-${i}`, options))
+      return results
+    }
+
+    it('fires on the Nth match, whichever connected tools they were, and then per repeat', async () => {
+      const hook = createHintsHook([scriptIt('once')], () => 1)
+      const run = runner(hook)
+      expect(await run(1, mcp('mcp__linear__list_issues'))).toEqual([{}])
+      expect(await run(4, mcp('mcp__linear__get_issue'))).toEqual([{}, shownAfter, {}, {}])
+    })
+
+    it('starts again at each user message', async () => {
+      let turn = 1
+      const run = runner(createHintsHook([scriptIt('turn')], () => turn))
+      expect(await run(2, mcp('mcp__linear__get_issue'))).toEqual([{}, {}])
+      turn = 2
+      expect(await run(4, mcp('mcp__linear__get_issue'))).toEqual([{}, {}, shownAfter, {}])
+    })
+
+    it('counts each subagent on its own', async () => {
+      const run = runner(createHintsHook([scriptIt('once')], () => 1))
+      expect(await run(2, mcp('mcp__linear__get_issue'))).toEqual([{}, {}])
+      expect(await run(2, mcp('mcp__linear__get_issue', 'dynamic', 'sub-1'))).toEqual([{}, {}])
+      expect(await run(1, mcp('mcp__linear__get_issue', 'dynamic', 'sub-1'))).toEqual([shownAfter])
+    })
+
+    it('does not count tools of built-in servers, or other tools', async () => {
+      const run = runner(createHintsHook([scriptIt('once')], () => 1))
+      expect(await run(5, mcp('mcp__browser__browser_click', 'sdk'))).toEqual([{}, {}, {}, {}, {}])
+      expect(await run(5, bash('PostToolUse', 'ls'))).toEqual([{}, {}, {}, {}, {}])
+    })
+
+    it('asks the CLI for every MCP tool, next to the tools other hints name', () => {
+      const { PostToolUse } = createHintHookMatchers([scriptIt('once'), hint('b', 'B', [{ event: 'PostToolUse', tool: 'Bash' }])], () => 1)
+      const matcher = new RegExp(PostToolUse[0].matcher!)
+      expect(['mcp__linear__get_issue', 'Bash'].every((name) => matcher.test(name))).toBe(true)
+      expect(['Read', 'BashOutput', 'mcp__'].some((name) => matcher.test(name))).toBe(false)
+    })
+  })
+
   describe('deny', () => {
     const rmRoot = { event: 'PreToolUse', tool: 'Bash', input: { command: 'rm -rf /' } } as const
     const denied = (reason: string) => ({

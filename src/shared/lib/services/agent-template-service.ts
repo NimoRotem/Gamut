@@ -523,7 +523,13 @@ function createWorkspaceZipStream(
     // export. Fail the stream rather than finalize a zip missing the file.
     const stat = await files.stat(workspacePath)
     if (!stat || stat.kind !== 'file') throw new WorkspaceFileError('not-found', `${workspacePath}: File not found`)
-    const body = await files.read(workspacePath)
+    const body = await files.read(workspacePath).catch((err: unknown) => {
+      // Gone between the stat and the open: name the file, as the stat check does.
+      if (err instanceof WorkspaceFileError && err.code === 'not-found') {
+        throw new WorkspaceFileError('not-found', `${workspacePath}: File not found`)
+      }
+      throw err
+    })
     if (stopped) {
       await body.cancel().catch(() => undefined)
       return
@@ -860,7 +866,7 @@ export async function installAgentFromSkillset(
   if (templateAvatar) await updateAgentAvatar(agent.slug, templateAvatar)
 
   // Copy template files from repo to workspace
-  await copyHostDirIntoWorkspace(actor.files, agentDirInRepo, '', { followSymlinks: true })
+  await copyHostDirIntoWorkspace(actor.files, agentDirInRepo, '', { followSymlinks: true, confineTo: repoDir })
   await normalizeTemplateInstructions(actor.files, await fs.promises.readdir(agentDirInRepo))
 
   // The template instructions overwrite the defaults createAgentFromExistingWorkspace
@@ -929,7 +935,7 @@ export async function updateAgentFromSkillset(
   const actor = await catalog.require(agentSlug)
 
   // Walk the template source and copy files, preserving the agent's own .env
-  await copyTemplateFiles(agentDirInRepo, actor.files)
+  await copyTemplateFiles(agentDirInRepo, actor.files, repoDir)
   // The template instructions replaced the projection; the agent keeps its name.
   await writeAgentIdentityProjection(agentSlug)
 
@@ -950,9 +956,13 @@ export async function updateAgentFromSkillset(
   return { updated: true }
 }
 
-/** Copy a template directory of the skillset cache into the workspace, leaving the agent's own metadata alone. */
-async function copyTemplateFiles(src: string, files: FileOps): Promise<void> {
-  await copyHostDirIntoWorkspace(files, src, '', { exclude: [SKILLSET_METADATA_PATH], followSymlinks: true })
+/**
+ * Copy a template directory of the skillset cache into the workspace, leaving
+ * the agent's own metadata alone. Links are followed only while they stay
+ * inside `repoDir`, the skillset clone the template belongs to.
+ */
+async function copyTemplateFiles(src: string, files: FileOps, repoDir: string): Promise<void> {
+  await copyHostDirIntoWorkspace(files, src, '', { exclude: [SKILLSET_METADATA_PATH], followSymlinks: true, confineTo: repoDir })
   await normalizeTemplateInstructions(files, await fs.promises.readdir(src))
 }
 
@@ -1385,7 +1395,7 @@ export async function refreshAgentTemplates(
             captureException(error, { tags: { area: 'template-refresh', op: 'queue-merged-pull' }, extra: { agentSlug: slug } })
           }
           if (await directoryExists(agentDirInRepo)) {
-            await copyTemplateFiles(agentDirInRepo, actor.files)
+            await copyTemplateFiles(agentDirInRepo, actor.files, repoDir)
             // The merged template instructions replaced the projection; the
             // agent keeps its name, and the hash records what is on disk.
             await writeAgentIdentityProjection(slug)
@@ -1418,7 +1428,7 @@ export async function refreshAgentTemplates(
     if (meta.openPrUrl
         && currentHash !== meta.originalContentHash
         && repoHash !== meta.originalContentHash) {
-      await copyTemplateFiles(agentDirInRepo, actor.files)
+      await copyTemplateFiles(agentDirInRepo, actor.files, repoDir)
       // Same as above: restore the identity projection the upstream instructions
       // overwrote, then record the hash of the workspace as it now is, not
       // the repo's, so the projection does not read as a local change.
@@ -1686,7 +1696,7 @@ export async function createAgentPR(
     await refreshSkillset(metaRef)
     const agentDirInRepo = path.join(repoDir, agentTemplateRoot(meta.agentPath))
     if (await directoryExists(agentDirInRepo)) {
-      await copyTemplateFiles(agentDirInRepo, actor.files)
+      await copyTemplateFiles(agentDirInRepo, actor.files, repoDir)
     } else {
       await actor.config.put('instructions', nextInstructionsContent)
     }
@@ -1836,7 +1846,7 @@ export async function publishAgentToSkillset(
     const repoDirAfter = getSkillsetRepoDirForRef(skillsetRef)
     const agentDirInRepo = path.join(repoDirAfter, agentTemplateRoot(agentPathInRepo))
     if (await directoryExists(agentDirInRepo)) {
-      await copyTemplateFiles(agentDirInRepo, actor.files)
+      await copyTemplateFiles(agentDirInRepo, actor.files, repoDirAfter)
     } else {
       await actor.config.put('instructions', instructionsContent)
     }

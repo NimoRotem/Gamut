@@ -335,8 +335,10 @@ describe('useModelSettings', () => {
       { llmProvider: 'openrouter' as const },
       { apiKeys: { anthropicApiKey: 'key' } },
       { modelPricing: {} },
+      { decision: { provider: 'openai' as const } },
       { enableToolSearch: false },
       { webProvider: 'exa' as const },
+      { webFetchMode: 'native' as const },
     ])('reads the catalog again after a settings save that changes it: %j', async (patch) => {
       const { page } = await mounted()
 
@@ -363,5 +365,16 @@ describe('useModelSettings', () => {
       await waitFor(() => expect(catalogRequests()).toBe(2))
       now.mockRestore()
     })
+  })
+})
+
+describe('useModelSettings with an Auto default', () => {
+  it('reads it back from the model and flag the response gives', async () => {
+    apiFetchMock.mockReset().mockResolvedValue({ ok: true, json: async () => ({
+      connections: [], defaultSelection: { llmProviderId: 'work', model: 'sonnet-5' }, defaultSelectionAuto: true, models: { agentModel: 'sonnet-5', agentEffort: 'high' },
+    }) })
+    const { result } = renderHook(() => useModelSettings(), { wrapper })
+    await waitFor(() => expect(result.current.data?.defaultSelection).toEqual({ llmProviderId: 'work', model: 'gamut:auto' }))
+    expect(result.current.data?.models).toEqual({ agentModel: 'gamut:auto', agentEffort: 'high' })
   })
 })

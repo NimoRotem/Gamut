@@ -1,13 +1,15 @@
-import { createElement, useContext, useMemo, type ReactNode } from 'react'
+import { createElement, useContext, useMemo, useState, type ReactNode } from 'react'
 import ReactMarkdown, { type Components, type Options as ReactMarkdownOptions } from 'react-markdown'
 import { REMARK_PLUGINS } from '@renderer/lib/remark-plugins'
 import { createMarkdownUrlTransform, hasUrlScheme, markdownUrlTransform } from '@renderer/lib/markdown-url-transform'
+import { rehypePictureLayout } from '@renderer/lib/rehype-picture-layout'
 import { Link, type LinkProps } from '@tanstack/react-router'
 import { isAgentPageHref, settingsTabFromHref } from '@renderer/lib/in-app-link'
 import { DialogContext } from '@renderer/context/dialog-context'
 import { useAgentFileOpener } from '@renderer/context/agent-file-opener-context'
 import { openableProps } from '@renderer/lib/openable'
 import { isFolderPath } from '@shared/lib/utils/workspace-path'
+import { LoadingImage } from '@renderer/components/ui/loading-image'
 
 // The one place react-markdown is wired: plugins, link-href policy, default anchor.
 
@@ -39,6 +41,15 @@ function AgentFileLink({ children, href, filePath, agentSlug }: { children?: Rea
       {children}
     </a>
   )
+}
+
+// A reply's picture, or a list item's thumbnail: with loading and failure states, and opening its file when it is one.
+function FramedImage({ src, alt, filePath, agentSlug, thumb }: { src: string; alt?: string; filePath?: string; agentSlug?: string; thumb: boolean }) {
+  const opener = useAgentFileOpener()
+  const open = opener && filePath && agentSlug ? () => opener.openFile(filePath, agentSlug) : undefined
+  const name = alt?.trim() || filePath?.split('/').pop() || ''
+  // Keyed by source, so a replaced screenshot loads afresh instead of keeping the old one's state.
+  return <LoadingImage key={src} src={src} isRef={!src.startsWith('data:')} alt={name} variant={thumb ? 'thumb' : 'reply'} onOpen={open} />
 }
 
 // target="_blank" is the only path that reaches the Electron shell opener.
@@ -92,16 +103,25 @@ export interface MarkdownProps {
   agentSlug?: string
   /** Opts in to relative paths, resolved from this folder. See MarkdownImageContext. */
   folder?: string
+  /** Draw images as framed pictures: capped, with loading and failure states, opening their file. */
+  imageFrame?: boolean
 }
 
-export function Markdown({ children, components, rehypePlugins, imageAliases, agentSlug, folder }: MarkdownProps) {
-  const { merged, urlTransform } = useMemo(() => {
-    const base = components ? { ...DEFAULT_COMPONENTS, ...components } : DEFAULT_COMPONENTS
-    if (!agentSlug) {
-      return { merged: base, urlTransform: imageAliases ? createMarkdownUrlTransform({ aliases: imageAliases }) : markdownUrlTransform }
-    }
-    // The URL step records each file link it makes, so the anchor opens that path without resolving it again.
-    const agentFileLinks = new Map<string, string>()
+export function Markdown({ children, components, rehypePlugins, imageAliases, agentSlug, folder, imageFrame }: MarkdownProps) {
+  // The URL step records each file link and picture it makes, so they open that path without resolving it again.
+  const [agentFileLinks] = useState(() => new Map<string, string>())
+  // Kept apart from the aliases: new components would remount every picture and drop its loaded state.
+  const merged = useMemo(() => {
+    const given = components ? { ...DEFAULT_COMPONENTS, ...components } : DEFAULT_COMPONENTS
+    const img: Components['img'] = ({ src, alt, node }) =>
+      node?.properties.dataLayout === 'inline'
+        // Sized to the text it sits in, as an emoji is.
+        ? <img src={src} alt={alt} className="not-prose my-0 inline h-[1.2em] w-auto align-text-bottom" />
+        : typeof src === 'string' && src
+        ? <FramedImage src={src} alt={alt} filePath={agentFileLinks.get(src)} agentSlug={agentSlug} thumb={node?.properties.dataLayout === 'thumb'} />
+        : <img alt={alt} />
+    const base = imageFrame ? { ...given, img } : given
+    if (!agentSlug) return base
     const a: Components['a'] = (props) => {
       const filePath = props.href === undefined ? undefined : agentFileLinks.get(props.href)
       // Claimed before a caller's anchor, so a caller's link handler never sees a file link.
@@ -110,13 +130,16 @@ export function Markdown({ children, components, rehypePlugins, imageAliases, ag
       }
       return createElement(base.a ?? MarkdownLink, props)
     }
-    return {
-      merged: { ...base, a },
-      urlTransform: createMarkdownUrlTransform({ aliases: imageAliases, agentSlug, folder, agentFileLinks }),
-    }
-  }, [components, imageAliases, agentSlug, folder])
+    return { ...base, a }
+  }, [components, agentSlug, imageFrame, agentFileLinks])
+  const urlTransform = useMemo(() => {
+    // Rebuilt for new aliases: the parse that follows records the paths afresh, so none outlives its picture.
+    agentFileLinks.clear()
+    if (agentSlug) return createMarkdownUrlTransform({ aliases: imageAliases, agentSlug, folder, agentFileLinks })
+    return imageAliases ? createMarkdownUrlTransform({ aliases: imageAliases }) : markdownUrlTransform
+  }, [imageAliases, agentSlug, folder, agentFileLinks])
   return (
-    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={rehypePlugins} components={merged} urlTransform={urlTransform}>
+    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={imageFrame ? [rehypePictureLayout, ...(rehypePlugins ?? [])] : rehypePlugins} components={merged} urlTransform={urlTransform}>
       {children}
     </ReactMarkdown>
   )

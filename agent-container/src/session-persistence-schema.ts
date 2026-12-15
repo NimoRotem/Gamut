@@ -4,6 +4,13 @@ import { agentCapabilityPoliciesSchema, speedLevelSchema } from './capability-po
 import { globalInstructionsSchema } from './global-instructions';
 import { preloadToolsetsSchema } from './preload-toolsets';
 
+// Each host vendor id replaces just its own native tool. An empty pair uses both SDK tools.
+export const sessionWebProvidersSchema = z.object({
+  webSearchProvider: z.string().optional(),
+  webFetchProvider: z.string().optional(),
+});
+export type SessionWebProviders = z.infer<typeof sessionWebProvidersSchema>;
+
 export const sessionMetadataSchema = z
   .object({
     sessionId: z.string().min(1),
@@ -19,8 +26,7 @@ export const sessionMetadataSchema = z
     llmProviderId: z.string().optional(),
     browserModel: z.string().optional(),
     dashboardBuilderModel: z.string().optional(),
-    webSearchProvider: z.string().optional(),
-    webFetchProvider: z.string().optional(),
+    ...sessionWebProvidersSchema.shape,
     availableIntegrationFamilies: z.array(z.string()).optional(),
     maxOutputTokens: z.number().optional(),
     maxThinkingTokens: z.number().optional(),

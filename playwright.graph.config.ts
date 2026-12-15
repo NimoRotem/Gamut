@@ -15,6 +15,8 @@ const command = process.platform === 'win32'
   ? `${inline} && node e2e/setup-e2e-data.js && npm run dev:web`
   : `${inline} node e2e/setup-e2e-data.js && ${inline} npm run dev:web`
 const desktopSpecs = ['**/home-graph.spec.ts', '**/home-graph-interactions.spec.ts']
+// One per engine: the macOS job installs only WebKit, the Linux job only Chromium.
+const warmUp = '**/home-graph.setup.ts'
 
 // WebKit traces without screenshots: they fill a macOS VM's WindowServer (see playwright.config.ts).
 const webkitTrace = { mode: 'retain-on-failure', screenshots: false } as const
@@ -29,10 +31,12 @@ export default defineConfig({
   reporter: [['list'], ['html', { open: 'never', outputFolder: process.env.PLAYWRIGHT_HTML_REPORT ?? 'playwright-report/graph' }]],
   use: { baseURL, trace: 'retain-on-failure', screenshot: 'only-on-failure' },
   projects: [
-    { name: 'graph-chromium', testMatch: desktopSpecs, grepInvert: /@touch/, use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 900 } } },
-    { name: 'graph-webkit', testMatch: desktopSpecs, grepInvert: /@touch/, use: { ...devices['Desktop Safari'], viewport: { width: 1280, height: 900 }, trace: webkitTrace } },
-    { name: 'graph-chromium-touch', testMatch: '**/home-graph-interactions.spec.ts', grep: /@touch/, use: { ...devices['Pixel 7'], viewport: { width: 1024, height: 900 } } },
-    { name: 'graph-webkit-touch', testMatch: '**/home-graph-interactions.spec.ts', grep: /@touch/, use: { ...devices['iPhone 13'], viewport: { width: 1024, height: 900 }, trace: webkitTrace } },
+    { name: 'graph-chromium-warm-up', testMatch: warmUp, use: devices['Desktop Chrome'] },
+    { name: 'graph-webkit-warm-up', testMatch: warmUp, use: { ...devices['Desktop Safari'], trace: webkitTrace } },
+    { name: 'graph-chromium', dependencies: ['graph-chromium-warm-up'], testMatch: desktopSpecs, grepInvert: /@touch/, use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 900 } } },
+    { name: 'graph-webkit', dependencies: ['graph-webkit-warm-up'], testMatch: desktopSpecs, grepInvert: /@touch/, use: { ...devices['Desktop Safari'], viewport: { width: 1280, height: 900 }, trace: webkitTrace } },
+    { name: 'graph-chromium-touch', dependencies: ['graph-chromium-warm-up'], testMatch: '**/home-graph-interactions.spec.ts', grep: /@touch/, use: { ...devices['Pixel 7'], viewport: { width: 1024, height: 900 } } },
+    { name: 'graph-webkit-touch', dependencies: ['graph-webkit-warm-up'], testMatch: '**/home-graph-interactions.spec.ts', grep: /@touch/, use: { ...devices['iPhone 13'], viewport: { width: 1024, height: 900 }, trace: webkitTrace } },
   ],
   webServer: { command, url: `${baseURL}/api/settings`, reuseExistingServer: false, timeout: 120_000, stdout: 'pipe' },
 })

@@ -134,6 +134,13 @@ interface ForwardableBody {
   body: BodyInit | null
   /** Whether this request can be sent a second time after a token refresh. */
   replayable: boolean
+  /**
+   * The Content-Length to send with a streamed body. Without one the request
+   * goes out chunked, and the deployment's body limit reads all of it into
+   * memory before the route sees a byte. Node's parser already held the
+   * incoming body to this length.
+   */
+  length?: string
 }
 
 /**
@@ -170,7 +177,7 @@ async function readForwardableBody(request: Request): Promise<ForwardableBody> {
   if (Number.isFinite(declaredLength) && declaredLength <= REPLAYABLE_BODY_LIMIT) {
     return { body: await request.arrayBuffer(), replayable: true }
   }
-  return { body: request.body, replayable: false }
+  return { body: request.body, replayable: false, length: Number.isFinite(declaredLength) ? declared ?? undefined : undefined }
 }
 
 function buildUpstreamHeaders(request: Request, token: string): Headers {
@@ -308,12 +315,18 @@ async function forwardRequest(
   target: CloudProxyTarget,
   pathAndQuery: string,
 ): Promise<Response> {
-  const { body, replayable } = await readForwardableBody(request)
+  const { body, replayable, length } = await readForwardableBody(request)
+
+  const upstreamHeaders = (token: string): Headers => {
+    const headers = buildUpstreamHeaders(request, token)
+    if (length !== undefined) headers.set('content-length', length)
+    return headers
+  }
 
   const send = (activeTarget: CloudProxyTarget): Promise<Response> =>
     fetch(`${activeTarget.deploymentUrl}${pathAndQuery}`, {
       method: request.method,
-      headers: buildUpstreamHeaders(request, activeTarget.token),
+      headers: upstreamHeaders(activeTarget.token),
       body,
       // A ReadableStream body is rejected by Node's fetch without this.
       ...(body instanceof ReadableStream ? { duplex: 'half' } : {}),

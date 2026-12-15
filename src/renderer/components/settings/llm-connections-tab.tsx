@@ -11,12 +11,14 @@ import { isReservedEnvVar } from '@shared/lib/container/reserved-env-vars'
 import { withGlobalModelPricing } from '@shared/lib/llm-provider/global-pricing'
 import type { GlobalModelPricing } from '@shared/lib/llm-provider/global-pricing-schema'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useRouterState } from '@tanstack/react-router'
 import { ChevronDown, MoreHorizontal, Plus, Pencil, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@shared/lib/utils/cn'
 import { Button } from '@renderer/components/ui/button'
 import { Switch } from '@renderer/components/ui/switch'
 import { Input } from '@renderer/components/ui/input'
+import { MarkdownComposerEditor } from '@renderer/components/messages/markdown-composer-editor'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@renderer/components/ui/collapsible'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@renderer/components/ui/select'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
@@ -31,6 +33,8 @@ import { useUser } from '@renderer/context/user-context'
 import { useModelSettings, useUpdateSettings } from '@renderer/hooks/use-settings'
 import { useLlmConnections, useConnectionMutation } from '@renderer/hooks/use-llm-connections'
 import { ProviderModelPickerPopover, SettingsModelSelect } from './settings-model-select'
+import { useExperiment } from '@renderer/hooks/use-experiment'
+import { AUTO_GUIDANCE_MAX_CHARS, AUTO_MODEL_TIERS, effectiveAutoModels, offersAutoModel, type AutoModelTier, type StoredAutoModels } from '@shared/lib/llm-provider/auto-model'
 import { ReconnectRequiredIcon } from './provider-select'
 import { CatalogEditor } from './model-catalog/catalog-editor'
 import { mergeCatalog } from '@shared/lib/llm-provider/catalog-merge'
@@ -44,6 +48,7 @@ import { isOAuthProvider, type LlmProviderId, type OAuthProvider } from '@shared
 import { SIGN_IN, type SubscriptionSignInProvider } from './subscription-sign-in'
 import type { ConnectionSetupObserver } from './connection-setup-events'
 import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
+import { DEFAULT_AGENT_MODEL_ANCHOR } from './settings-catalog'
 
 const SIGN_IN_PROVIDER: Record<OAuthProvider, SubscriptionSignInProvider> = {
   'grok-subscription': 'grok', 'codex-subscription': 'codex', 'kimi-subscription': 'kimi', 'minimax-subscription': 'minimax',
@@ -100,11 +105,22 @@ export function LlmConnectionsTab() {
   const updateSettings = useUpdateSettings()
   const { user, isAdmin, isAuthMode } = useUser()
   const mutation = useConnectionMutation()
+  const autoModelEnabled = useExperiment('auto-model')
   // 'pick' shows the provider cards; picking one opens the editor for a new connection with that provider.
   const [editing, setEditing] = useState<ConnectionInfo | 'pick' | { provider: LlmProviderId } | null>(null)
   const [reconnecting, setReconnecting] = useState<ConnectionInfo | null>(null)
   const defaultRequiresSummarizer = data?.connections.find(c => c.id === data.defaultSelection?.llmProviderId)?.supportsDirectApi === false
   const summarizerSelection = data?.summarizerSelection ?? (defaultRequiresSummarizer ? null : data?.defaultSelection)
+  const canManageGlobalSettings = !isAuthMode || isAdmin
+  const focusDefaultModel = useRouterState({ select: ({ location }) => location.hash === DEFAULT_AGENT_MODEL_ANCHOR })
+  const showDefaultModel = canManageGlobalSettings && Boolean(data) && !isLoading && !error
+  useEffect(() => {
+    if (!focusDefaultModel || !showDefaultModel) return
+    // The hash target mounts after the settings pane and its data load.
+    const row = document.getElementById(DEFAULT_AGENT_MODEL_ANCHOR)
+    row?.scrollIntoView({ block: 'center' })
+    row?.focus({ preventScroll: true })
+  }, [focusDefaultModel, showDefaultModel])
   const changeDefault = (purpose: string, selection: ModelSelection | null) =>
     mutation.mutate(
       { path: `/defaults/${purpose}`, method: 'PUT', body: selection },
@@ -194,12 +210,14 @@ export function LlmConnectionsTab() {
           </DialogContent>
         </Dialog>
       </SettingsSection>
-      {(!isAuthMode || isAdmin) && (
+      {canManageGlobalSettings && (
         <SettingsSection title="Global settings">
           <SettingsCard>
             {data && (
               <>
                 <SettingRow
+                  id={DEFAULT_AGENT_MODEL_ANCHOR}
+                  tabIndex={-1}
                   name="Default model for agents"
                   right={
                     <SettingsModelSelect
@@ -207,6 +225,7 @@ export function LlmConnectionsTab() {
                       model={data.defaultSelection?.model}
                       llmProviderId={data.defaultSelection?.llmProviderId}
                       globalOnly
+                      offerAuto={autoModelEnabled}
                       disabled={mutation.isPending}
                       includeEffort
                       effort={settings?.models?.agentEffort}
@@ -266,6 +285,13 @@ export function LlmConnectionsTab() {
     </div>
   )
 }
+/** The models Auto picks from, as the editor names them. */
+const AUTO_TIER_ROWS: { tier: AutoModelTier; label: string; help: string }[] = [
+  { tier: 'fast', label: 'Fast', help: 'Quick questions and tiny actions' },
+  { tier: 'balanced', label: 'Balanced', help: 'Everyday tasks and running skills' },
+  { tier: 'strongest', label: 'Strongest', help: 'Building, research and strategy' },
+]
+
 // Signs in again on the same connection, so defaults and agents that reference it keep working.
 function ReconnectConnection({ connection, onClose }: { connection: ConnectionInfo; onClose: () => void }) {
   const { mutate, isPending } = useConnectionMutation()
@@ -542,6 +568,20 @@ export function ConnectionEditor({
   const catalog = withGlobalModelPricing(mergeCatalog(catalogFor(provider), overrides), modelPricing)
   const [browserModel, setBrowserModel] = useState(existing?.browserModel ?? '')
   const [dashboardModel, setDashboardModel] = useState(existing?.dashboardModel ?? '')
+  // Only what the person changes here is saved over the provider's defaults.
+  const autoModelEnabled = useExperiment('auto-model')
+  const [autoEdits, setAutoEdits] = useState<StoredAutoModels>({})
+  const savedAuto = existing?.autoModels
+  const autoModels = effectiveAutoModels(provider, {
+    fast: autoEdits.fast ?? savedAuto?.fast ?? undefined,
+    balanced: autoEdits.balanced ?? savedAuto?.balanced ?? undefined,
+    strongest: autoEdits.strongest ?? savedAuto?.strongest ?? undefined,
+    fallback: autoEdits.fallback ?? savedAuto?.fallback,
+    guidance: autoEdits.guidance ?? savedAuto?.guidance,
+  }, catalog)
+  const autoGuidanceDraft = autoEdits.guidance ?? savedAuto?.guidance ?? ''
+  // The server trims before it counts.
+  const autoGuidanceTooLong = autoGuidanceDraft.trim().length > AUTO_GUIDANCE_MAX_CHARS
   const save = async (validate = false) => {
     if (!validate) {
       saveAttempt.current += 1
@@ -574,6 +614,9 @@ export function ConnectionEditor({
         modelOverrides: overrides,
         browserModel: browserModel || null,
         dashboardModel: dashboardModel || null,
+        ...(Object.keys(autoEdits).length > 0
+          ? { autoModels: { ...Object.fromEntries(AUTO_MODEL_TIERS.flatMap(tier => autoModels[tier] ? [[tier, autoModels[tier]]] : [])), fallback: autoModels.fallback, ...(autoModels.guidance ? { guidance: autoModels.guidance } : {}) } }
+          : {}),
       }
       if (validate) {
         const result = await mutation.mutateAsync({
@@ -767,6 +810,66 @@ export function ConnectionEditor({
           ))}
         </div>
       </div>
+      {autoModelEnabled && (
+        <div className="grid gap-2 text-sm">
+          Auto Model
+          <div className="overflow-hidden rounded-card border divide-y divide-border/50" data-testid="connection-auto-models">
+            {AUTO_TIER_ROWS.map(({ tier, label, help }) => (
+              <div key={tier} className="flex items-center justify-between gap-3 px-4 py-3">
+                <div className="min-w-0 text-xs font-normal">
+                  {label}
+                  <div className="text-[11px] text-muted-foreground">{help}</div>
+                </div>
+                <ProviderModelPickerPopover
+                  connection={existing}
+                  catalog={catalog}
+                  model={autoModels[tier] ?? undefined}
+                  onPick={model => setAutoEdits(edits => ({ ...edits, [tier]: model }))}
+                />
+              </div>
+            ))}
+            <div className="flex items-center justify-between gap-3 px-4 py-3">
+              <label htmlFor={`${formId}-autoFallback`} className="min-w-0 text-xs font-normal">
+                Fallback
+                <div className="text-[11px] text-muted-foreground">When Auto can&apos;t tell, and for schedules and other automations</div>
+              </label>
+              <Select value={autoModels.fallback} onValueChange={value => setAutoEdits(edits => ({ ...edits, fallback: value as AutoModelTier }))}>
+                <SelectTrigger id={`${formId}-autoFallback`} className="h-8 w-auto gap-1.5 text-xs" data-testid="connection-auto-fallback">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {AUTO_TIER_ROWS.map(({ tier, label }) => (
+                    <SelectItem key={tier} value={tier} disabled={!autoModels[tier]}>{label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-2 px-4 py-3">
+              <div className="text-xs font-normal">
+                Your guidance
+                <div className="text-[11px] text-muted-foreground">Optional. Say which model to use for what, rather than which to avoid. Auto follows it where it covers a message and decides the rest itself.</div>
+              </div>
+              {/* Written with the editor of global guidance and an agent's own instructions. */}
+              <MarkdownComposerEditor
+                value={autoGuidanceDraft}
+                onChange={guidance => setAutoEdits(edits => ({ ...edits, guidance }))}
+                placeholder="e.g. Pricing and contracts always get the Strongest model. Logging meals can use Fast."
+                ariaLabel="Your guidance"
+                dataTestId="connection-auto-guidance"
+                minRows={3}
+                pickers={false}
+                className="max-h-60 rounded-control border border-input bg-background px-3 py-2 shadow-sm focus-visible:ring-1 focus-visible:ring-ring"
+              />
+              <span className={cn('justify-self-end text-[11px] tabular-nums', autoGuidanceTooLong ? 'text-destructive' : 'text-muted-foreground')} data-testid="connection-auto-guidance-count">
+                {autoGuidanceDraft.trim().length.toLocaleString()} / {AUTO_GUIDANCE_MAX_CHARS.toLocaleString()}
+              </span>
+            </div>
+          </div>
+          {!offersAutoModel({ autoModels, catalog }) && (
+            <span className="text-xs text-muted-foreground" data-testid="connection-auto-unavailable">Choose at least two different models to use Auto with this provider.</span>
+          )}
+        </div>
+      )}
       <Collapsible className="grid gap-2 text-sm" data-testid="connection-advanced">
         <CollapsibleTrigger
           data-testid="connection-advanced-trigger"
@@ -852,7 +955,7 @@ export function ConnectionEditor({
         <Button type="button" variant="ghost" onClick={onClose}>
           Cancel
         </Button>
-        <Button type="submit" disabled={mutation.isPending || (isOAuthProvider(provider) && !oauthLoginId && !existing?.isConfigured)}>
+        <Button type="submit" disabled={mutation.isPending || autoGuidanceTooLong || (isOAuthProvider(provider) && !oauthLoginId && !existing?.isConfigured)}>
           {mutation.isPending ? 'Saving…' : saveLabel}
         </Button>
       </DialogFooter>

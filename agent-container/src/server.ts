@@ -1,15 +1,18 @@
 import { connectionRuntimeSchema } from './connection-runtime';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { serve } from '@hono/node-server';
 // Captures SUPERAGENT_HOST_TOKEN and strips it from process.env — import early
 // so no later module can snapshot an environment that still contains it.
 import { HOST_TOKEN_HEADER, hostAuthEnabled, isValidHostToken } from './host-auth';
+// Sets MCP_PROXY_BASE_URL for the processes this server starts.
+import './mcp-proxy-env';
 import { SessionManager, isSdkSessionNotFound, type UndeliveredTurnReport } from './session-manager';
 import { notifyUndeliveredTurn } from './host-events';
 import { sessionCreationFailure } from './session-creation-error';
 import { CreateSessionRequest, SendMessageRequest } from './types';
 import { agentCapabilityPoliciesSchema, speedLevelSchema } from './capability-policies';
 import { globalInstructionsSchema } from './global-instructions';
+import { sessionWebProvidersSchema } from './session-persistence-schema';
 import type { UUID } from 'crypto';
 import * as http from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -152,7 +155,7 @@ installVolumeStop(app, {
   mountedIds: mountedVolumeIds,
 });
 
-app.post('/sessions', async (c) => {
+const createSession = (initialShouldQuery?: false) => async (c: Context) => {
   try {
     const body = await c.req.json<CreateSessionRequest>();
 
@@ -163,7 +166,7 @@ app.post('/sessions', async (c) => {
     if (body.maxBrowserTabs) {
       tabManager.setMaxTabs(body.maxBrowserTabs);
     }
-    const session = await sessionManager.createSession(body);
+    const session = await sessionManager.createSession({ ...body, initialShouldQuery });
     return c.json(session, 201);
   } catch (error: any) {
     console.error('Error creating session:', error);
@@ -173,7 +176,9 @@ app.post('/sessions', async (c) => {
     // libc-mismatch guess, and the host keys auto-recovery off errorClass.
     return c.json(sessionCreationFailure(error), 500);
   }
-});
+};
+app.post('/sessions', createSession());
+app.post('/sessions/transcript-only', createSession(false));
 
 app.get('/sessions/:id', async (c) => {
   const sessionId = c.req.param('id');
@@ -329,6 +334,7 @@ app.post('/sessions/:id/messages', async (c) => {
       isAutomated: body.isAutomated,
       capabilityPolicies: agentCapabilityPoliciesSchema.parse(body.capabilityPolicies),
       globalInstructions: globalInstructionsSchema.parse(body.globalInstructions),
+      webProviders: sessionWebProvidersSchema.optional().parse(body.webProviders),
     });
 
     return c.json({ success: true }, 201);
@@ -2067,6 +2073,8 @@ app.post('/browser/open', async (c) => {
         }
         const existing = browserSessionOf(body.sessionId);
         if (existing) return existing;
+        // A cloud session can end without the watch's socket closing: ask the browser before attaching to it.
+        if (browserState.active && !(await browserWatch?.answers())) await browserLossCheck();
         let closeLaunchTabs: (() => Promise<void>) | null = null;
         if (!browserState.active) ({ closeLaunchTabs } = await launchBrowser(location));
         try {
@@ -4784,13 +4792,14 @@ function handleBrowserStreamConnection(ws: WebSocket, s: BrowserSession) {
             modifiers: data.modifiers || 0,
           }));
         } else if (data.type === 'input_keyboard') {
+          // Omit nativeVirtualKeyCode in both keyboard paths to keep preview input in the page.
+          // A native keydown can open About Chrome on macOS, hiding the tab we are streaming.
           cdpScreencast.cdpWs.send(cdpMsg(cdpScreencast, 'Input.dispatchKeyEvent', {
             type: data.eventType,
             key: data.key,
             code: data.code,
             text: data.text,
             windowsVirtualKeyCode: data.keyCode || 0,
-            nativeVirtualKeyCode: data.keyCode || 0,
             modifiers: data.modifiers || 0,
           }));
         } else if (data.type === 'input_press') {
@@ -4807,7 +4816,6 @@ function handleBrowserStreamConnection(ws: WebSocket, s: BrowserSession) {
             text: isPrintable ? data.key : '',
             unmodifiedText: isPrintable ? data.key : '',
             windowsVirtualKeyCode: data.keyCode || 0,
-            nativeVirtualKeyCode: data.keyCode || 0,
             modifiers: mods,
             commands,
           }));
@@ -4815,7 +4823,6 @@ function handleBrowserStreamConnection(ws: WebSocket, s: BrowserSession) {
           cdpScreencast.cdpWs.send(cdpMsg(cdpScreencast, 'Input.dispatchKeyEvent', {
             type: 'keyUp', key: data.key, code: data.code,
             windowsVirtualKeyCode: data.keyCode || 0,
-            nativeVirtualKeyCode: data.keyCode || 0,
             modifiers: mods,
           }));
         } else if (data.type === 'input_paste' && data.text) {

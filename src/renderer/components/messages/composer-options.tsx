@@ -1,12 +1,13 @@
 import { useLlmConnections } from '@renderer/hooks/use-llm-connections'
 import { resolveSelection, type ConnectionInfo } from '@shared/lib/llm-provider/connection-schema'
+import { AUTO_MODEL, autoModelNames, offersAutoModel, type AutoModelTier } from '@shared/lib/llm-provider/auto-model'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useModelSettings } from '@renderer/hooks/use-settings'
 import { ComposerOptionsPopover } from './composer-options-popover'
 import type { EffortLevel, SpeedLevel } from '@shared/lib/container/types'
 import type { ModelDefinition } from '@shared/lib/llm-provider'
 import { isFamilyAlias } from '@shared/lib/llm-provider/model-catalog-schema'
-import type { LlmProviderId } from '@shared/lib/config/settings'
+import type { LlmProviderId, WebFetchMode } from '@shared/lib/config/settings'
 import type { RuntimeOptions } from '@shared/lib/container/runtime-options'
 import { bestAllowedModel } from '@shared/lib/llm-provider/model-availability'
 import { useModelLock } from '@renderer/hooks/use-model-lock'
@@ -14,7 +15,7 @@ import { useModelAvailabilities } from '@renderer/hooks/use-provider-model-avail
 import { useModelAvailabilityAction } from '@renderer/context/model-availability-action-context'
 import { announceModelFallback } from '@renderer/lib/model-fallback-notice'
 import type { ModelLock } from './model-family-list'
-import { clampEffortForDisplay } from '@shared/lib/container/runtime-options'
+import { clampEffortForDisplay, clampSpeedForDisplay } from '@shared/lib/container/runtime-options'
 import { useOptionalDraftsStore } from '@renderer/context/drafts-context'
 
 /**
@@ -32,6 +33,22 @@ import { useOptionalDraftsStore } from '@renderer/context/drafts-context'
 const DEFAULT_EFFORT: EffortLevel = 'medium'
 const DEFAULT_SPEED: SpeedLevel = 'normal'
 
+/** "Auto" in a composer that takes it: the model is picked from the message. */
+export interface ComposerAutoModel {
+  /** The selected connection has models for it. */
+  offered: boolean
+  /** A decision model can answer. Without one Auto is always the fallback tier. */
+  ready: boolean
+  fallback: AutoModelTier
+  /** Auto is the selection: by default, or because the person picked it. */
+  selected: boolean
+  /** The tier the message was judged to need; null before that, when `model` is the fallback tier's. */
+  tier: AutoModelTier | null
+  setTier: (tier: AutoModelTier | null) => void
+  /** The message is being judged right now. Set by the composer that judges it. */
+  deciding?: boolean
+}
+
 export interface ComposerOptionsState {
   llmProviderId?: string
   connections?: ConnectionInfo[]
@@ -40,16 +57,19 @@ export interface ComposerOptionsState {
   setEffort: (e: EffortLevel) => void
   speed: SpeedLevel
   setSpeed: (s: SpeedLevel) => void
-  /** Raw selection — a concrete model id or a bare family alias; undefined while settings load. */
+  /** Raw selection — a concrete model id or a bare family alias; undefined while settings load. Never `AUTO_MODEL`. */
   model: string | undefined
+  /** Takes `AUTO_MODEL` too, where `auto` is offered. */
   setModel: (m: string) => void
+  /** Absent in a composer that does not take Auto, whatever is selected. */
+  auto?: ComposerAutoModel
   /** The active provider's flat catalog of concrete model ids. */
   catalog: ModelDefinition[]
   /** Effective catalog/provider fallback used while a model selection is unresolved. */
   defaultModel: string | undefined
-  /** Active host web-provider id (settings-derived), so the model picker's web-tools availability
-   *  warning knows a configured vendor makes those tools work on any model. Undefined = native. */
+  /** Effective search provider and page-reading mode for the model picker. */
   webProvider?: string
+  webFetchMode?: WebFetchMode
   /** Models the selected connection's provider says cannot run (e.g. a plan excludes them). */
   modelLock?: ModelLock
   /**
@@ -59,8 +79,12 @@ export interface ComposerOptionsState {
    * agent-default > global resolution — wrong whenever the display is racing
    * a still-loading preferences query — and would override the actual model of
    * a session that carries none in its metadata (e.g. trigger-created).
+   *
+   * Auto goes out as the model it picked. `decided` is the tier for the text
+   * being sent, when it was judged again for the send; null is "no answer",
+   * which is the fallback tier. Left out, the tier the picker shows is used.
    */
-  toRuntimeOptions(): RuntimeOptions
+  toRuntimeOptions(decided?: AutoModelTier | null): RuntimeOptions
 }
 
 /** Submit lifecycle used by composer hosts; presentation-only consumers only need the state above. */
@@ -141,10 +165,12 @@ export interface UseComposerOptionsArgs {
    * session's own value is not, and the server still resolves those.
    */
   draftKey?: string
+  /** Offer Auto. The host judges the message and reports the tier with `auto.setTier`. */
+  allowAuto?: boolean
 }
 
 export function useComposerOptions(args: UseComposerOptionsArgs = {}): ComposerOptionsController {
-  const { sessionId, agentKey, agentSlug, agentDefaultsReady = true, followDefaults = false, onlyLlmProviderId, draftKey } = args
+  const { sessionId, agentKey, agentSlug, agentDefaultsReady = true, followDefaults = false, onlyLlmProviderId, draftKey, allowAuto = false } = args
   const {
     effort: initialEffort,
     speed: initialSpeed,
@@ -199,9 +225,17 @@ export function useComposerOptions(args: UseComposerOptionsArgs = {}): ComposerO
   // only an inherited or saved one is ever substituted.
   const availabilities = useModelAvailabilities(connections)
   const globalSelection = resolveSelection(connectionData?.defaultSelection, connections)
-  const lockedReason = availabilities.reasonFor(savedSelection?.llmProviderId, savedSelection?.wireModel)
-  const runnable = (selection: typeof savedSelection): selection is NonNullable<typeof savedSelection> =>
-    !!selection && !availabilities.reasonFor(selection.llmProviderId, selection.wireModel)
+  // Auto can run while any of its models can: the one a tier stands for, or the next that the plan includes.
+  const runnableModel = (selection: typeof savedSelection, tier: AutoModelTier | null = null): string | undefined => {
+    if (!selection) return undefined
+    const connection = connections.find(c => c.id === selection.llmProviderId)
+    const wireModels = selection.model === AUTO_MODEL && connection?.autoModels
+      ? autoModelNames(connection.autoModels, tier).flatMap(name => findCatalogModel(name, connection.catalog)?.id ?? [])
+      : [selection.wireModel]
+    return wireModels.find(id => !availabilities.reasonFor(selection.llmProviderId, id))
+  }
+  const runnable = (selection: typeof savedSelection): selection is NonNullable<typeof savedSelection> => !!runnableModel(selection)
+  const lockedReason = runnableModel(savedSelection) ? undefined : availabilities.reasonFor(savedSelection?.llmProviderId, savedSelection?.wireModel)
   const connectionDefault = (selection: typeof savedSelection) => {
     const connection = selection && connections.find(c => c.id === selection.llmProviderId)
     if (!connection) return null
@@ -216,6 +250,17 @@ export function useComposerOptions(args: UseComposerOptionsArgs = {}): ComposerO
   const effectiveSelection = substituteSelection ?? savedSelection
   const effectiveLlmProviderId = effectiveSelection?.llmProviderId
   const selectedConnection = connections.find(c => c.id === effectiveLlmProviderId)
+
+  // ---- Auto ----
+  // Saved as the selection's model, so it is kept, adopted and overridden like
+  // any other. What is shown and sent is the model it stands for: the tier the
+  // message needs, or the fallback tier (all a composer that does not offer
+  // Auto ever sees, and what the server runs).
+  const [autoTier, setAutoTier] = useState<AutoModelTier | null>(null)
+  const isAuto = effectiveSelection?.model === AUTO_MODEL
+  const offersAuto = allowAuto && offersAutoModel(selectedConnection)
+  const autoSelected = offersAuto && isAuto
+  const autoWireModel = (tier: AutoModelTier | null) => runnableModel(effectiveSelection, tier) ?? effectiveSelection?.wireModel
   useEffect(() => {
     if (!connectionDirty.current) setLlmProviderId(initialLlmProviderId ?? undefined)
   }, [initialLlmProviderId, agentKey])
@@ -320,14 +365,16 @@ export function useComposerOptions(args: UseComposerOptionsArgs = {}): ComposerO
 
   const setConnection = useCallback((id: string) => {
     const next = connections.find(c => c.id === id)
-    if (!next?.defaultModel) return
+    // Auto stays Auto on another account that has models for it.
+    const nextModel = autoSelected && offersAutoModel(next) ? AUTO_MODEL : next?.defaultModel
+    if (!nextModel) return
     connectionDirty.current = true
     setLlmProviderId(id)
     modelSeededRef.current = true
     modelDirtyRef.current = true
-    setModelState(next.defaultModel)
-    keepPicks({ model: next.defaultModel, llmProviderId: id })
-  }, [connections, keepPicks])
+    setModelState(nextModel)
+    keepPicks({ model: nextModel, llmProviderId: id })
+  }, [connections, keepPicks, autoSelected])
 
   // What goes on the wire as the connection. Until the connections have loaded
   // nothing can be checked against them, so the one this composer holds goes
@@ -368,7 +415,8 @@ export function useComposerOptions(args: UseComposerOptionsArgs = {}): ComposerO
       if (options.speed !== undefined && options.speed === speed) {
         speedDirtyRef.current = false
       }
-      if (options.model !== undefined && options.model === model) {
+      // Auto was sent as the model it picked.
+      if (options.model !== undefined && (options.model === model || model === AUTO_MODEL)) {
         modelDirtyRef.current = false
       }
     },
@@ -437,16 +485,22 @@ export function useComposerOptions(args: UseComposerOptionsArgs = {}): ComposerO
 
   // Seeded refs are read at submit time: only a user pick or a session-seeded
   // value counts as an explicit choice worth putting on the wire.
-  const displayedModel = connectionData?.defaultSelection ? effectiveSelection?.model : model
+  const selectedModel = connectionData?.defaultSelection ? effectiveSelection?.model : model
+  const concreteModel = (selection: string | undefined) =>
+    selection === AUTO_MODEL ? autoWireModel(autoSelected ? autoTier : null) : selection
+  const displayedModel = concreteModel(selectedModel)
+  const displayedDefault = concreteModel(fallbackModel)
   // An untouched effort the model can't run is snapped for display only. The
   // picker's clamp writes through setEffort, which would mark the snap as a
   // user pick and block the default that is still loading.
-  const supportedEfforts = (
-    findCatalogModel(displayedModel, catalog) ?? findCatalogModel(fallbackModel, catalog) ?? catalog[0]
-  )?.supportedEfforts
-  const displayedEffort = effortSeededRef.current
+  const displayedCatalogModel =
+    findCatalogModel(displayedModel, catalog) ?? findCatalogModel(displayedDefault, catalog) ?? catalog[0]
+  // Under Auto even a picked effort is only snapped: the next answer may be a
+  // model that runs it, and the pick must still be there.
+  const displayedEffort = effortSeededRef.current && !autoSelected
     ? effort
-    : clampEffortForDisplay(effort, supportedEfforts) ?? effort
+    : clampEffortForDisplay(effort, displayedCatalogModel?.supportedEfforts) ?? effort
+  const displayedSpeed = autoSelected ? clampSpeedForDisplay(speed, displayedCatalogModel) ?? speed : speed
 
   // The selected connection's restrictions, for the picker's lock badges.
   const modelLock = useModelLock(selectedConnection)
@@ -477,14 +531,34 @@ export function useComposerOptions(args: UseComposerOptionsArgs = {}): ComposerO
     })
   }, [lockedModel, substituteModel, lockedReason, lockedAction, lockedConnection?.id, openAvailabilityAction])
 
-  const toRuntimeOptions = useCallback(
-    (): RuntimeOptions => ({
-      ...(effortSeededRef.current ? { effort } : {}),
-      ...(speedSeededRef.current ? { speed } : {}),
+  const toRuntimeOptions = (decided?: AutoModelTier | null): RuntimeOptions => {
+    const tier = decided === undefined ? autoTier : decided
+    // A kept Auto goes as it is while the connections load: the server knows its fallback tier.
+    const sentModel = autoSelected ? autoWireModel(tier) : displayedModel ?? selectedModel
+    const sentCatalogModel = autoSelected ? findCatalogModel(sentModel, catalog) : undefined
+    // A default the picked model cannot run is snapped here: nobody chose the two together.
+    const sentEffort = autoSelected ? clampEffortForDisplay(effort, sentCatalogModel?.supportedEfforts) ?? effort : effort
+    const sentSpeed = autoSelected ? clampSpeedForDisplay(speed, sentCatalogModel) ?? speed : speed
+    return {
+      ...(effortSeededRef.current || sentEffort !== effort ? { effort: sentEffort } : {}),
+      ...(speedSeededRef.current || sentSpeed !== speed ? { speed: sentSpeed } : {}),
       // An untouched new chat sends nothing: the server walks the same list.
-      ...(modelSeededRef.current && displayedModel ? { model: displayedModel, ...(sentLlmProviderId ? { llmProviderId: sentLlmProviderId } : {}) } : {}),
-    }),
-    [effort, speed, displayedModel, sentLlmProviderId],
+      // It cannot judge the message, so what Auto picked is always sent.
+      ...((modelSeededRef.current || (autoSelected && (tier || sentModel !== effectiveSelection?.wireModel))) && sentModel ? { model: sentModel, ...(sentLlmProviderId ? { llmProviderId: sentLlmProviderId } : {}) } : {}),
+    }
+  }
+  // The same function for the life of the composer, so the state below changes only with what it shows.
+  const toRuntimeOptionsRef = useRef(toRuntimeOptions)
+  toRuntimeOptionsRef.current = toRuntimeOptions
+  const currentRuntimeOptions = useCallback((decided?: AutoModelTier | null) => toRuntimeOptionsRef.current(decided), [])
+
+  const autoReady = settings?.decisionModelConfigured !== false
+  const autoFallback = selectedConnection?.autoModels?.fallback ?? 'balanced'
+  const auto = useMemo(
+    () => (allowAuto
+      ? { offered: offersAuto, ready: autoReady, fallback: autoFallback, selected: autoSelected, tier: autoTier, setTier: setAutoTier }
+      : undefined),
+    [allowAuto, offersAuto, autoReady, autoFallback, autoSelected, autoTier],
   )
 
   return useMemo(
@@ -494,18 +568,20 @@ export function useComposerOptions(args: UseComposerOptionsArgs = {}): ComposerO
       setConnection,
       effort: displayedEffort,
       setEffort,
-      speed,
+      speed: displayedSpeed,
       setSpeed,
       model: displayedModel,
       setModel,
+      auto,
       catalog,
-      defaultModel: fallbackModel,
+      defaultModel: displayedDefault,
       webProvider: settings?.webProvider,
+      webFetchMode: settings?.webFetchMode,
       modelLock,
-      toRuntimeOptions,
+      toRuntimeOptions: currentRuntimeOptions,
       markSubmitted,
     }),
-    [effectiveLlmProviderId, connections, setConnection, displayedEffort, setEffort, speed, setSpeed, displayedModel, setModel, catalog, fallbackModel, settings, modelLock, toRuntimeOptions, markSubmitted],
+    [effectiveLlmProviderId, connections, setConnection, displayedEffort, setEffort, displayedSpeed, setSpeed, displayedModel, setModel, auto, catalog, displayedDefault, settings, modelLock, currentRuntimeOptions, markSubmitted],
   )
 }
 

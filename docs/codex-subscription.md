@@ -28,6 +28,12 @@ API-capable summarizer. Choosing Codex as the app default preserves that helper
 selection and cannot make Codex the summarizer. API-equivalent cost display uses
 the existing shared model prices.
 
+Inside a Codex chat, SDK background tasks such as native WebFetch extraction use
+the connection’s GPT Luna model by default. An Astra chat therefore sends the page
+to Luna for extraction and continues on Astra. To pin a different background model,
+set `ANTHROPIC_DEFAULT_HAIKU_MODEL` to its wire ID in the connection’s advanced
+settings. These requests use the same Codex subscription as the chat.
+
 The built-in list derives from the code-driven GPT catalog, limited to Codex
 model IDs observed in discovery. It uses the subscription's 272,000-token context
 window and offers Normal/Fast (no API-only Flex tier). The existing session speed

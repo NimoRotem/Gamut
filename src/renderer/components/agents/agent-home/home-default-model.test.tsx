@@ -4,6 +4,7 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 // No provider locks a model here (model locks have their own tests).
+vi.mock('@renderer/hooks/use-experiment', () => ({ useExperiment: () => false }))
 vi.mock('@renderer/hooks/use-model-lock', () => ({ useModelLock: () => undefined }))
 
 const useSettingsMock = vi.fn()

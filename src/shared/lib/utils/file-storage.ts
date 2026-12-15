@@ -679,18 +679,22 @@ let tmpWriteCounter = 0
 const FILE_NAME_MAX_BYTES = 255
 
 /** Sibling temp path in the same directory as `filePath` (so rename is atomic —
- *  same filesystem). Leading dot + pid + counter + random keeps it unique and
- *  out of the way of glob/dir listings. The target's name is kept for
- *  forensics but cut so the temp name fits the filesystem's limit: a name
- *  the filesystem accepts must never fail to write because its temp name is
- *  longer. */
+ *  same filesystem). */
 function tempPathFor(filePath: string): string {
-  const dir = path.dirname(filePath)
+  return path.join(path.dirname(filePath), tempNameFor(path.basename(filePath)))
+}
+
+/** The name of the temp file a write of `fileName` stages in the same directory.
+ *  Leading dot + pid + counter + random keeps it unique and out of the way of
+ *  glob/dir listings. The target's name is kept for forensics but cut so the
+ *  temp name fits the filesystem's limit: a name the filesystem accepts must
+ *  never fail to write because its temp name is longer. */
+export function tempNameFor(fileName: string): string {
   const suffix = `.${process.pid}.${++tmpWriteCounter}.${generateRandomSuffix(8)}.tmp`
   const budget = FILE_NAME_MAX_BYTES - 1 - Buffer.byteLength(suffix)
-  const base = Array.from(path.basename(filePath))
+  const base = Array.from(fileName)
   while (base.length > 0 && Buffer.byteLength(base.join('')) > budget) base.pop()
-  return path.join(dir, `.${base.join('')}${suffix}`)
+  return `.${base.join('')}${suffix}`
 }
 
 /**

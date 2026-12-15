@@ -1,6 +1,6 @@
 /**
  * Steps for saving a rule an agent proposed: load the target's context,
- * validate the draft, and restate it from its code.
+ * validate the draft, and restate it from its code or prompt.
  */
 import { and, eq } from 'drizzle-orm'
 import { db } from '@shared/lib/db'
@@ -10,6 +10,8 @@ import {
   connectedAccounts,
   remoteMcpServers,
 } from '@shared/lib/db/schema'
+import { getSettings } from '@shared/lib/config/settings'
+import { configuredDecisionProviderFrom } from '@shared/lib/decision'
 import { parseCachedMcpTools } from '@shared/lib/mcp/connection-schema'
 import type { McpToolInfo } from '@shared/lib/mcp/types'
 import { validateRuleDraft, type RuleDraft, type RuleDraftReport, type RuleKind } from './engine'
@@ -67,7 +69,13 @@ export function fallbackRuleName(description: string): string {
   return text.length > 60 ? `${text.slice(0, 57).trimEnd()}…` : text
 }
 
-/** Validate a draft and, when it passes, restate it from its code. */
+/** Who reads the requests a prompt rule matches, for the person approving it. */
+export async function promptJudgeName(): Promise<string> {
+  const provider = configuredDecisionProviderFrom(await getSettings())
+  return provider ? `${provider.name} decision model` : 'summarizer model'
+}
+
+/** Validate a draft and, when it passes, restate it from its code or prompt. */
 export async function prepareDraft(context: TargetContext, draft: RuleDraft): Promise<PreparedDraft> {
   const report = await validateRuleDraft(draft, { toolkit: context.toolkit, tools: context.tools })
   if (!report.ok) return { draft, report, name: fallbackRuleName(draft.description), restatement: '' }
@@ -82,7 +90,7 @@ export async function prepareDraft(context: TargetContext, draft: RuleDraft): Pr
     restatement = restated.restatement
   } catch (error) {
     console.warn('[proxy-rules] Restatement failed:', error)
-    report.warnings.push('An independent description of this rule could not be generated; read the code before approving.')
+    report.warnings.push(`An independent description of this rule could not be generated; read the ${draft.prompt === undefined ? 'code' : draft.code === undefined ? 'prompt' : 'code and the prompt'} before approving.`)
   }
   return { draft, report, name, restatement }
 }

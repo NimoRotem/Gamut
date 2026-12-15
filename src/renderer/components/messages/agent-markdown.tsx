@@ -152,7 +152,7 @@ const RENDERED_FENCES = [
   { languages: ['language-math'], Render: MathBlock },
 ]
 
-type FenceOptions = { mode: 'streaming' | 'settled'; htmlPreview?: 'streaming' | 'interactive' }
+type FenceOptions = { mode: 'streaming' | 'settled'; htmlPreview?: 'streaming' | 'interactive'; agentSlug?: string }
 const FenceContext = createContext<FenceOptions>({ mode: 'settled' })
 
 // The same pre component owns the iframe when the growing tail becomes a settled block.
@@ -165,10 +165,10 @@ function MarkdownPre({ children, node }: { children?: ReactNode; node?: Element 
   return lines || edit ? <div data-comment-lines={lines} data-edit={edit}>{block}</div> : block
 }
 
-function renderFence({ mode, htmlPreview }: FenceOptions, children: ReactNode, node: ElementContent | undefined): ReactNode {
+function renderFence({ mode, htmlPreview, agentSlug }: FenceOptions, children: ReactNode, node: ElementContent | undefined): ReactNode {
   const codeBlock = <CodeBlock>{children}</CodeBlock>
   const html = htmlPreview ? fenceSource(node, ['language-html', 'language-htm']) : null
-  if (html !== null) return <HtmlBlock source={html} fallback={codeBlock} streaming={mode === 'streaming' || htmlPreview === 'streaming'} />
+  if (html !== null) return <HtmlBlock source={html} fallback={codeBlock} streaming={mode === 'streaming' || htmlPreview === 'streaming'} agentSlug={agentSlug} />
   if (mode === 'streaming') return codeBlock
   for (const { languages, Render } of RENDERED_FENCES) {
     const source = fenceSource(node, languages)
@@ -198,6 +198,8 @@ export type AgentMarkdownProps = {
   mentions?: readonly Mention[]
   /** Only the agent's own replies preview HTML. The temporary row can show static markup. */
   htmlPreview?: FenceOptions['htmlPreview']
+  /** The agent's own replies draw their pictures with loading and failure states, and open their files. */
+  imageFrame?: boolean
 } & (
   // A `link` rebuilds the components on every render, so streaming text cannot take one.
   | {
@@ -208,17 +210,17 @@ export type AgentMarkdownProps = {
 )
 
 // Memoized so a settled block parses once while later text streams in.
-export const AgentMarkdown = memo(function AgentMarkdown({ text, mode, agentSlug, folder, imageAliases, link, rehypePlugins, htmlPreview, mentions }: AgentMarkdownProps) {
+export const AgentMarkdown = memo(function AgentMarkdown({ text, mode, agentSlug, folder, imageAliases, link, rehypePlugins, htmlPreview, imageFrame, mentions }: AgentMarkdownProps) {
   // A tag draws as a person's chip. Text still streaming in holds back a tag it has not finished.
   const tagged = mentions ? { text, mentions } : mode === 'streaming' ? { text: plainUserTags(text, { streaming: true }), mentions: [] } : parseUserTags(text)
   const plugins: MarkdownProps['rehypePlugins'] = tagged.mentions.length === 0 ? rehypePlugins : [[rehypeMentions, { mentions: tagged.mentions, agentSlug }], ...(rehypePlugins ?? [])]
-  const fenceOptions = useMemo(() => ({ mode, htmlPreview }), [mode, htmlPreview])
+  const fenceOptions = useMemo(() => ({ mode, htmlPreview, agentSlug }), [mode, htmlPreview, agentSlug])
   const components = link
     ? { ...COMPONENTS, a: (props: Parameters<typeof MarkdownLink>[0]) => link(props.href, props.children) ?? <MarkdownLink {...props} /> }
     : COMPONENTS
   return (
     <FenceContext.Provider value={fenceOptions}>
-      <Markdown components={components} rehypePlugins={plugins} imageAliases={imageAliases} agentSlug={agentSlug} folder={folder}>
+      <Markdown components={components} rehypePlugins={plugins} imageAliases={imageAliases} agentSlug={agentSlug} folder={folder} imageFrame={imageFrame}>
         {tagged.text}
       </Markdown>
     </FenceContext.Provider>

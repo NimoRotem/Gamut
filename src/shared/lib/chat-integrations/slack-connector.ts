@@ -16,7 +16,7 @@ import { z } from 'zod'
 import { Marked, type Token, type Tokens } from 'marked'
 import type { UserRequestEvent } from '@shared/lib/tools/types'
 import type { SessionActivity } from '@shared/lib/types/agent'
-import type { AgentIntegrationRecord, IntegrationInputResult } from '../agent-integrations/types'
+import type { AgentIntegrationRecord, IntegrationInputResult, IntegrationSessionContext } from '../agent-integrations/types'
 import type { IntegrationRelayAttachment, IntegrationRelayBinding } from '../agent-integrations/transport'
 import { relayAcceptResult } from '../agent-integrations/relay-transport'
 import type { RelayAcceptResult, RelayEvent } from '../webhook-relay'
@@ -223,7 +223,9 @@ export interface SlackMessageRoutingParams {
   threadTs?: string
   botUserId: string | null
   config: Pick<SlackConfig, 'onlyMentioned' | 'answerInThread' | 'newSessionPerThread'>
-  activeThreads: ReadonlySet<string>
+  activeThreads: Pick<ReadonlySet<string>, 'has'>
+  /** A proactive post already opened this specific thread's session. */
+  receiptThread?: boolean
 }
 
 export interface SlackMessageRoutingResult {
@@ -293,7 +295,7 @@ export function slackMessageContent(msg: { text?: string; files?: SlackFileLike[
 }
 
 export function routeSlackMessage(params: SlackMessageRoutingParams): SlackMessageRoutingResult {
-  const { rawText, chatId, ts, channelType, threadTs, botUserId, config, activeThreads } = params
+  const { rawText, chatId, ts, channelType, threadTs, botUserId, config, activeThreads, receiptThread } = params
   const isChannel = channelType === 'channel' || channelType === 'group'
   const mentionFilterApplies = isChannel || channelType === 'mpim'
 
@@ -316,7 +318,7 @@ export function routeSlackMessage(params: SlackMessageRoutingParams): SlackMessa
   //   thread instead of dropping the reply into the main channel, even when
   //   answerInThread is off (SUP-282).
   const inExistingThread = !!threadTs
-  if (isChannel && (config.answerInThread || inExistingThread)) {
+  if (receiptThread || (isChannel && (config.answerInThread || inExistingThread))) {
     const threadAnchor = threadTs || ts
     // Give the thread its own session (composite chatId) when newSessionPerThread
     // is on, OR when answerInThread is off but the message is inside a thread.
@@ -327,7 +329,7 @@ export function routeSlackMessage(params: SlackMessageRoutingParams): SlackMessa
     // anchor in effectiveChatId makes the destination travel immutably with the
     // session: resolveSlackChannel recovers it by parsing the composite id, so
     // routing never depends on shared state a later message could clobber (SUP-282).
-    if (config.newSessionPerThread || (!config.answerInThread && inExistingThread)) {
+    if (receiptThread || usesSlackThreadSession(config, inExistingThread)) {
       effectiveChatId = `${chatId}|${threadAnchor}`
     }
     threadContext = { channel: chatId, threadTs: threadAnchor }
@@ -340,6 +342,10 @@ export function routeSlackMessage(params: SlackMessageRoutingParams): SlackMessa
   const isNewThreadEntry = !!(threadKey && threadTs && !activeThreads.has(threadKey))
 
   return { shouldProcess: true, effectiveChatId, threadContext, threadKey, isNewThreadEntry }
+}
+
+function usesSlackThreadSession(config: SlackMessageRoutingParams['config'], inExistingThread: boolean): boolean {
+  return !!config.newSessionPerThread || (!config.answerInThread && inExistingThread)
 }
 
 export function resolveSlackChannel(
@@ -403,7 +409,7 @@ export function toolGroupBlocks(cards: ToolCard[]): SlackTypes.TaskCardBlock[] {
  */
 export function toolGroupText(cards: ToolCard[]): string {
   const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  return cards.map(card => `${escape(card.title)} (${TOOL_OUTCOME_WORD[card.status]})`).join('\n')
+  return splitChatMessage(cards.map(card => `${escape(card.title)} (${TOOL_OUTCOME_WORD[card.status]})`).join('\n'), MAX_MESSAGE_LENGTH)[0]
 }
 
 /** Map counterpart of {@link touchAndCapSet}: (re)inserts `key` as MRU and evicts the oldest beyond `max`. */
@@ -525,6 +531,8 @@ const IMAGE_READY_MS = 10_000
 const IMAGE_RETRY_MS = 500
 const MAX_ALT_TEXT_LENGTH = 2000
 const MAX_HANDLED_REQUESTS = 1000
+// A slow Slack metadata lookup should not hold up a reply to the post.
+const OUTBOUND_CHANNEL_LOOKUP_MS = 1_000
 
 /** The installation's state; a connector without one keeps its own. */
 function installationState(integrationId: string | undefined): SlackInstallationState {
@@ -548,8 +556,8 @@ function relayOnlyReceiver(): Receiver {
 // ── Connector ───────────────────────────────────────────────────────────
 
 /** Standard markdown as a block, with mrkdwn text for notifications: Slack's own text for a markdown message drops its tables. */
-function markdownMessage(md: string): { blocks: SlackTypes.MarkdownBlock[]; text: string } {
-  return { blocks: [{ type: 'markdown', text: md }], text: splitChatMessage(markdownToSlackMrkdwn(md), MARKDOWN_TEXT_LENGTH)[0] }
+function markdownMessage(md: string, textLength = MARKDOWN_TEXT_LENGTH): { blocks: SlackTypes.MarkdownBlock[]; text: string } {
+  return { blocks: [{ type: 'markdown', text: md }], text: splitChatMessage(markdownToSlackMrkdwn(md), textLength)[0] }
 }
 
 function inThread<T extends object>(args: T, threadTs: string | undefined, alsoSendToChannel: boolean) {
@@ -624,8 +632,13 @@ export class SlackConnector extends ChatAgentIntegration {
 
   // Thread context: maps effective chatId → real channel + thread anchor ts (for answerInThread)
   private threadContextMap: Map<string, { channel: string; threadTs: string }> = new Map()
+  // Slack's event/API metadata identifies which conversations are channels.
+  private channelConversations = new Map<string, boolean>()
+  private outboundThreadRoutes = new Map<string, Promise<string>>()
   // Tracks threads the bot has participated in (for allowing thread replies without re-mention)
-  private activeThreads: Set<string> = new Set() // channelId|threadTs
+  // channelId|threadTs → whether a receipt has a dedicated session even if
+  // Slack later reports a conversation type that would share its session.
+  private activeThreads = new Map<string, boolean>()
   // Upper bound on tracked threads (per-collection) so a long-running connector in
   // a busy workspace can't grow threadContextMap/activeThreads without limit. Evicts
   // least-recently-touched threads; an evicted thread just re-fetches history /
@@ -717,16 +730,26 @@ export class SlackConnector extends ChatAgentIntegration {
       const userId = msg.user || ''
       const ts = msg.ts || ''
       const threadTs = msg.thread_ts as string | undefined
+      const channelType = msg.channel_type || ''
+      if (channelType === 'channel' || channelType === 'group' || channelType === 'mpim') {
+        touchAndCapMap(this.channelConversations, chatId, channelType !== 'mpim', SlackConnector.MAX_TRACKED_THREADS)
+      }
+      const outboundRoute = threadTs && this.outboundThreadRoutes.get(`${chatId}|${threadTs}`)
+      if (outboundRoute) {
+        await outboundRoute
+        if (generation !== this.generation) return
+      }
 
       const routing = routeSlackMessage({
         rawText,
         chatId,
         ts,
-        channelType: msg.channel_type || '',
+        channelType,
         threadTs,
         botUserId: this.botUserId,
         config: this.config,
         activeThreads: this.activeThreads,
+        receiptThread: !!threadTs && this.activeThreads.get(`${chatId}|${threadTs}`),
       })
 
       if (!routing.shouldProcess) return
@@ -749,19 +772,7 @@ export class SlackConnector extends ChatAgentIntegration {
       if (routing.threadContext) {
         touchAndCapMap(this.threadContextMap, effectiveChatId, routing.threadContext, SlackConnector.MAX_TRACKED_THREADS)
       }
-      if (routing.threadKey) {
-        touchAndCapSet(this.activeThreads, routing.threadKey, SlackConnector.MAX_TRACKED_THREADS)
-        // Persist on receipt, not disconnect: abrupt process exits must retain
-        // participation too. A disk error must not swallow the current message.
-        if (this.threadState && this.botUserId) {
-          try {
-            await this.threadState.save(this.botUserId, [...this.activeThreads])
-          } catch (err) {
-            console.error('[SlackConnector] Failed to persist thread participation:', err)
-            captureException(err, { tags: { component: 'slack', operation: 'save-thread-state' } })
-          }
-        }
-      }
+      if (routing.threadKey) await this.rememberThread(routing.threadKey)
 
       // Resolve real user and channel names
       const userName = await this.resolveUserName(userId)
@@ -901,8 +912,9 @@ export class SlackConnector extends ChatAgentIntegration {
     // alone is insufficient when several threads share a single agent session.
     if (this.threadState && this.botUserId && !this.disconnecting) {
       this.activeThreads.clear()
-      for (const key of await this.threadState.load(this.botUserId)) {
-        touchAndCapSet(this.activeThreads, key, SlackConnector.MAX_TRACKED_THREADS)
+      for (const entry of await this.threadState.load(this.botUserId)) {
+        const key = typeof entry === 'string' ? entry : entry.threadKey
+        touchAndCapMap(this.activeThreads, key, typeof entry !== 'string', SlackConnector.MAX_TRACKED_THREADS)
       }
     }
 
@@ -1028,6 +1040,8 @@ export class SlackConnector extends ChatAgentIntegration {
     this.lastUserMessageTs.clear()
     this.convertedMessages.clear()
     this.threadContextMap.clear()
+    this.channelConversations.clear()
+    this.outboundThreadRoutes.clear()
     this.activeThreads.clear()
     this.userNameCache.clear()
     this.userAvatarCache.clear()
@@ -1063,15 +1077,91 @@ export class SlackConnector extends ChatAgentIntegration {
 
   // ── Message sending ─────────────────────────────────────────────────
 
+  async outboundSessionDestination({ externalId }: IntegrationSessionContext, messageId?: string): Promise<string> {
+    if (!messageId || this.disconnecting) return externalId
+    const { channel, threadTs } = this.resolveChannel(externalId)
+    const kind = classifySlackChatId(channel)
+    if (kind !== 'channel' && kind !== 'group') return externalId
+
+    const anchor = threadTs ?? messageId
+    if (!/^\d+\.\d+$/.test(anchor)) return externalId
+    const threadKey = `${channel}|${anchor}`
+    const pending = this.outboundThreadRoutes.get(threadKey)
+    if (pending) return pending
+    const receiptThread = this.activeThreads.get(threadKey) === true
+    const separateSession = receiptThread || usesSlackThreadSession(this.config, true)
+    // A reply to a message the bot posted belongs to the conversation even
+    // when the channel only accepts mentions in threads it hasn't joined.
+    const known = this.channelConversations.get(channel)
+    if (threadTs || receiptThread || !separateSession || known !== undefined) {
+      await this.rememberThread(threadKey)
+      return separateSession && (threadTs || receiptThread || known) ? threadKey : channel
+    }
+
+    const generation = this.generation
+    const resolving = (async () => {
+      // Keep the exact thread reachable even if the connection ends before
+      // Slack identifies the conversation. Only this connection can revise it.
+      await this.rememberThread(threadKey, true)
+      if (generation !== this.generation) return threadKey
+      const isChannel = await this.isChannelConversation(channel, generation)
+      if (generation !== this.generation || isChannel === undefined) return threadKey
+      await this.rememberThread(threadKey, false)
+      return isChannel ? threadKey : channel
+    })()
+    this.outboundThreadRoutes.set(threadKey, resolving)
+    try { return await resolving }
+    finally { if (this.outboundThreadRoutes.get(threadKey) === resolving) this.outboundThreadRoutes.delete(threadKey) }
+  }
+
+  private async isChannelConversation(channel: string, generation: number): Promise<boolean | undefined> {
+    const known = this.channelConversations.get(channel)
+    if (known !== undefined) return known
+    const app = this.app
+    if (!app) return undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const timeout = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), OUTBOUND_CHANNEL_LOOKUP_MS) })
+      const result = await Promise.race([app.client.conversations.info({ channel }), timeout])
+      const observed = this.channelConversations.get(channel)
+      if (observed !== undefined) return observed
+      const details = result?.channel
+      const isChannel = details?.is_mpim || details?.is_im ? false : details?.is_group || details?.is_channel
+      if (typeof isChannel === 'boolean' && generation === this.generation) {
+        touchAndCapMap(this.channelConversations, channel, isChannel, SlackConnector.MAX_TRACKED_THREADS)
+        return isChannel
+      }
+    } catch (error) {
+      captureException(error, { tags: { component: 'slack', operation: 'outbound-conversation-type' }, level: 'warning' })
+    } finally { clearTimeout(timer) }
+    return this.channelConversations.get(channel)
+  }
+
+  private async rememberThread(threadKey: string, receiptThread?: boolean): Promise<void> {
+    touchAndCapMap(this.activeThreads, threadKey, receiptThread ?? this.activeThreads.get(threadKey) ?? false, SlackConnector.MAX_TRACKED_THREADS)
+    // Save each participation while handling it, so reconnects and restarts
+    // accept the next reply. A store failure cannot undo a post or receipt.
+    if (this.threadState && this.botUserId) {
+      try {
+        const entries = [...this.activeThreads].map(([key, receipt]) => receipt ? { threadKey: key, receiptThread: true as const } : key)
+        await this.threadState.save(this.botUserId, entries)
+      } catch (err) {
+        console.error('[SlackConnector] Failed to persist thread participation:', err)
+        captureException(err, { tags: { component: 'slack', operation: 'save-thread-state' } })
+      }
+    }
+  }
+
   async sendMessage(chatId: string, message: OutgoingMessage): Promise<string> {
     if (!this.app) throw new Error('Slack app not connected')
 
-    let lastTs = ''
+    let ts = ''
     for (const chunk of splitChatMessage(fitSlackTables(message.text || '(empty message)'), MARKDOWN_TEXT_LENGTH)) {
-      lastTs = await this.postText(chatId, chunk, message.alsoSendToChannel)
+      const postedTs = await this.postText(chatId, chunk, message.alsoSendToChannel, undefined, message.proactive)
+      if (!message.proactive || !ts) ts = postedTs
     }
 
-    return lastTs
+    return ts
   }
 
   async sendFile(chatId: string, fileData: Buffer, filename: string, caption?: string, options?: SendFileOptions): Promise<string> {
@@ -1154,26 +1244,23 @@ export class SlackConnector extends ChatAgentIntegration {
   }
 
   async finalizeStreamingMessage(chatId: string, messageId: string, finalText: string): Promise<void> {
-    if (!this.app) return
+    if (!this.app) throw new Error('Slack app not connected')
 
     const { channel } = this.resolveChannel(chatId)
     const md = fitSlackTables(finalText || '(empty response)')
-
+    const [first, ...rest] = splitChatMessage(md, MARKDOWN_TEXT_LENGTH)
+    const converted = () => splitChatMessage(markdownToSlackMrkdwn(md), MAX_MESSAGE_LENGTH)
     try {
-      const [first, ...rest] = splitChatMessage(md, MARKDOWN_TEXT_LENGTH)
-      const converted = () => splitChatMessage(markdownToSlackMrkdwn(md), MAX_MESSAGE_LENGTH)
       await this.updateText(channel, messageId, first, () => converted()[0])
-      if (this.convertedMessages.delete(messageId)) {
-        await this.postConverted(chatId, converted().slice(1))
-      } else {
-        for (const chunk of rest) await this.postText(chatId, chunk)
-      }
     } catch (err: unknown) {
+      // Slack returns this when the draft already shows the text.
       const errMsg = err instanceof Error ? err.message : String(err)
-      if (!errMsg.includes('no_change')) {
-        console.error('[SlackConnector] Failed to finalize message:', err)
-        captureException(err, { tags: { component: 'chat-integration', operation: 'finalize-message' }, extra: { provider: 'slack', chatId, messageId } })
-      }
+      if (!errMsg.includes('no_change')) throw err
+    }
+    if (this.convertedMessages.delete(messageId)) {
+      await this.postConverted(chatId, converted().slice(1))
+    } else {
+      for (const chunk of rest) await this.postText(chatId, chunk)
     }
 
     this.posted(chatId)
@@ -1185,12 +1272,13 @@ export class SlackConnector extends ChatAgentIntegration {
     await this.app.client.chat.delete({ channel: this.resolveChannel(chatId).channel, ts: messageId })
   }
 
-  /** Post standard markdown, or `converted` chunks of today's text when Slack refuses its blocks. Returns the last ts. */
+  /** Post markdown or converted text when Slack refuses its blocks. */
   private async postText(
     chatId: string,
     md: string,
     alsoSendToChannel = false,
     converted = () => splitChatMessage(markdownToSlackMrkdwn(md), MAX_MESSAGE_LENGTH),
+    firstFragment = false,
   ): Promise<string> {
     if (!this.app) throw new Error('Slack app not connected')
     const { channel, threadTs } = this.resolveChannel(chatId)
@@ -1201,19 +1289,20 @@ export class SlackConnector extends ChatAgentIntegration {
     } catch (err: unknown) {
       if (!isSlackBlocksRejection(err)) throw err
       console.warn('[SlackConnector] Slack refused the markdown blocks, sending converted text')
-      const ts = await this.postConverted(chatId, converted(), alsoSendToChannel)
+      const ts = await this.postConverted(chatId, converted(), alsoSendToChannel, firstFragment)
       this.convertedMessages.add(ts)
       return ts
     }
   }
 
-  /** Post chunks of today's converted text. Returns the last ts. */
-  private async postConverted(chatId: string, chunks: string[], alsoSendToChannel = false): Promise<string> {
+  /** Post chunks of converted text. */
+  private async postConverted(chatId: string, chunks: string[], alsoSendToChannel = false, firstFragment = false): Promise<string> {
     if (!this.app) throw new Error('Slack app not connected')
     const { channel, threadTs } = this.resolveChannel(chatId)
     let ts = ''
     for (const chunk of chunks) {
-      ts = (await this.app.client.chat.postMessage(inThread({ channel, text: chunk, mrkdwn: true }, threadTs, alsoSendToChannel))).ts || ''
+      const posted = await this.app.client.chat.postMessage(inThread({ channel, text: chunk, mrkdwn: true }, threadTs, alsoSendToChannel))
+      if (!firstFragment || !ts) ts = posted.ts || ''
       this.posted(chatId)
     }
     return ts
@@ -1224,7 +1313,8 @@ export class SlackConnector extends ChatAgentIntegration {
     if (!this.app) throw new Error('Slack app not connected')
     if (!this.convertedMessages.has(ts)) {
       try {
-        await this.app.client.chat.update({ channel, ts, ...markdownMessage(md) })
+        // chat.update refuses text over 4,000 characters, counting each emoji as its :shortcode: (✅ is 18), though a post takes 12,000.
+        await this.app.client.chat.update({ channel, ts, ...markdownMessage(md, MAX_MESSAGE_LENGTH) })
         return
       } catch (err: unknown) {
         if (!isSlackBlocksRejection(err)) throw err
@@ -1539,6 +1629,7 @@ export class SlackConnector extends ChatAgentIntegration {
           truncated = true
           break
         }
+        touchAndCapMap(this.channelConversations, channel.id, true, SlackConnector.MAX_TRACKED_THREADS)
         channels.push({
           id: channel.id,
           name: `#${channel.name}`,

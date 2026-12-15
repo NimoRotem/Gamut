@@ -79,7 +79,7 @@ RUN GNUPGHOME="$(mktemp -d)" && export GNUPGHOME && \
         > "/etc/apt/preferences.d/$pkg" || exit 1; \
     done && \
     apt-get update && \
-    apt-get install -y --no-install-recommends nodejs=22.23.4-1nodesource1 && \
+    apt-get install -y --no-install-recommends nodejs=22.24.0-1nodesource1 && \
     rm -rf /var/lib/apt/lists/* /tmp/nodesource.asc /tmp/nodesource.keys "$GNUPGHOME"
 
 # Jammy's python3.11 package is still a prerelease. Install the distro's
@@ -317,6 +317,10 @@ RUN chmod -R a-w /opt/gamut/docs
 COPY --chown=root:root bin/ /opt/gamut/bin/
 RUN chmod -R a-w /opt/gamut/bin && chmod a+rx /opt/gamut/bin/*.py
 
+# Page scripts agent-browser adds to every page it opens (AGENT_BROWSER_INIT_SCRIPTS below).
+COPY --chown=root:root browser-init/ /opt/gamut/browser-init/
+RUN chmod -R a-w /opt/gamut/browser-init
+
 # Volumes. Ubuntu 25.04+ hosts confine the program at /usr/bin/fusermount3 by
 # path, which reaches into containers too; a setuid copy earlier on PATH lets
 # claude mount FUSE there. start.sh drops to claude when a runtime starts the
@@ -379,6 +383,12 @@ ENV AGENT_BROWSER_NO_WEBMCP=1
 # whenever that command fails. The Chromium here is pinned with the image
 # (Playwright, above) and a host or Browserbase browser is not ours to update.
 ENV AGENT_BROWSER_NO_VERSION_CHECK=1
+# A page's clipboard read needs a permission the agent's browser does not
+# grant: the container's Chrome refuses it, and a host Chrome asks the user.
+# This script keeps what the page copied and returns it to a read, so the
+# agent gets a copied share link without the permission and without the
+# user's own clipboard. It applies to every browser a session attaches to.
+ENV AGENT_BROWSER_INIT_SCRIPTS=/opt/gamut/browser-init/clipboard-capture.js
 ENV DISABLE_AUTOUPDATER=1
 # Keep bun's package cache on the persistent workspace mount. The default
 # ($HOME/.bun/install/cache) lives in the container's writable layer, which is

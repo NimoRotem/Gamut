@@ -45,7 +45,7 @@ export function isSettling(status: string, connected?: boolean): boolean {
 /** User-facing label per state. The one place these words live, so the Status
  *  card and the agent-home status tag can't drift apart. */
 export const AGENT_INTEGRATION_STATE_LABEL: Record<AgentIntegrationState, string> = {
-  disconnected: 'Setup required',
+  disconnected: 'Setup incomplete',
   reconnect_needed: 'Reconnect needed',
   paused: 'Paused',
   connecting: 'Connecting…',
@@ -57,7 +57,7 @@ export const AGENT_INTEGRATION_STATE_LABEL: Record<AgentIntegrationState, string
 /** Pill colors per state, shared by the Status card tag and the agent-home tag
  *  so the two surfaces stay visually in sync. */
 export const AGENT_INTEGRATION_STATE_PILL: Record<AgentIntegrationState, string> = {
-  disconnected: 'bg-muted text-muted-foreground',
+  disconnected: 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
   reconnect_needed: 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
   paused: 'bg-muted text-muted-foreground',
   connecting: 'bg-green-500/10 text-green-700 dark:text-green-400',

@@ -12,6 +12,10 @@ import * as os from 'os'
 // counted against that test's timeout. The data dir is read per call, so the
 // per-test SUPERAGENT_DATA_DIR still applies.
 import { setSecret, deleteSecret, updateSecret, listSecrets, getSecret, hasSecrets, getSecretEnvVars } from './secrets-service'
+import { workspaceFilesGoByPath } from '@shared/lib/workspace-confinement/testing'
+
+// This file watches or replaces Node's `fs`, which the native workspace calls do not go through.
+workspaceFilesGoByPath()
 
 vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
   (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent', 'dir-agent', 'ghost-agent'))

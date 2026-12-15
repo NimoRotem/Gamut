@@ -6,6 +6,7 @@ import { HomeExtras } from './home-extras'
 import { HomeCardLookContext } from './home-collapsible'
 
 // No provider locks a model here (model locks have their own tests).
+vi.mock('@renderer/hooks/use-experiment', () => ({ useExperiment: () => false }))
 vi.mock('@renderer/hooks/use-model-lock', () => ({ useModelLock: () => undefined }))
 
 const mocks = vi.hoisted(() => ({
@@ -44,13 +45,24 @@ vi.mock('@renderer/hooks/use-settings', () => ({
   }),
 }))
 
+vi.mock('@renderer/hooks/use-agent-capabilities', () => ({
+  useAgentCapabilities: () => ({
+    data: {
+      global: { subagents: 'allow', workflows: 'review' },
+      override: {},
+      effective: { subagents: 'allow', workflows: 'review' },
+    },
+  }),
+  useUpdateAgentCapabilities: () => ({ mutate: vi.fn(), isPending: false }),
+}))
+
 vi.mock('@renderer/hooks/use-agent-preferences', () => ({
   useAgentPreferences: () => ({ data: {} }),
   useUpdateAgentPreferences: () => ({ mutate: vi.fn(), isPending: false }),
 }))
 
 vi.mock('@renderer/context/user-context', () => ({
-  useUser: () => ({ isAuthMode: false, isAdmin: false }),
+  useUser: () => ({ isAuthMode: false, isAdmin: false, canAdminAgent: () => true }),
 }))
 
 // The rows sit behind the "Show more" toggle; open it first.
@@ -86,13 +98,15 @@ describe('HomeExtras', () => {
     expect(screen.getByTestId('home-secrets-open-page')).toBeVisible()
   })
 
-  it('keeps the three pickers in a standalone group, apart from the navigation rows', async () => {
+  it('keeps the pickers in a standalone group, apart from the navigation rows', async () => {
     await renderOpen()
 
     const group = within(screen.getByTestId('home-preferences-group'))
     expect(group.getByTestId('home-default-model-card')).toBeInTheDocument()
     expect(group.getByTestId('home-session-auto-delete-card')).toBeInTheDocument()
     expect(group.getByTestId('home-api-log-auto-delete-card')).toBeInTheDocument()
+    expect(group.getByTestId('home-capability-subagents-card')).toBeInTheDocument()
+    expect(group.getByTestId('home-capability-workflows-card')).toBeInTheDocument()
     // The navigation rows are their own card.
     expect(group.queryByTestId('home-secrets-open-page')).not.toBeInTheDocument()
     expect(screen.getByTestId('home-secrets-open-page')).toBeInTheDocument()

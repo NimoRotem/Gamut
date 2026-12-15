@@ -44,6 +44,22 @@ describe('invoke_agent attachments', () => {
     )
   })
 
+  it('has no sync option, and returns the two header lines and the note the host sends', async () => {
+    const note = 'The target agent is working on this prompt. You will be notified in this session when it finishes, with its last message. Do not poll get_agent_session_transcript or sleep while you wait.'
+    mockCallHost.mockResolvedValue({ sessionId: 'target-session', status: 'running', error: note })
+    const { makeInvokeAgentTool } = await import('./invoke-agent')
+    const agentTool = makeInvokeAgentTool(() => 'caller-session') as {
+      inputSchema: Record<string, unknown>
+      handler: (args: unknown) => Promise<{ content: Array<{ text: string }> }>
+    }
+
+    const result = await agentTool.handler({ slug: 'target', prompt: 'Review', sync: true })
+
+    expect(agentTool.inputSchema).not.toHaveProperty('sync')
+    expect(mockCallHost.mock.calls[0][1]).not.toHaveProperty('sync')
+    expect(result.content[0].text).toBe(`session_id: target-session\nstatus: running\n\nnote: ${note}`)
+  })
+
   it('forwards a model and effort pick', async () => {
     mockCallHost.mockResolvedValue({ sessionId: 'target-session', status: 'running' })
     const { makeInvokeAgentTool } = await import('./invoke-agent')

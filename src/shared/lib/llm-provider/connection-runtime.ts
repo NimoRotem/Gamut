@@ -4,7 +4,7 @@ import { getContainerModelPromptHints } from '../container/resolve-model'
 import { parseConnectionJson } from './connection-schema'
 import { getSettings, type AppSettings, type ModelSettings } from '../config/settings'
 import { getRequestUserId } from '../platform-attribution/request-context'
-import { resolveRuntimeInherit } from '../container/runtime-options'
+import { clampEffortForDisplay, clampSpeedForDisplay, resolveRuntimeInherit } from '../container/runtime-options'
 import type { AgentPreferences } from '../types/agent-preferences'
 import { getSubagentModelCatalog } from '../container/subagent-model-catalog'
 import { connectionConfigSchema, resolveSelection } from './connection-schema'
@@ -37,6 +37,11 @@ export async function resolveConnectionRuntimeInherit(
     await storedSelection(surface.model, surface.llmProviderId, current),
     await storedSelection(agent?.defaultModel, agent?.defaultLlmProviderId, current)
   )
+  if (resolved.viaAuto) {
+    const model = connectionCatalogFrom(resolved.connection, current).find(m => m.id === resolved.wireModel)
+    if (knobs.effort) knobs.effort = clampEffortForDisplay(knobs.effort, model?.supportedEfforts)
+    if (knobs.speed) knobs.speed = clampSpeedForDisplay(knobs.speed, model)
+  }
   return { ...knobs, model: resolved.model, llmProviderId: resolved.llmProviderId, wireModel: resolved.wireModel,
     // What the catalog needs, never the row: its config holds the connection's credentials.
     connection: { provider: resolved.connection.provider, modelOverrides: resolved.connection.modelOverrides } }
@@ -135,16 +140,19 @@ export async function connectionRuntime(resolved: ResolvedConnection, agentId: s
   const availability = await provider.getModelAvailability(catalog, { settings })
   const unavailable = new Set(availability?.unavailable.map(entry => entry.modelId))
   const runnableCatalog = catalog.filter(model => !unavailable.has(model.id))
-  const subagent = (selection: string | null) =>
-    resolveSelection(selection ? { llmProviderId: connection.id, model: selection } : null, [
-      { id: connection.id, catalog: runnableCatalog },
-    ])?.wireModel ?? wireModel
+  const modelChoices = [{ id: connection.id, catalog: runnableCatalog }]
+  const helperModel = (name: string | null) =>
+    resolveSelection(name ? { llmProviderId: connection.id, model: name } : null, modelChoices)?.wireModel ?? wireModel
   const env = Object.fromEntries(LLM_ENV_KEYS.map((key) => [key, '']))
   for (const [key, value] of Object.entries(await provider.getContainerEnvVars({ id: agentId }, settings))) {
     if (value !== undefined) env[key] = value
   }
   const runtimeEnv = parseConnectionJson(connectionConfigSchema, connection.config).runtimeEnv
   Object.assign(env, runtimeEnv)
+  // SDK background calls, including WebFetch extraction, use the chat connection's endpoint.
+  if (!env.ANTHROPIC_DEFAULT_HAIKU_MODEL && !env.ANTHROPIC_SMALL_FAST_MODEL) {
+    env.ANTHROPIC_DEFAULT_HAIKU_MODEL = helperModel(provider.getDefaultModel('summarizer'))
+  }
   env.ENABLE_TOOL_SEARCH =
     settings.enableToolSearch === false ? 'false' : (runtimeEnv.ENABLE_TOOL_SEARCH ?? await provider.toolSearchEnv(wireModel))
   const configuredProxy = await provider.getContainerProxyConfig()
@@ -159,8 +167,8 @@ export async function connectionRuntime(resolved: ResolvedConnection, agentId: s
     generation: connection.generation,
     provider: provider.id,
     model: wireModel,
-    browserModel: subagent(connection.browserModel),
-    dashboardBuilderModel: subagent(connection.dashboardModel),
+    browserModel: helperModel(connection.browserModel),
+    dashboardBuilderModel: helperModel(connection.dashboardModel),
     modelPromptHints: [...getContainerModelPromptHints(wireModel, catalog), ...(provider.mediaPrompt ? [provider.mediaPrompt] : [])],
     subagentModels: getSubagentModelCatalog(runnableCatalog),
     modelContextWindows: getModelContextWindowMap(catalog),

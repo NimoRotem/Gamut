@@ -113,9 +113,9 @@ describe('AccountSyncService', () => {
       expect(mockSyncAgentsAssignedConnectedAccount).toHaveBeenCalledWith('local-1')
     })
 
-    it('marks local account as revoked when remote status is FAILED', async () => {
+    it.each(['FAILED', 'REVOKED', 'SOME_FUTURE_STATUS'])('marks local account as revoked when remote status is %s', async (status) => {
       mockListConnections.mockResolvedValue([
-        { id: 'conn-1', status: 'FAILED', toolkitSlug: 'gmail' },
+        { id: 'conn-1', status, toolkitSlug: 'gmail' },
       ])
       mockWhere.mockResolvedValue([
         { id: 'local-1', providerConnectionId: 'conn-1', providerName: 'composio', status: 'active', toolkitSlug: 'gmail' },

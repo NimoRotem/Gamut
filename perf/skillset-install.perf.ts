@@ -42,6 +42,10 @@ describe('skillset install', () => {
     // home profiles do.
     const { openDatabase } = await import('@shared/lib/db')
     await openDatabase()
+    // Likewise the workspace file layer's one-time setup (loading its native bindings, asking the kernel
+    // what it supports): once per process, on the first workspace file this app touches.
+    const { workspaceConfinement } = await import('@shared/lib/workspace-confinement')
+    await workspaceConfinement()
   })
 
   afterAll(async () => {
@@ -106,9 +110,15 @@ describe('skillset install', () => {
       // Each atomic write counts its data write and its two fsyncs.
       // One readFile is the new agent's actor first using its session index:
       // a session-metadata.json still in the workspace is taken in.
-      // The template hash streams each file: a stat and a read stream where a
+      // The template hash streams each file: an open and a read where a
       // whole-file read was one op.
-      totalOps: instructionsFile === 'AGENTS.md' ? 167 : 174,
+      // One realpath resolves the skillset clone root that followed symlinks
+      // must stay inside.
+      // Each directory of the template is found once for all the files
+      // copied into it (one open per directory, where it was a mkdir), and a
+      // file written below the workspace root costs one open of its folder.
+      // Was 168 and 175 before workspace writes were made inside held folders.
+      totalOps: instructionsFile === 'AGENTS.md' ? 167 : 173,
       // Recorded 430–490 ms on an idle machine; ~2× that, as the home
       // profiles are budgeted, so runner load cannot trip it while a
       // serialised copy path still would.

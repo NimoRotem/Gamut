@@ -15,6 +15,7 @@ import { useNewSessionComposer } from '@renderer/hooks/use-new-session-composer'
 import { ChatComposerBox } from '@renderer/components/messages/chat-composer-box'
 import { registerSessionComposerFocus } from '@renderer/components/messages/composer-focus'
 import { useIsMobile } from '@renderer/hooks/use-mobile'
+import { useExperiment } from '@renderer/hooks/use-experiment'
 import { ComposerOptions } from '@renderer/components/messages/composer-options'
 import { AgentDefaultFooter } from '@renderer/components/messages/agent-default-footer'
 import { HOME_GLASS_COMPOSER_CLASS } from './home-glass-panel'
@@ -75,6 +76,7 @@ export const AgentHomeComposer = forwardRef<AgentHomeComposerHandle, AgentHomeCo
     draftKey: agentHomeDraftKey(agent.slug),
     // The default-model card sits next to this composer; untouched selections track its edits.
     followDefaults: true,
+    autoModel: useExperiment('auto-model'),
     submitDisabled: !isRuntimeReady,
     agentRuntimeErrorsShownInline: true,
     onSessionCreated: ({ session, content }) => {
@@ -126,7 +128,8 @@ export const AgentHomeComposer = forwardRef<AgentHomeComposerHandle, AgentHomeCo
     // Audio output is unlocked here, inside the click, for the reply to use.
     readAloud.unlockAudio()
     try {
-      const runtimeOptions = composerOptions.toRuntimeOptions()
+      // There is no message to judge yet: Auto is its fallback tier.
+      const runtimeOptions = composerOptions.toRuntimeOptions(null)
       const session = await createSession.mutateAsync({
         agentSlug: agent.slug,
         message: VOICE_MODE_ENTERED_MESSAGE,
@@ -198,7 +201,8 @@ export const AgentHomeComposer = forwardRef<AgentHomeComposerHandle, AgentHomeCo
             onSecure: composer.securePotentialSecret,
           }}
           chipContext={composer.chipContext}
-          textareaClassName={`transition-[min-height] duration-300 ease-in-out ${isExpanded ? 'min-h-[50vh] max-h-[50vh]' : 'min-h-[40px] max-h-[120px]'}`}
+          // Under Auto the "Auto selected" tag rises above the picker: the last line of a message stays clear of it.
+          textareaClassName={cn('transition-[min-height] duration-300 ease-in-out', isExpanded ? 'min-h-[50vh] max-h-[50vh]' : 'min-h-[40px] max-h-[120px]', composerOptions.auto?.selected && 'mb-3')}
           leftActions={(
             <>
               <AttachmentPicker

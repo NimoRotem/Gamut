@@ -332,6 +332,7 @@ export class CloudflareAgentActor implements AgentActor {
   }
   readonly mcpSessions: McpSessionOps = {
     open: this.rpc('mcpSessions.open'),
+    shared: this.rpc('mcpSessions.shared'),
     get: this.rpc('mcpSessions.get'),
     bind: this.rpc('mcpSessions.bind'),
     unbind: this.rpc('mcpSessions.unbind'),

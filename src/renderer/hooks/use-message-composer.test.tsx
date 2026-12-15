@@ -196,7 +196,7 @@ describe('useMessageComposer', () => {
     })
 
     expect(appendAttachedFiles).toHaveBeenCalledWith('', ['/mounts/Team Brain/eng/'])
-    expect(opts.onSubmit).toHaveBeenCalledWith(expect.stringContaining('/mounts/Team Brain/eng/'), { silent: false })
+    expect(opts.onSubmit).toHaveBeenCalledWith(expect.stringContaining('/mounts/Team Brain/eng/'), expect.objectContaining({ silent: false }))
   })
 
   it('sends a reference ahead of the files uploaded with it', async () => {
@@ -267,7 +267,7 @@ describe('useMessageComposer', () => {
       await result.current.handleSubmit({ preventDefault: vi.fn() } as any)
     })
 
-    expect(opts.onSubmit).toHaveBeenCalledWith('Use [Key saved to .env - GITHUB_TOKEN] please', { silent: false })
+    expect(opts.onSubmit).toHaveBeenCalledWith('Use [Key saved to .env - GITHUB_TOKEN] please', expect.objectContaining({ silent: false }))
     expect(opts.onSubmit).not.toHaveBeenCalledWith(expect.stringContaining(key), expect.anything())
   })
 
@@ -298,7 +298,7 @@ describe('useMessageComposer', () => {
         'ping @Mike Smith once @Billing Agent has the numbers\n\n[Mentioned:]\n'
         + '- @Mike Smith: teammate, mike@acme.com (user id mike-id)\n'
         + '- @Billing Agent: agent, slug billing-agent-k3j4h5g6f7 (call it by this slug with the agents tools, no need to list agents first)',
-        { silent: false },
+        expect.objectContaining({ silent: false }),
       )
     })
 
@@ -312,7 +312,7 @@ describe('useMessageComposer', () => {
         })
         const [content, options] = opts.onSubmit.mock.calls[0]
         expect(parseMentions(content).silent).toBe(silentSends)
-        expect(options).toEqual({ silent: silentSends })
+        expect(options).toMatchObject({ silent: silentSends })
       }
     })
 
@@ -362,7 +362,7 @@ describe('useMessageComposer', () => {
       await result.current.handleSubmit({ preventDefault: vi.fn() } as any)
     })
 
-    expect(opts.onSubmit).toHaveBeenCalledWith(`Use ${marker}`, { silent: false })
+    expect(opts.onSubmit).toHaveBeenCalledWith(`Use ${marker}`, expect.objectContaining({ silent: false }))
   })
 
   it('stops trusting a key secured in this composer after a refreshed list removes it', async () => {
@@ -378,7 +378,7 @@ describe('useMessageComposer', () => {
     await act(async () => {
       await result.current.handleSubmit({ preventDefault: vi.fn() } as any)
     })
-    expect(opts.onSubmit).toHaveBeenCalledWith('[[secret:API_KEY|My%20Key]]', { silent: false })
+    expect(opts.onSubmit).toHaveBeenCalledWith('[[secret:API_KEY|My%20Key]]', expect.objectContaining({ silent: false }))
   })
 
   it('rewrites a pasted secret marker the agent already has', async () => {
@@ -392,7 +392,7 @@ describe('useMessageComposer', () => {
       await result.current.handleSubmit({ preventDefault: vi.fn() } as any)
     })
 
-    expect(opts.onSubmit).toHaveBeenCalledWith('Use [Key saved to .env - GITHUB_TOKEN]', { silent: false })
+    expect(opts.onSubmit).toHaveBeenCalledWith('Use [Key saved to .env - GITHUB_TOKEN]', expect.objectContaining({ silent: false }))
   })
 
   it('rewrites a secret marker while the saved keys are still loading', async () => {
@@ -405,7 +405,7 @@ describe('useMessageComposer', () => {
       await result.current.handleSubmit({ preventDefault: vi.fn() } as any)
     })
 
-    expect(opts.onSubmit).toHaveBeenCalledWith('Use [Key saved to .env - GITHUB_TOKEN]', { silent: false })
+    expect(opts.onSubmit).toHaveBeenCalledWith('Use [Key saved to .env - GITHUB_TOKEN]', expect.objectContaining({ silent: false }))
   })
 
   // --- canSubmit ---
@@ -463,7 +463,7 @@ describe('useMessageComposer', () => {
       await result.current.handleSubmit({ preventDefault: vi.fn() } as any)
     })
 
-    expect(opts.onSubmit).toHaveBeenCalledWith('Hello world', { silent: false })
+    expect(opts.onSubmit).toHaveBeenCalledWith('Hello world', expect.objectContaining({ silent: false }))
     expect(result.current.message).toBe('')
     expect(mockQueue.clear).toHaveBeenCalled()
   })
@@ -506,7 +506,7 @@ describe('useMessageComposer', () => {
     })
 
     expect(mockVoiceInput.stopRecording).toHaveBeenCalled()
-    expect(opts.onSubmit).toHaveBeenCalledWith('voice transcription', { silent: false })
+    expect(opts.onSubmit).toHaveBeenCalledWith('voice transcription', expect.objectContaining({ silent: false }))
   })
 
   it('stops voice recording when connecting on submit', async () => {
@@ -520,7 +520,7 @@ describe('useMessageComposer', () => {
     })
 
     expect(mockVoiceInput.stopRecording).toHaveBeenCalled()
-    expect(opts.onSubmit).toHaveBeenCalledWith('partial text', { silent: false })
+    expect(opts.onSubmit).toHaveBeenCalledWith('partial text', expect.objectContaining({ silent: false }))
   })
 
   it('awaits the async stop so a late-flushed transcript is the submitted text', async () => {
@@ -539,7 +539,7 @@ describe('useMessageComposer', () => {
       await submit
     })
 
-    expect(opts.onSubmit).toHaveBeenCalledWith('flushed tail text', { silent: false })
+    expect(opts.onSubmit).toHaveBeenCalledWith('flushed tail text', expect.objectContaining({ silent: false }))
   })
 
   // --- Dictation note ---
@@ -565,8 +565,8 @@ describe('useMessageComposer', () => {
       await submit(result)
 
       expect(opts.onSubmit.mock.calls).toEqual([
-        [appendDictationNote('meet at to'), { silent: false }],
-        ['typed this time', { silent: false }],
+        [appendDictationNote('meet at to'), expect.objectContaining({ silent: false })],
+        ['typed this time', expect.objectContaining({ silent: false })],
       ])
     })
 
@@ -581,7 +581,7 @@ describe('useMessageComposer', () => {
 
       await submit(result)
 
-      expect(opts.onSubmit).toHaveBeenCalledWith(appendDictationNote('voice transcription'), { silent: false })
+      expect(opts.onSubmit).toHaveBeenCalledWith(appendDictationNote('voice transcription'), expect.objectContaining({ silent: false }))
     })
 
     it('forgets the dictation once the draft is emptied', async () => {
@@ -593,7 +593,7 @@ describe('useMessageComposer', () => {
       act(() => result.current.setMessage('typed instead'))
       await submit(result)
 
-      expect(opts.onSubmit).toHaveBeenCalledWith('typed instead', { silent: false })
+      expect(opts.onSubmit).toHaveBeenCalledWith('typed instead', expect.objectContaining({ silent: false }))
     })
 
     it('keeps it for the retry after a failed send', async () => {
@@ -607,8 +607,8 @@ describe('useMessageComposer', () => {
       await submit(result)
 
       expect(opts.onSubmit.mock.calls).toEqual([
-        [appendDictationNote('meet at to'), { silent: false }],
-        [appendDictationNote('meet at to'), { silent: false }],
+        [appendDictationNote('meet at to'), expect.objectContaining({ silent: false })],
+        [appendDictationNote('meet at to'), expect.objectContaining({ silent: false })],
       ])
     })
   })
@@ -679,7 +679,7 @@ describe('useMessageComposer', () => {
       const { result } = renderHook(() => useMessageComposer(opts), { wrapper: createWrapper() })
       act(() => result.current.setMessage('go'))
       await act(async () => { await result.current.handleSubmit({ preventDefault: vi.fn() }) })
-      expect(opts.onSubmit).toHaveBeenCalledWith(expect.stringContaining('/a'), { silent: false })
+      expect(opts.onSubmit).toHaveBeenCalledWith(expect.stringContaining('/a'), expect.objectContaining({ silent: false }))
     })
 
     it('submit omits a path that belongs to a different agent', async () => {
@@ -693,7 +693,7 @@ describe('useMessageComposer', () => {
       const { result } = renderHook(() => useMessageComposer(opts), { wrapper: createWrapper() })
       act(() => result.current.setMessage('go'))
       await act(async () => { await result.current.handleSubmit({ preventDefault: vi.fn() }) })
-      expect(opts.onSubmit).toHaveBeenCalledWith('go', { silent: false })
+      expect(opts.onSubmit).toHaveBeenCalledWith('go', expect.objectContaining({ silent: false }))
     })
 
     it('submit uses the live list when the chip has no path yet', async () => {
@@ -703,7 +703,7 @@ describe('useMessageComposer', () => {
       const { result } = renderHook(() => useMessageComposer(opts), { wrapper: createWrapper() })
       act(() => result.current.setMessage('go'))
       await act(async () => { await result.current.handleSubmit({ preventDefault: vi.fn() }) })
-      expect(opts.onSubmit).toHaveBeenCalledWith(expect.stringContaining('/workspace/a.txt'), { silent: false })
+      expect(opts.onSubmit).toHaveBeenCalledWith(expect.stringContaining('/workspace/a.txt'), expect.objectContaining({ silent: false }))
     })
 
     it('submit omits a live-list path that belongs to a different agent', async () => {
@@ -713,7 +713,7 @@ describe('useMessageComposer', () => {
       const { result } = renderHook(() => useMessageComposer(opts), { wrapper: createWrapper() })
       act(() => result.current.setMessage('go'))
       await act(async () => { await result.current.handleSubmit({ preventDefault: vi.fn() }) })
-      expect(opts.onSubmit).toHaveBeenCalledWith('go', { silent: false })
+      expect(opts.onSubmit).toHaveBeenCalledWith('go', expect.objectContaining({ silent: false }))
     })
 
     it('a mount failure sets the banner and stops the send', async () => {
@@ -757,7 +757,7 @@ describe('useMessageComposer', () => {
       await result.current.handleSubmit({ preventDefault: vi.fn() } as any)
     })
 
-    expect(opts.onSubmit).toHaveBeenCalledWith('Important message', { silent: false })
+    expect(opts.onSubmit).toHaveBeenCalledWith('Important message', expect.objectContaining({ silent: false }))
     // Message should NOT be cleared since onSubmit failed
     expect(result.current.message).toBe('Important message')
   })

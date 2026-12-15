@@ -3,6 +3,8 @@ import { offersComputerUseSettings } from '@renderer/lib/capabilities'
 import type { AnimatedNavIconName } from '@renderer/components/ui/animated-nav-icon'
 import type { SettingsTab } from '@renderer/router/search-schemas'
 
+export const DEFAULT_AGENT_MODEL_ANCHOR = 'default-model-for-agents'
+
 /**
  * Every global settings page: its name, icon and group in the settings nav,
  * who has it, and what else someone might type to find it. The settings nav
@@ -99,11 +101,16 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
     keywords: ['Slack', 'People', 'Mentions', 'Sharing', 'Agent apps', 'Slack apps'],
   },
   {
-    id: 'users', label: 'Users', icon: 'users', group: 'App Settings',
+    id: 'agents', label: 'Agent Directory', icon: 'agents', group: 'App Settings',
+    shownTo: authAdmins,
+    keywords: ['Agents', 'All agents', 'Agent members', 'Agent access', 'Owners', 'Delete agent'],
+  },
+  {
+    id: 'users', label: 'Members', icon: 'users', group: 'App Settings',
     shownTo: authAdmins,
     keywords: [
-      'Members', 'Team members', 'Invite', 'Invitations', 'Roles', 'Pending approval',
-      'Ban user', 'Reset password',
+      'Users', 'Team members', 'Invite', 'Invitations', 'Roles', 'Pending approval',
+      'Ban member', 'Ban user', 'Reset password',
     ],
   },
   {
@@ -111,9 +118,9 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
     shownTo: authAdmins,
     keywords: [
       'Authentication', 'Security', 'Sign-up', 'Who can sign up', 'Signup mode',
-      'Social sign-in', 'Social login', 'Email and password sign-in', 'Minimum password length',
+      'Email and password sign-in', 'Email login', 'Minimum password length',
       'Sign out after idle minutes', 'Longest session', 'Max concurrent sessions',
-      'Failed sign-ins before lockout', 'Role for new users',
+      'Failed sign-ins before lockout', 'Role for new members', 'Role for new users',
       'Password policy', 'Lockout', 'Session timeout', 'Trusted origins',
       'Allowed signup domains', 'Invitation only', 'Admin approval', 'Default user role',
     ],
@@ -172,7 +179,7 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
   {
     id: 'web', label: 'Web Search', icon: 'search', group: 'Agent Capabilities',
     shownTo: admins,
-    keywords: ['Search provider', 'Web provider', 'Exa', 'You.com', 'Parallel', 'API keys'],
+    keywords: ['Search provider', 'Web provider', 'Read pages with', 'Native WebFetch', 'Exa', 'You.com', 'Parallel', 'Tavily', 'Firecrawl', 'Keenable', 'Context.dev', 'API keys', 'Allowed sites', 'Blocked sites', 'Site rules'],
   },
   {
     id: 'browser', label: 'Browser Use', icon: 'pointer', group: 'Agent Capabilities',

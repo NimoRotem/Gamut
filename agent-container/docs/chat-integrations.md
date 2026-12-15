@@ -91,8 +91,10 @@ provider `platform-email`.
 - `user_id` for a person discovered through `mcp__chat__list_chat_users`, when
   the integration supports direct messages by user ID.
 
-Omitting both is valid only when the integration has exactly one active chat.
-If several chats exist, resolve the intended destination instead of guessing.
+Omitting both uses the single active chat when there is one. If an iMessage
+integration has no active chats, omit both to contact the person who linked it
+through the verified setup conversation, when available. Use `chat_id` for any
+other iMessage recipient. If several chats exist, resolve the intended destination.
 
 Use `mcp__chat__list_chat_channels` for a named channel or group and
 `mcp__chat__list_chat_users` for a person. Discovery capabilities vary by

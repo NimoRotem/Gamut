@@ -10,3 +10,16 @@ updates:
     ignore:
       - dependency-name: ubuntu
         update-types: ['version-update:semver-major', 'version-update:semver-minor']
+
+  # Workflow actions are pinned to full commit SHAs (`uses: owner/repo@<sha> # vX.Y.Z`)
+  # so a moved tag can't change what runs. This keeps the SHAs and their
+  # version comments current: minor and patch bumps in one grouped PR a week,
+  # a new major version in a PR of its own.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ['*']
+        update-types: ['minor', 'patch']

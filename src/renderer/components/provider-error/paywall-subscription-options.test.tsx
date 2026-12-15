@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   canUseAgent: true,
   isActive: false,
 }))
+vi.mock('@renderer/hooks/use-experiment', () => ({ useExperiment: () => false }))
 vi.mock('@renderer/lib/api', () => ({ apiFetch: state.fetch }))
 vi.mock('@renderer/context/analytics-context', () => ({ useAnalyticsTracking: () => ({ track: state.track }) }))
 vi.mock('@renderer/context/user-context', () => ({

@@ -71,8 +71,9 @@ describe('single-session read — small profile', () => {
     // streamed for a count no client read, plus a second metadata read. The
     // metadata is read from the session index now, not from a file.
     expectWithinBudget('small: GET session (10MB transcript)', measurement, {
-      totalOps: 3,
-      ops: { realpath: 2, stat: 1, readFile: 0 },
+      // Was 3: the second realpath was the workspace root's, which is held open now.
+      totalOps: 2,
+      ops: { realpath: 1, stat: 1, readFile: 0 },
       bytesRead: 0,
       wallMs: 100,
     })
@@ -101,8 +102,8 @@ describe('single-session read — small profile', () => {
     const ofTheIndex = statements.filter((sql) => sql.includes('"agent_sessions"'))
     expect(ofTheIndex).toHaveLength(1)
     expect(ofTheIndex[0]).toMatch(/"session_id" = \?/)
-    // The agent (the route's guard), the entry, the settings, the pending wake.
-    expect(statements.length).toBeLessThanOrEqual(4)
+    // The agent (the route's guard), the entry, the settings, the pending wake, the session's waits.
+    expect(statements.length).toBeLessThanOrEqual(5)
   })
 
   it('PATCH /api/agents/:id/sessions/:sid (rename) on a large transcript', async () => {

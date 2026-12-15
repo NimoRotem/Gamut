@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
   posts: [] as Array<{ url: string; body: unknown }>,
   failNextInvite: false,
   fullExport: { mutate: vi.fn(), isPending: false },
+  templateStatus: vi.fn((_slug: string | null) => ({ data: undefined, isPending: true, isError: false })),
 }))
 
 vi.mock('@renderer/context/user-context', () => ({ useUser: () => ({ user: { id: 'ada' }, isAuthMode: true }) }))
@@ -17,7 +18,7 @@ vi.mock('@renderer/hooks/use-agent-members', () => ({
   useAgentMembers: () => ({ data: state.members, isLoading: false, isError: false, refetch: vi.fn() }),
 }))
 vi.mock('@renderer/hooks/use-agent-templates', () => ({
-  useAgentTemplateStatus: () => ({ data: undefined, isPending: true, isError: false }),
+  useAgentTemplateStatus: state.templateStatus,
   useExportAgentTemplate: () => ({ mutate: vi.fn(), isPending: false }),
   useExportAgentFull: () => state.fullExport,
   useHostExportStatus: () => ({ data: undefined }),
@@ -39,10 +40,10 @@ vi.mock('@renderer/lib/api', () => ({
 
 import { AgentSharePopover } from './agent-share-popover'
 
-function renderPopover() {
+function renderPopover(membersOnly = false) {
   return render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <AgentSharePopover agentSlug="support" agentName="Support" />
+      <AgentSharePopover agentSlug="support" agentName="Support" membersOnly={membersOnly} />
     </QueryClientProvider>,
   )
 }
@@ -113,6 +114,17 @@ describe('sharing an agent with people not on Gamut yet', () => {
       { directoryRef: { directoryId: 'dir-1', remoteId: 'U7' }, role: 'user' },
       { userId: 'dan-id', role: 'user' },
     ])
+  })
+})
+
+describe('members only', () => {
+  it('shows the members pane without the Publish and Export tabs', async () => {
+    state.templateStatus.mockClear()
+    renderPopover(true)
+    await userEvent.click(screen.getByTestId('agent-share-button'))
+    expect(screen.queryByRole('tab')).toBeNull()
+    expect(screen.getByText('Ada Admin')).toBeInTheDocument()
+    expect(state.templateStatus).not.toHaveBeenCalledWith('support')
   })
 })
 

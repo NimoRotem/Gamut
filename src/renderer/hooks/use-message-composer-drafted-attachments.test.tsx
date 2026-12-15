@@ -96,7 +96,7 @@ describe('useMessageComposer drafted attachments (real queue)', () => {
     await act(async () => { await result.current.composer.submitMessage('see file') })
 
     expect(uploadFile).not.toHaveBeenCalled()
-    expect(onSubmit).toHaveBeenCalledWith(expect.stringContaining('/workspace/a.txt'), { silent: false })
+    expect(onSubmit).toHaveBeenCalledWith(expect.stringContaining('/workspace/a.txt'), expect.objectContaining({ silent: false }))
     expect(result.current.store.get(KEY)).toBeUndefined()
   })
 
@@ -118,7 +118,7 @@ describe('useMessageComposer drafted attachments (real queue)', () => {
       expect(upload(result.current.composer.attachments[0])).toMatchObject({ status: 'done', agentSlug: 'agent-a' })
     })
     await act(async () => { await result.current.composer.submitMessage('see file') })
-    expect(onSubmit).toHaveBeenCalledWith(expect.stringContaining('/workspace/b.txt'), { silent: false })
+    expect(onSubmit).toHaveBeenCalledWith(expect.stringContaining('/workspace/b.txt'), expect.objectContaining({ silent: false }))
   })
 
   it('tries a drafted file that had failed again on Send, as it would where it failed', async () => {
@@ -139,7 +139,7 @@ describe('useMessageComposer drafted attachments (real queue)', () => {
 
     await act(async () => { await result.current.composer.submitMessage('see file') })
     expect(uploadFile).toHaveBeenCalledTimes(1)
-    expect(onSubmit).toHaveBeenCalledWith(expect.stringContaining('/workspace/c.txt'), { silent: false })
+    expect(onSubmit).toHaveBeenCalledWith(expect.stringContaining('/workspace/c.txt'), expect.objectContaining({ silent: false }))
   })
 
   it('does not send past a drafted file that failed for good', async () => {

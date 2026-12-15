@@ -46,6 +46,18 @@ describe('runtime handoff rejection evidence', () => {
     expect(fetch.mock.calls[0][0]).toMatch(/\/sessions$/)
     expect(JSON.parse(fetch.mock.calls[0][1].body as string)).toMatchObject({ initialMessage: 'first input', initialMessageUuid: 'delivery-id' })
   })
+  it('uses the transcript-only endpoint and never submits a receipt as a turn on older images', async () => {
+    const fetch = vi.fn(async (_url: string, _request: RequestInit) => new Response('404 Not Found', { status: 404 }))
+    vi.stubGlobal('fetch', fetch)
+
+    await expect(new Client().createSession({
+      initialMessage: 'outbound receipt', initialMessageUuid: 'receipt-id', initialShouldQuery: false,
+    })).rejects.toMatchObject({ reason: 'rejected', status: 404 })
+
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(fetch.mock.calls[0][0]).toMatch(/\/sessions\/transcript-only$/)
+    expect(JSON.parse(fetch.mock.calls[0][1].body as string)).toMatchObject({ initialMessage: 'outbound receipt', initialMessageUuid: 'receipt-id' })
+  })
   it('marks creation preflight as safe to retry before issuing HTTP', async () => {
     const fetch = vi.fn(); vi.stubGlobal('fetch', fetch)
     await expect(new Client({ status: 'stopped', port: null }).createSession({ initialMessage: 'message' })).rejects.toMatchObject({ reason: 'unavailable' })

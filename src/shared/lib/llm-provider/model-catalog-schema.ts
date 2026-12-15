@@ -61,7 +61,7 @@ export const modelDefinitionSchema = z.object({
   strengthRank: z.number().int().positive().optional(),
   // Omit/undefined ⇒ supported (Claude). false ⇒ OpenRouter non-Claude, etc.
   supportsWebSearch: z.boolean().optional(),
-  // Omit/undefined ⇒ follow supportsWebSearch. false when search works but fetch does not (Platform Responses).
+  // Native WebFetch can read URLs independently of search. Set false when the model cannot use it.
   supportsWebFetch: z.boolean().optional(),
   // Vision. Populated from provider modalities during model search; omit ⇒ unknown.
   supportsImageInput: z.boolean().optional(),

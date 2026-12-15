@@ -5,6 +5,7 @@ import { withGlobalModelPricing } from './global-pricing'
 import { findAdminOnlyProviderEnvVars, isProviderEnvVar } from './provider-env'
 import { connectionModelOverridesSchema, normalizeConnectionModelOverrides } from './connection-schema'
 import { mergeCatalog } from './catalog-merge'
+import { AUTO_MODEL, autoGuidance, autoModelsToStore, effectiveAutoModels, storedAutoModelsSchema, type AutoGuidance, type AutoModels } from './auto-model'
 import { bestAllowedModel } from './model-availability'
 import { actingAttributionOnce } from './platform-plan-account'
 import type { Attribution } from '../platform-attribution'
@@ -20,6 +21,7 @@ import {
   user,
 } from '../db/schema'
 import { getSettings, mutateSettings, type AppSettings } from '../config/settings'
+import { captureException } from '../error-reporting'
 import { isAuthMode } from '../auth/mode'
 import {
   createLlmProvider,
@@ -99,6 +101,23 @@ export function connectionCatalogFrom(
 ): ModelDefinition[] {
   const builtins = getLlmProvider(providerSchema.parse(row.provider)).getBuiltinCatalog()
   return withGlobalModelPricing(mergeCatalog(builtins, connectionModelOverrides(row)), settings.modelPricing)
+}
+
+/** The models "Auto" picks from on a connection, against its catalog. */
+function connectionAutoModels(
+  row: Pick<ConnectionRow, 'provider' | 'autoModels'>,
+  catalog: readonly ModelDefinition[],
+): AutoModels {
+  const stored = row.autoModels ? parseConnectionJson(storedAutoModelsSchema, row.autoModels) : null
+  return effectiveAutoModels(providerSchema.parse(row.provider), stored, catalog)
+}
+
+/** Auto's guidance on a connection the viewer can use. Null when it has none, or the viewer cannot use it. */
+export async function connectionAutoGuidance(id: string, viewer: ConnectionViewer, settings: AppSettings): Promise<AutoGuidance | null> {
+  const row = await getConnection(id)
+  if (!row || !canSelectConnection(row, viewer)) return null
+  const catalog = connectionCatalogFrom(row, settings)
+  return autoGuidance(connectionAutoModels(row, catalog), catalog)
 }
 
 // Settings writes are already serialized in the owning app. Keep registry
@@ -191,6 +210,7 @@ async function connectionInfos(
       modelOverrides: connectionModelOverrides(row),
       browserModel: row.browserModel,
       dashboardModel: row.dashboardModel,
+      autoModels: connectionAutoModels(row, catalog),
       baseUrl: connectionBaseUrl(config),
       apiFormat: config.apiFormat,
       chatTokenLimitField: config.chatTokenLimitField,
@@ -246,8 +266,12 @@ export async function prepareConnection(raw: unknown, viewer: ConnectionViewer, 
   }
   if (isOAuthProvider(input.provider)) {
     if (!config.oauth) throw new Error('Sign in before saving this subscription connection')
-    const conflicting = Object.keys(config.runtimeEnv).filter(key => isProviderEnvVar(key) || key === 'CLAUDE_CONFIG_DIR')
-    if (conflicting.length) throw new Error('This subscription manages its own authentication. Remove provider authentication environment variables.')
+    const conflicting = Object.keys(config.runtimeEnv).some(key => {
+      // The Codex proxy serves SDK background requests using the same signed-in account.
+      if (input.provider === 'codex-subscription' && key === 'ANTHROPIC_DEFAULT_HAIKU_MODEL') return false
+      return isProviderEnvVar(key) || key === 'CLAUDE_CONFIG_DIR'
+    })
+    if (conflicting) throw new Error('This subscription manages its own authentication. Remove provider authentication environment variables.')
   }
   if (!viewer.admin) {
     // Check the merged config for saves and validation alike. Omitted saved
@@ -284,10 +308,13 @@ export async function saveConnection(
   return mutateConnections(async () => {
     const { input, previous, config, catalog, modelOverrides, oauthLogin } = await prepareConnection(raw, viewer, id)
     const llmProviderId = id ?? randomUUID()
-    const root = await resolveGlobalSelection()
+    const settings = await getSettings()
+    const root = await resolveGlobalSelection(undefined, settings)
+    const storedAuto = input.autoModels && autoModelsToStore(input.provider, storedAutoModelsSchema.parse(input.autoModels))
+    const autoModels = input.autoModels ? (storedAuto ? JSON.stringify(storedAuto) : null) : previous?.autoModels ?? null
     if (
       root?.llmProviderId === llmProviderId &&
-      !resolveSelection(root, [{ id: llmProviderId, catalog }])
+      !resolveSelection(root, [{ id: llmProviderId, catalog, autoModels: connectionAutoModels({ provider: input.provider, autoModels }, catalog) }])
     ) {
       throw new Error('Change the app default before removing its model')
     }
@@ -299,6 +326,7 @@ export async function saveConnection(
       modelOverrides: JSON.stringify(connectionModelOverridesSchema.parse(modelOverrides)),
       browserModel: input.browserModel ?? null,
       dashboardModel: input.dashboardModel ?? null,
+      autoModels,
       updatedAt: new Date(),
     }
     // Taken right before the write, from the sign-in as it was read: of two
@@ -327,7 +355,33 @@ export async function saveConnection(
       throw error
     }
     if (claim) await consumeOAuthLogin(claim)
+    if (input.userId === null && !settings.llmDefault && !root) {
+      // The connection is already saved. If this write fails, keep it available
+      // for manual selection and avoid reporting a failed connection save.
+      await initializeGlobalDefault(llmProviderId, previous, settings).catch(error => {
+        captureException(error, { tags: { area: 'llm-connections', op: 'initialize-default' } })
+      })
+    }
     return llmProviderId
+  })
+}
+
+function initialDefaultForConnection(row: ConnectionRow, settings: AppSettings) {
+  const provider = providerForConnection(row)
+  // A first app default also has to cover summaries without a separate provider.
+  if (!provider.supportsDirectApi || !provider.apiKeyStatusFrom(settings).isConfigured) return null
+  return defaultSelectionForConnection(row, 'agent', settings, { provider })
+}
+
+async function initializeGlobalDefault(id: string, previous: ConnectionRow | null, settings: AppSettings): Promise<void> {
+  if (previous && initialDefaultForConnection(previous, settings)) return
+  const rows = await db.select().from(llmConnections).where(isNull(llmConnections.userId)).all()
+  const row = rows.find(connection => connection.id === id)
+  const selection = row && initialDefaultForConnection(row, settings)
+  if (!selection || rows.some(connection => connection.id !== id && initialDefaultForConnection(connection, settings))) return
+  await mutateSettings((draft) => {
+    if (draft.llmDefault) return false
+    draft.llmDefault = { llmProviderId: id, model: selection.model }
   })
 }
 
@@ -380,6 +434,8 @@ async function applyGlobalSelection(
   const resolved = await resolveConnectionSelection(selection)
   if (selection && (!resolved || resolved.connection.userId !== null))
     throw new Error('Select a model from a global connection')
+  if (purpose === 'summarizer' && selection?.model === AUTO_MODEL)
+    throw new Error('Auto picks a model for new chats. Choose one model for summaries.')
   if (purpose === 'summarizer' && resolved && !resolved.provider.supportsDirectApi)
     throw new Error('This provider cannot be used as a summarizer. Choose an API-capable provider.')
   let summarizerSelection = purpose === 'summarizer' ? selection : (await getSettings()).llmSummarizer
@@ -395,7 +451,7 @@ async function applyGlobalSelection(
       const inherited = purpose === 'default' ? await resolveGlobalSelection() : null
       if (!isHelperSelection(inherited))
         throw new Error('Choose a separate API-capable summarizer before using this app default.')
-      summarizerSelection = { llmProviderId: inherited.llmProviderId, model: inherited.model }
+      summarizerSelection = { llmProviderId: inherited.llmProviderId, model: runnableSelection(inherited).model }
       decidesSummarizer = true
     }
   }
@@ -489,11 +545,12 @@ export async function resolveConnectionSelection(
   const current = settings ?? await getSettings()
   if (!selection.model) return defaultSelectionForConnection(row, 'agent', current)
   const provider = providerForConnection(row)
-  const resolved = resolveSelection({ ...selection, model: selection.model }, [{ id: row.id, catalog: connectionCatalogFrom(row, current) }])
+  const catalog = connectionCatalogFrom(row, current)
+  const resolved = resolveSelection({ ...selection, model: selection.model }, [{ id: row.id, catalog, autoModels: connectionAutoModels(row, catalog) }])
   if (resolved) return { ...resolved, connection: row, provider }
   // Pre-upgrade files and model-only clients could use an arbitrary wire ID.
   // Preserve that request locally; resolving it must never edit a global catalog.
-  if (legacySelections.has(selection) || (allowLegacyPin && row.id === current.llmLegacyProviderId)) {
+  if (selection.model !== AUTO_MODEL && (legacySelections.has(selection) || (allowLegacyPin && row.id === current.llmLegacyProviderId))) {
     return { ...selection, model: selection.model,
       wireModel: resolveModelForProviderFrom(selection.model, provider.id, 'agent', current),
       connection: row, provider }
@@ -501,6 +558,8 @@ export async function resolveConnectionSelection(
   return null
 }
 export type ResolvedConnection = NonNullable<Awaited<ReturnType<typeof resolveConnectionSelection>>>
+/** What a run uses. `viaAuto`: the model is a saved Auto's, so nobody chose it together with the saved effort and speed. */
+export type RunSelection = ResolvedConnection & { viaAuto?: boolean }
 
 const legacySelections = new WeakSet<StoredModelSelection>()
 
@@ -588,6 +647,13 @@ async function runnableDefaultForConnection(row: ConnectionRow, purpose: 'agent'
   return model ? { llmProviderId: row.id, model: model.id, wireModel: model.id, connection: row, provider: preferred.provider } : null
 }
 
+// A run needs a model, and a session keeps the one it started on: what saved
+// "Auto" becomes the model it stands for here, its connection's fallback tier.
+// A composer that offers Auto picks by the message before it sends, so it never gets this far.
+function runnableSelection(resolved: ResolvedConnection): RunSelection {
+  return resolved.model === AUTO_MODEL ? { ...resolved, model: resolved.wireModel, viaAuto: true } : resolved
+}
+
 /**
  * The model a run uses: the first candidate that resolves (an explicit pick,
  * the trigger's or session's model, the agent default), then the global
@@ -602,7 +668,7 @@ async function runnableDefaultForConnection(row: ConnectionRow, purpose: 'agent'
  */
 export async function resolveSelectionHierarchy(
   ...candidates: (SelectionCandidate | (() => Promise<SelectionCandidate>))[]
-): Promise<ResolvedConnection> {
+): Promise<RunSelection> {
   return resolveSelectionHierarchyFrom(await getSettings(), ...candidates)
 }
 
@@ -614,16 +680,16 @@ export async function resolveSelectionHierarchy(
 export async function resolveSelectionHierarchyFrom(
   settings: AppSettings,
   ...candidates: (SelectionCandidate | (() => Promise<SelectionCandidate>))[]
-): Promise<ResolvedConnection> {
+): Promise<RunSelection> {
   const context = selectionContext(settings)
   for (const candidate of candidates) {
     const resolved = await resolveConnectionSelection(typeof candidate === 'function' ? await candidate() : candidate, true, undefined, settings)
-    if (resolved && await isRunnable(resolved, context)) return resolved
+    if (resolved && await isRunnable(resolved, context)) return runnableSelection(resolved)
   }
   const root = await resolveGlobalSelection(undefined, settings)
   if (!root) throw new Error('Configure a global default connection and model in Settings → LLM')
-  if (await isRunnable(root, context)) return root
-  return (await runnableDefaultForConnection(root.connection, 'agent', context)) ?? root
+  if (await isRunnable(root, context)) return runnableSelection(root)
+  return (await runnableDefaultForConnection(root.connection, 'agent', context)) ?? runnableSelection(root)
 }
 
 export const resolveExecutionSelection = resolveSelectionHierarchy

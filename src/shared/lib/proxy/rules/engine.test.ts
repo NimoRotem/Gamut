@@ -173,7 +173,7 @@ describe('validateRuleDraft', () => {
 })
 
 describe('evaluateRules', () => {
-  const rule = (overrides: Partial<ActiveRule>): ActiveRule => ({
+  const rule = (overrides: Partial<Extract<ActiveRule, { code: string }>>): ActiveRule => ({
     ruleId: 'r1', versionId: 'v1', version: 1, kind: 'api', effect: 'allow', name: 'Internal-only sends', restatement: 'internal only',
     patterns: gmailDraft.patterns, code: INTERNAL_ONLY, toolSchemaHash: null, ...overrides,
   })

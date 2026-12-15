@@ -53,6 +53,8 @@ export interface ApiRuleInput {
   /** The body as UTF-8 text when it is textual; else null. */
   bodyText: string | null
   bodyTruncated: boolean
+  /** Size of the body as sent, also when it is binary or over the cap. */
+  bodyBytes: number
   now: RuleNow
 }
 
@@ -149,6 +151,7 @@ export function buildApiRuleInput(options: {
     body,
     bodyText,
     bodyTruncated,
+    bodyBytes: bytes?.byteLength ?? 0,
     now: nowValue(options.now ?? new Date()),
   }
 }
@@ -184,6 +187,7 @@ export const RULE_INPUT_DOC = `API rules receive req = {
   body: <parsed JSON | form object | null>,         // null when not JSON/form or unparseable
   bodyText: <UTF-8 text | null>,                    // null for binary bodies
   bodyTruncated: false,                             // true when over 5 MB (body/bodyText are null)
+  bodyBytes: 1234,                                  // size as sent; 0 without a body
   now: { iso, epochMs },
 }
 MCP rules receive req = { kind: 'mcp', tool: 'requestSendMoney', args: { ...tools/call arguments } | null, argsTruncated: false /* true (args null) over 5 MB */, now: { iso, epochMs } }`

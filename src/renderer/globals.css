@@ -217,6 +217,97 @@ html[data-keyboard-open] [data-composer-footer] {
   }
 }
 
+/* The typing bubble's dots: each rises 2px and brightens in turn, 0.15s apart,
+   then all rest. Transform and opacity only, so the loop never repaints the
+   thread. The bubble itself says someone is typing, so with reduced motion
+   (or held, in a window that is not in use) the dots simply stand still. */
+@keyframes typing-dot {
+  0%, 60%, 100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+.typing-dot {
+  animation: typing-dot 1.2s ease-in-out infinite;
+}
+
+.typing-dot:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.typing-dot:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes typing-bubble-enter {
+  from {
+    opacity: 0;
+  }
+}
+
+.typing-bubble-enter {
+  animation: typing-bubble-enter 150ms ease-out backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .typing-dot,
+  .typing-bubble-enter {
+    animation: none;
+  }
+}
+
+/* A reply's pictures written back to back sit side by side at one height, each
+   credit under its own picture. They are sibling paragraphs (rehype-picture-layout
+   marks them), also across streaming blocks, so a row looks the same mid-stream. */
+p[data-picture]:has(+ p[data-picture]),
+p[data-picture] + p[data-picture] {
+  display: inline-block;
+  vertical-align: top;
+  /* The credit wraps to its picture's width rather than widening the cell. */
+  width: min-content;
+  /* A row always fits its column: each picture gets its share, a wider one cropped to it.
+     The share leaves room for the margin and the space between cells. */
+  --picture-share: calc(50% - 1rem);
+  /* A tall picture is narrow. Its credit still gets two words to a line. */
+  min-width: min(10rem, var(--picture-share));
+  max-width: var(--picture-share);
+  margin-top: 0;
+  margin-right: 0.75rem;
+}
+
+p[data-picture]:has(+ p[data-picture] + p[data-picture]),
+p[data-picture] + p[data-picture]:has(+ p[data-picture]),
+p[data-picture] + p[data-picture] + p[data-picture] {
+  --picture-share: calc(33.333% - 1rem);
+}
+
+:is(p[data-picture]:has(+ p[data-picture]), p[data-picture] + p[data-picture]) > [data-picture-frame]:first-child {
+  display: flex;
+  justify-content: center;
+}
+
+/* The rules below size the cell's picture, not an icon in its credit. A failed picture's note wraps within its cell rather than running into the next. */
+:is(p[data-picture]:has(+ p[data-picture]), p[data-picture] + p[data-picture]) > [role='status']:first-child {
+  flex-wrap: wrap;
+  white-space: normal;
+}
+
+:is(p[data-picture]:has(+ p[data-picture]), p[data-picture] + p[data-picture]) > [data-picture-frame]:first-child img {
+  height: 10rem;
+  width: auto;
+  /* A percentage cap gives a picture no width in a cell sized to its content. The frame clips a panorama. */
+  max-width: none;
+}
+
+:is(p[data-picture]:has(+ p[data-picture]), p[data-picture] + p[data-picture]) > [data-picture-frame][data-pending]:first-child {
+  width: 15rem;
+}
+
 /* Read-aloud: prose dims while a reply is being spoken and each word lights up
    as playback reaches it (data-spoken is set per frame from the audio clock).
    Only spoken words carry the attribute, so code blocks keep their weight. */
@@ -297,6 +388,53 @@ html[data-keyboard-open] [data-composer-footer] {
     animation: none;
     background: none;
     color: hsl(var(--muted-foreground));
+  }
+}
+
+/* A gray tail running around a control's edge while a decision about it is
+   being made (deciding-outline.tsx). Dashes along the path, not a turning
+   conic gradient: on a wide control a gradient races past the corners. */
+.deciding-outline {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 450ms ease-out;
+}
+
+.deciding-outline[data-active="true"] {
+  opacity: 1;
+  transition-duration: 120ms;
+}
+
+/* Centered on the control's 1px border. A control with other corners than a 34px button's sets the radius. */
+.deciding-outline rect {
+  x: 0.5px;
+  y: 0.5px;
+  width: calc(100% - 1px);
+  height: calc(100% - 1px);
+  rx: var(--deciding-outline-radius, 6.3px);
+  fill: none;
+  stroke: hsl(var(--muted-foreground));
+  stroke-width: 1.5px;
+  stroke-opacity: 0.085;
+  stroke-dasharray: var(--tail) calc(100px - var(--tail));
+  animation: deciding-outline 1.1s linear infinite;
+}
+
+@keyframes deciding-outline {
+  from { stroke-dashoffset: var(--tail); }
+  to { stroke-dashoffset: calc(var(--tail) - 100px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .deciding-outline rect {
+    animation: none;
+    stroke-dasharray: none;
+    stroke-opacity: 0.025;
   }
 }
 

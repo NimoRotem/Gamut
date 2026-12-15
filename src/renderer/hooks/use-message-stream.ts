@@ -2,7 +2,7 @@ import { publishSubagentSnapshot } from './use-session-subagents'
 import { receiveAgentInvocation } from './use-invocations'
 
 import { invalidatePendingUserRequests } from '@renderer/lib/pending-request-cache'
-import { invalidateSnapshot } from '@renderer/lib/query-snapshot'
+import { invalidateSnapshot, writeSnapshotPatch } from '@renderer/lib/query-snapshot'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useQueryClient, QueryClient } from '@tanstack/react-query'
 import { getApiBaseUrl } from '@renderer/lib/env'
@@ -10,7 +10,7 @@ import { noteTurnStarted } from '@renderer/lib/session-turns'
 import { sessionTurnOutcomeSchema, type SessionTurnOutcome } from '@shared/lib/container/session-turn-outcome-schema'
 import type { SessionUsage } from '@shared/lib/types/agent'
 import type { SlashCommandInfo } from '@shared/lib/container/types'
-import type { ApiMessage, ApiMessageOrBoundary } from '@shared/lib/types/api'
+import type { ApiMessage, ApiMessageOrBoundary, ApiSession } from '@shared/lib/types/api'
 import type { WorkflowAgentNode } from '@shared/lib/workflows/workflow-schemas'
 import type { BackgroundTaskRef } from '@renderer/lib/background-task-label'
 import { isBlockingUserInputToolName } from '@shared/lib/tools/user-input-tools'
@@ -18,6 +18,7 @@ import { applySessionActivityStatus, invalidateAgentSessionLists } from '@render
 import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
 import { integrationMessageDisplaySchema, type IntegrationMessageDisplay } from '@shared/lib/agent-integrations/message-display-schema'
 import type { PersonColor } from '@shared/lib/person-color'
+import { TYPING_EXPIRY_MS, withTypingUser, withoutTypingUser, type TypingUser } from '@renderer/lib/typing-users'
 import {
   providerErrorPresentationSchema,
   type ProviderErrorPresentation,
@@ -82,7 +83,12 @@ interface StreamState {
   contextUsage: SessionUsage | null // Latest context window usage data
   activeSubagents: SubagentInfo[] // Currently running subagent(s) info
   completedSubagents: Set<string> | null // parentToolIds of completed subagents (for status logic)
-  typingUser: { id: string; name?: string; image?: string | null; avatarColor?: PersonColor } | null // User currently typing (auth mode shared agents)
+  // Everyone typing in this shared session (auth mode), in the order they
+  // started, the reader included: the server sends each event to its sender
+  // too. A person leaves TYPING_EXPIRY_MS after their last event or when
+  // their message arrives, and for no other reason: typing is about people,
+  // so the agent's turn starting, ending or failing leaves the list alone.
+  typingUsers: readonly TypingUser[]
   peerUserMessages: PeerUserMessage[] // Messages from other users not yet seen in fetched messages
   apiRetry: ApiRetryInfo | null // Non-null while API is retrying a transient error
   backgroundTasks: BackgroundTaskRef[] // Every live background task the runtime lists: Bash commands, dynamic workflows, background subagents
@@ -132,7 +138,7 @@ const EMPTY_STREAM_STATE: StreamState = {
   contextUsage: null,
   activeSubagents: [],
   completedSubagents: null,
-  typingUser: null,
+  typingUsers: [],
   peerUserMessages: [],
   apiRetry: null,
   backgroundTasks: [],
@@ -242,7 +248,18 @@ const sessionAutoApprovedComputerUseIds = new Map<string, Set<string>>()
 
 // Singleton EventSource connections per session (prevents duplicates from StrictMode/re-renders)
 const eventSources = new Map<string, EventSource>()
-const typingTimers = new Map<string, ReturnType<typeof setTimeout>>()
+// The expiry timer of each person typing, by session and then by person (see
+// StreamState.typingUsers).
+const typingExpiryTimers = new Map<string, Map<string, ReturnType<typeof setTimeout>>>()
+
+/** Stops one person's expiry timer, and forgets the session once it has none left. */
+function cancelTypingExpiry(sessionId: string, userId: string): void {
+  const sessionTimers = typingExpiryTimers.get(sessionId)
+  if (!sessionTimers) return
+  clearTimeout(sessionTimers.get(userId))
+  sessionTimers.delete(userId)
+  if (sessionTimers.size === 0) typingExpiryTimers.delete(sessionId)
+}
 const refCounts = new Map<string, number>()
 
 // Owner token of the in-flight post-idle reconcile loop per session. A newer
@@ -471,6 +488,33 @@ async function reconcileMessagesUntil(
   }
 }
 
+function updateSessionWriter(
+  queryClient: QueryClient, sessionId: string, senderId: string, messageId: string | undefined, wroteAt: unknown,
+) {
+  const sentAt = typeof wroteAt === 'string' ? Date.parse(wroteAt) : NaN
+  for (const query of queryClient.getQueryCache().findAll({ queryKey: ['session', sessionId] })) {
+    const session = query.state.data as ApiSession | undefined
+    const participants = session?.participants
+    const writer = participants?.find(person => person.id === senderId)
+    // A new writer needs their profile. A pending read may predate this event
+    // and overwrite a local patch, so let the snapshot helper restart it.
+    const previous = Date.parse(writer?.lastWroteAt ?? '')
+    if (!session || !participants || !writer?.lastMessageId || !messageId || query.state.fetchStatus !== 'idle'
+      || !Number.isFinite(sentAt) || !Number.isFinite(previous)) {
+      void invalidateSnapshot(queryClient, query.queryKey)
+      continue
+    }
+    // Match the roster's created_at DESC, id DESC even for simultaneous sends.
+    if (sentAt < previous || (sentAt === previous && messageId <= writer.lastMessageId)) continue
+    writeSnapshotPatch(queryClient, query, {
+      ...session,
+      participants: participants.map(person => person === writer
+        ? { ...person, lastMessageId: messageId, lastWroteAt: new Date(sentAt).toISOString() }
+        : person),
+    })
+  }
+}
+
 function getOrCreateEventSource(
   sessionId: string,
   agentSlug: string,
@@ -587,7 +631,7 @@ function getOrCreateEventSource(
           contextUsage: current?.contextUsage ?? null,
           activeSubagents: connectedSubagents ?? (current?.activeSubagents ?? []),
           completedSubagents: connectedCompletedSubagents,
-          typingUser: current?.typingUser ?? null,
+          typingUsers: current?.typingUsers ?? [],
           peerUserMessages: current?.peerUserMessages ?? [],
           apiRetry: current?.apiRetry ?? null,
           backgroundTasks: Array.isArray(data.backgroundTasks) ? data.backgroundTasks : (current?.backgroundTasks ?? []),
@@ -664,7 +708,7 @@ function getOrCreateEventSource(
           error: null,
           apiErrorCode: null,
           errorPresentation: null,
-          typingUser: null,
+          typingUsers: current?.typingUsers ?? [],
           isWaitingBackground: false,
           // Turn-scoped: a new turn only.
           ...(queuedMidTurn ? {} : {
@@ -713,7 +757,7 @@ function getOrCreateEventSource(
           // Cleared on next session_active.
           activeSubagents: current?.activeSubagents ?? [],
           completedSubagents: current?.completedSubagents ?? null,
-          typingUser: null,
+          typingUsers: current?.typingUsers ?? [],
           peerUserMessages: current?.peerUserMessages ?? [],
           apiRetry: current?.apiRetry ?? null,
           backgroundTasks: [],
@@ -751,7 +795,6 @@ function getOrCreateEventSource(
               streamingToolUses: [],
               activeStartTime: null,
               isCompacting: false,
-              typingUser: null,
               apiRetry: null,
               activeSubagents: current.activeSubagents.filter(s => !!s.agentId && backgroundAgentIds.has(s.agentId)),
               backgroundTasks,
@@ -789,7 +832,7 @@ function getOrCreateEventSource(
           contextUsage: current?.contextUsage ?? null,
           activeSubagents: [],
           completedSubagents: null,
-          typingUser: null,
+          typingUsers: current?.typingUsers ?? [],
           peerUserMessages: current?.peerUserMessages ?? [],
           apiRetry: current?.apiRetry ?? null,
           backgroundTasks: [],
@@ -977,7 +1020,7 @@ function getOrCreateEventSource(
           contextUsage: current?.contextUsage ?? null,
           activeSubagents: current?.activeSubagents ?? [],
           completedSubagents: current?.completedSubagents ?? null,
-          typingUser: current?.typingUser ?? null,
+          typingUsers: current?.typingUsers ?? [],
           peerUserMessages: current?.peerUserMessages ?? [],
           apiRetry: null, // Clear retry state — API call succeeded
           backgroundTasks: current?.backgroundTasks ?? [],
@@ -1004,7 +1047,7 @@ function getOrCreateEventSource(
           contextUsage: current?.contextUsage ?? null,
           activeSubagents: current?.activeSubagents ?? [],
           completedSubagents: current?.completedSubagents ?? null,
-          typingUser: current?.typingUser ?? null,
+          typingUsers: current?.typingUsers ?? [],
           peerUserMessages: current?.peerUserMessages ?? [],
           apiRetry: current?.apiRetry ?? null,
           backgroundTasks: current?.backgroundTasks ?? [],
@@ -1047,7 +1090,7 @@ function getOrCreateEventSource(
           contextUsage: current?.contextUsage ?? null,
           activeSubagents: current?.activeSubagents ?? [],
           completedSubagents: current?.completedSubagents ?? null,
-          typingUser: current?.typingUser ?? null,
+          typingUsers: current?.typingUsers ?? [],
           peerUserMessages: current?.peerUserMessages ?? [],
           apiRetry: current?.apiRetry ?? null,
           backgroundTasks: current?.backgroundTasks ?? [],
@@ -1090,7 +1133,7 @@ function getOrCreateEventSource(
           contextUsage: current?.contextUsage ?? null,
           activeSubagents: current?.activeSubagents ?? [],
           completedSubagents: current?.completedSubagents ?? null,
-          typingUser: current?.typingUser ?? null,
+          typingUsers: current?.typingUsers ?? [],
           peerUserMessages: current?.peerUserMessages ?? [],
           apiRetry: current?.apiRetry ?? null,
           backgroundTasks: current?.backgroundTasks ?? [],
@@ -1113,26 +1156,37 @@ function getOrCreateEventSource(
                   // Host-written, but a malformed card must fall back to text, not break the list.
                   integration: integrationMessageDisplaySchema.safeParse(data.integration).data,
                 }],
-            typingUser: null, // Clear typing since they sent
+            // Their message arrived, so they stopped typing. Everyone else stays.
+            typingUsers: withoutTypingUser(current.typingUsers, data.sender?.id),
           })
+          if (typeof data.sender?.id === 'string') cancelTypingExpiry(sessionId, data.sender.id)
         }
         // Refetch to pick up the persisted message shortly
         invalidateMessagesThrottled(queryClient, sessionId)
+        if (data.sender?.id) updateSessionWriter(queryClient, sessionId, data.sender.id, data.uuid, data.wroteAt)
       }
       else if (data.type === 'user_typing') {
-        // Another user is typing in this shared session
-        if (current) {
-          streamStates.set(sessionId, { ...current, typingUser: data.sender })
-          // Auto-clear after 5s if no follow-up
-          clearTimeout(typingTimers.get(sessionId))
-          typingTimers.set(sessionId, setTimeout(() => {
-            typingTimers.delete(sessionId)
+        // Someone is typing in this shared session.
+        if (current && typeof data.sender?.id === 'string') {
+          const typist: TypingUser = data.sender
+          // A report from someone already listed only restarts their expiry:
+          // the state, and so the thread, is left as it is.
+          const typingUsers = withTypingUser(current.typingUsers, typist)
+          if (typingUsers !== current.typingUsers) streamStates.set(sessionId, { ...current, typingUsers })
+          // Each person has their own expiry, so one person's next event never
+          // extends or cuts short anyone else's.
+          cancelTypingExpiry(sessionId, typist.id)
+          const sessionTimers = typingExpiryTimers.get(sessionId) ?? new Map<string, ReturnType<typeof setTimeout>>()
+          typingExpiryTimers.set(sessionId, sessionTimers)
+          sessionTimers.set(typist.id, setTimeout(() => {
+            cancelTypingExpiry(sessionId, typist.id)
             const latest = streamStates.get(sessionId)
-            if (latest && latest.typingUser?.id === data.sender.id) {
-              streamStates.set(sessionId, { ...latest, typingUser: null })
-              streamListeners.get(sessionId)?.forEach((l) => l())
-            }
-          }, 5000))
+            if (!latest) return
+            const typingUsers = withoutTypingUser(latest.typingUsers, typist.id)
+            if (typingUsers === latest.typingUsers) return
+            streamStates.set(sessionId, { ...latest, typingUsers })
+            streamListeners.get(sessionId)?.forEach((l) => l())
+          }, TYPING_EXPIRY_MS))
         }
       }
       else if (data.type === 'agent_invoked') {
@@ -1337,7 +1391,7 @@ function getOrCreateEventSource(
         }
       }
       else if (data.type === 'session_updated') {
-        // A wake can be saved while the global notification stream is down.
+        // A scheduled wake or a session wait can change while the global stream is down.
         // Refresh this chat's detail; the global stream handles the lists.
         void invalidateSnapshot(queryClient, ['session', sessionId])
       }
@@ -1618,10 +1672,10 @@ function releaseEventSource(sessionId: string): void {
       eventSources.delete(key)
     }
     refCounts.delete(key)
-    clearTimeout(typingTimers.get(key))
-    typingTimers.delete(key)
+    typingExpiryTimers.get(key)?.forEach((timer) => clearTimeout(timer))
+    typingExpiryTimers.delete(key)
     const state = streamStates.get(key)
-    if (state) streamStates.set(key, { ...state, typingUser: null })
+    if (state) streamStates.set(key, { ...state, typingUsers: [] })
     // Symmetric cleanup for the refetch throttle: cancel a pending trailing
     // timer (nothing is mounted to refetch), settle its waiters so nothing can
     // ever hang on the joined promise, and drop the entry so the map stays

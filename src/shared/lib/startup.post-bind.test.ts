@@ -418,7 +418,7 @@ describe('initializeServices post-bind critical path', () => {
 
       expect(Object.keys(serviceHost().states())).toEqual([
         'computer-use', 'active-runner', 'agent-registry', 'containers',
-        'webhook-relay', 'container-host', 'ollama-catalog', 'host-browser',
+        'webhook-relay', 'container-host', 'ollama-catalog', 'local-voice', 'host-browser',
         'platform-notifications', 'agent-integrations', 'container-image', 'task-scheduler', 'webhook-triggers',
         'session-auto-delete', 'api-log-auto-delete', 'mcp-oauth-client-cleanup', 'account-sync', 'team-directory-provisioning', 'platform',
       ])

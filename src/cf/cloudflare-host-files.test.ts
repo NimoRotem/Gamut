@@ -1,9 +1,20 @@
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { CloudflareBlobStore, CloudflareUploadByteStore } from './cloudflare-host-files'
 import { memoryR2Bucket } from './testing/memory-r2-bucket'
 
 const bytes = (text: string) => new TextEncoder().encode(text)
 const text = (value: Uint8Array | null) => (value ? new TextDecoder().decode(value) : null)
+const putChunk = (store: CloudflareUploadByteStore, key: string, chunk: string) =>
+  store.put(key, new Blob([chunk]).stream() as ReadableStream<Uint8Array>, bytes(chunk).byteLength)
+
+// Workers' FixedLengthStream, which Node lacks: here a pass-through.
+beforeAll(() => {
+  vi.stubGlobal('FixedLengthStream', class extends TransformStream {
+    constructor(_length: number) {
+      super()
+    }
+  })
+})
 
 describe('CloudflareBlobStore', () => {
   it('keeps a blob under its key, replaces it and removes it', async () => {
@@ -35,7 +46,7 @@ describe('CloudflareUploadByteStore', () => {
     const store = new CloudflareUploadByteStore(memoryR2Bucket())
 
     expect(await store.stream('uploads/user-1/upload-1/chunk-1')).toBeNull()
-    await store.put('uploads/user-1/upload-1/chunk-1', bytes('first half of the report'))
+    await putChunk(store, 'uploads/user-1/upload-1/chunk-1', 'first half of the report')
     expect(await new Response((await store.stream('uploads/user-1/upload-1/chunk-1'))!).text()).toBe('first half of the report')
 
     await store.delete('uploads/user-1/upload-1/chunk-1')
@@ -47,9 +58,9 @@ describe('CloudflareUploadByteStore', () => {
     const bucket = memoryR2Bucket(2)
     const store = new CloudflareUploadByteStore(bucket)
     await bucket.put('blobs/model-icons/a.svg', bytes('<svg/>'))
-    await store.put('uploads/user-1/upload-1/chunk-1', bytes('12345'))
-    await store.put('uploads/user-1/upload-1/chunk-2', bytes('123'))
-    await store.put('uploads/user-2/upload-9/chunk-1', bytes('1'))
+    await putChunk(store, 'uploads/user-1/upload-1/chunk-1', '12345')
+    await putChunk(store, 'uploads/user-1/upload-1/chunk-2', '123')
+    await putChunk(store, 'uploads/user-2/upload-9/chunk-1', '1')
 
     expect(await store.list('uploads/')).toEqual([
       { key: 'uploads/user-1/upload-1/chunk-1', size: 5 },
@@ -62,8 +73,8 @@ describe('CloudflareUploadByteStore', () => {
 
   it('streams the chunks of an upload one after another, and fails on a chunk of another size', async () => {
     const store = new CloudflareUploadByteStore(memoryR2Bucket())
-    await store.put('uploads/user-1/upload-1/chunk-1', bytes('first half, '))
-    await store.put('uploads/user-1/upload-1/chunk-2', bytes('second half'))
+    await putChunk(store, 'uploads/user-1/upload-1/chunk-1', 'first half, ')
+    await putChunk(store, 'uploads/user-1/upload-1/chunk-2', 'second half')
     const parts = [
       { key: 'uploads/user-1/upload-1/chunk-1', size: 12 },
       { key: 'uploads/user-1/upload-1/chunk-2', size: 11 },
@@ -76,7 +87,7 @@ describe('CloudflareUploadByteStore', () => {
   it('refuses a key outside the uploads prefix', async () => {
     const store = new CloudflareUploadByteStore(memoryR2Bucket())
 
-    await expect(store.put('blobs/model-icons/a.svg', bytes('x'))).rejects.toThrow('Invalid upload bytes key')
+    await expect(putChunk(store, 'blobs/model-icons/a.svg', 'x')).rejects.toThrow('Invalid upload bytes key')
     await expect(store.stream('uploads/../blobs/a')).rejects.toThrow('Invalid upload bytes key')
   })
 })

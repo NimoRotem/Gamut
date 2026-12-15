@@ -53,7 +53,10 @@ vi.mock('@shared/lib/config/settings', () => ({
   getEffectiveAnthropicApiKey: vi.fn(() => undefined),
   getEffectiveModels: vi.fn(() => ({ summarizerModel: 'claude-haiku-4-5-20251001' })),
 }))
-vi.mock('@shared/lib/utils/retry', () => ({ withRetry: async (fn: () => Promise<unknown>) => fn() }))
+vi.mock('@shared/lib/utils/retry', async (orig) => ({
+  ...(await orig<typeof import('@shared/lib/utils/retry')>()),
+  withRetry: async (fn: () => Promise<unknown>) => fn(),
+}))
 vi.mock('@shared/lib/services/platform-auth-service', () => ({
   getPlatformAuthStatus: () => ({ orgId: undefined }),
   getPlatformAccessToken: vi.fn(() => undefined),

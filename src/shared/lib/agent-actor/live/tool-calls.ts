@@ -784,7 +784,7 @@ export class ToolCalls {
   private async capabilityReview(toolUse: ToolUse): Promise<void> {
     try {
       const capability: Capability = toolUse.name === 'Workflow' ? 'workflows' : 'subagents'
-      if ((await getAgentCapabilitySettings())[capability] !== 'review') return
+      if ((await getAgentCapabilitySettings(this.ctx.agentSlug))[capability] !== 'review') return
       if (this.ctx.capabilityGranted(capability)) return
 
       // The grant mirror here is only a fast path: the container's persisted

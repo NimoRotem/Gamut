@@ -561,6 +561,55 @@
       "when": 1796692725558,
       "tag": "0079_smooth_orphan",
       "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "6",
+      "when": 1796771357607,
+      "tag": "0080_fresh_roland_deschain",
+      "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "6",
+      "when": 1796907003137,
+      "tag": "0081_proxy_rule_prompt",
+      "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "6",
+      "when": 1796931450686,
+      "tag": "0082_mcp_audit_called_from",
+      "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "6",
+      "when": 1796938863684,
+      "tag": "0083_session_waits",
+      "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "6",
+      "when": 1797214955834,
+      "tag": "0084_mcp_token_auth_method",
+      "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "6",
+      "when": 1797271509600,
+      "tag": "0085_mcp_step_up_scope",
+      "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "6",
+      "when": 1797303762570,
+      "tag": "0086_message_author_writer_latest",
+      "breakpoints": true
     }
   ]
 }

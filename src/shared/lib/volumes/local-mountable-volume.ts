@@ -92,7 +92,8 @@ export class LocalMountableVolume extends BaseMountableVolume<LocalVolumeConfig>
 
   constructor(id: string, name: string, config: LocalVolumeConfig) {
     super(id, name, config)
-    this.files = new LocalFileOps(() => config.path)
+    // A folder a person picked, with this class's own link rule (a link is never followed): not an agent's workspace.
+    this.files = new LocalFileOps(() => config.path, { confinement: 'path' })
   }
 
   override get hostPath(): string {

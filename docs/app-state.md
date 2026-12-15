@@ -156,6 +156,10 @@ The GitHub and Linear clients use it, each with a 30 s lease:
 
 - **`reduceRecord(key, reduce)`** (`reduce-record.ts`): the compare-and-set loop for a strong record that several writers change. `reduce` gets the stored value (null when absent) and returns `{ result }` to write nothing, `{ result, value, expiry? }` to write `value`, or `{ result, value: null }` to delete the record. The write is conditional on the revision the decision was made from. After a conflict, `reduce` decides again from the `current` the conflict returned, up to 64 times, then it throws. `reduce` can run more than once, so it must have no side effects: act on the result once `reduceRecord` resolves.
 
+## Presence
+
+Where each signed-in person is in the app now (`src/shared/lib/presence/presence-store.ts`; [docs/presence.md](presence.md) has the rules). The strong namespace `presence:user`, key part the user id, holds one record per person with an entry per visible tab: a random tab id, the location (any route), the page's details, when the tab came there (`since`) and `expiresAt`. Only that person's tabs write it, through `reduceRecord`, and each write drops their tabs that have run out. A tab counts for 75 s from its last renewal by the reading process's clock; the record itself expires 75 s after its last write (`reset`), so a person with no visible tab holds nothing. A read of an agent takes the agent's people from the database and reads their records with one `getMany`. A change is announced as `agent_presence_changed` on the channel of each agent whose readers would see it.
+
 ## Voice session admission
 
 A user may hold four Live voice sessions at once, counting the ones a provider is still creating (`src/shared/lib/voice/live-session-admission.ts`). The ticket's `voice:owner:{userId}:sessions` is the strong namespace `voice:owner:sessions` with key part `userId`: one record per user, listing that user's sessions. Each transition goes through `reduceRecord`, so two processes cannot both admit a fifth session, and a late write cannot undo a newer one.
@@ -248,7 +252,7 @@ A manifest moves one way through three states:
 **Storing a chunk.**
 
 1. **Reserve.** A compare-and-set takes the write slot, for exactly the next chunk. Chunk 0 creates the manifest. Anything else is refused with 409 and changes nothing: a gap, a duplicate, an overlap with a write in flight, chunk N with no manifest, chunk 0 on an existing manifest, or a chunk that disagrees on the target, count or limit. A chunk that takes the upload over its limit gets 413, ends the attempt and removes its bytes.
-2. **Write.** The bytes go under a key no other attempt uses (`uploads/{owner}/{uploadId}/{startedAtMs}-{uuid}`), so a late write can touch nothing but its own bytes.
+2. **Write.** The bytes go under a key no other attempt uses (`uploads/{owner}/{uploadId}/{startedAtMs}-{uuid}`), so a late write can touch nothing but its own bytes. The store takes them as a stream of a stated size and writes them as they arrive, so a chunk is never whole in memory. A stream of another size fails the write.
 3. **Commit.** A compare-and-set adds the chunk and frees the slot, only while this attempt still holds it. A write that finds otherwise is refused and removes its bytes. It never creates a manifest.
 
 **The claim.** The commit of the last chunk moves the upload to `finalizing` in the same compare-and-set, and that request runs `finish`. Nobody else ever does: a request that finds `finalizing` or `ended` gets 409. Nothing lists bytes to decide completion.

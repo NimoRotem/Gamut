@@ -148,6 +148,11 @@ describe('SlackConnector tool groups', () => {
     expect(toolGroupText([{ id: 't1', title: 'Bash: echo <!channel> & done', status: 'success' }])).toBe('Bash: echo &lt;!channel&gt; &amp; done (done)')
   })
 
+  it('keeps the text within chat.update text limit for a full group of long titles', () => {
+    const cards = Array.from({ length: MAX_TOOL_GROUP_CARDS }, (_, i) => ({ id: `t${i}`, title: `Bash: ${'x'.repeat(120)}`, status: 'success' as const }))
+    expect(toolGroupText(cards).length).toBeLessThanOrEqual(4000)
+  })
+
   it('draws a stopped tool as an error with a note', () => {
     const [block] = toolGroupBlocks([{ id: 't1', title: 'Bash', status: 'cancelled' }])
     expect(block).toMatchObject({ type: 'task_card', task_id: 't1', status: 'error', output: { type: 'rich_text' } })

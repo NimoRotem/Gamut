@@ -18,6 +18,8 @@ const state = vi.hoisted(() => ({
   requests: new Map<string, { kind: string; blocking: boolean; autoApproved: boolean }[]>(),
   wakes: [] as { agentSlug: string; resumeSessionId: string; nextExecutionAt: Date }[],
   workspace: new Map<string, Map<string, { kind: 'file' | 'directory'; bytes?: Uint8Array }>>(),
+  decisions: [] as { questions: Record<string, { options?: Record<string, string> }> }[],
+  agentProbabilities: {} as Record<string, number>,
 }))
 
 vi.mock('@shared/lib/db', () => ({ get db() { return state.db } }))
@@ -46,6 +48,15 @@ vi.mock('@shared/lib/services/user-settings-service', () => ({
 vi.mock('@shared/lib/services/scheduled-task-service', () => ({
   listPendingWakesByAgent: async (slug: string) => state.wakes.filter((w) => w.agentSlug === slug),
 }))
+vi.mock('@shared/lib/decision', () => ({
+  configuredDecisionProviderFrom: () => ({
+    decideFrom: async (_settings: unknown, request: { questions: Record<string, { options?: Record<string, string> }> }) => {
+      state.decisions.push(request)
+      const [best] = Object.entries(state.agentProbabilities).sort(([, a], [, b]) => b - a)
+      return { agent: { type: 'choice', choice: best[0], confidence: best[1], probabilities: state.agentProbabilities } }
+    },
+  }),
+}))
 function workspaceOf(slug: string) {
   let bucket = state.workspace.get(slug)
   if (!bucket) {
@@ -62,7 +73,9 @@ function workspacePath(raw: string) {
 function todoAgent(slug: string) {
   return {
     slug,
+    name: `Agent ${slug.slice(-1).toUpperCase()}`,
     sessions: {
+      summary: async () => ({ lastActivityAt: null }),
       isKnown: async (id: string) => state.sessions.has(`${slug}/${id}`),
       readMetadata: async () => Object.fromEntries([...state.names].flatMap(([key, name]) =>
         key.startsWith(`${slug}/`) ? [[key.slice(slug.length + 1), { name }]] : [])),
@@ -91,6 +104,7 @@ vi.mock('@shared/lib/agent-actor', () => ({
       return todoAgent(slug)
     },
     getMany: async (slugs: string[]) => slugs.filter((slug) => state.agents.has(slug)).map(todoAgent),
+    list: async () => [...state.agents].map(todoAgent),
   },
 }))
 
@@ -141,6 +155,8 @@ beforeEach(async () => {
   state.requests = new Map()
   state.wakes = []
   state.workspace = new Map()
+  state.decisions = []
+  state.agentProbabilities = {}
 })
 
 afterEach(async () => {
@@ -442,6 +458,30 @@ describe('adding a session that already exists', () => {
     expect(response.status).toBe(404)
     expect(await response.json()).toEqual({ error: 'Session not found' })
     expect((await (await call('')).json()).todos).toEqual([])
+  })
+})
+
+describe('suggesting an agent', () => {
+  const suggest = (body: unknown, user = 'alice') => call('/suggest-agent', 'POST', body, user)
+
+  it('offers only the agents the person can run', async () => {
+    state.agentProbabilities = { 'agent-a': 1 }
+    state.readable.set('bob', new Set(['agent-a', 'agent-b']))
+    state.usable.set('bob', new Set(['agent-a']))
+    const res = await suggest({ title: 'Write the quarterly report for the board' }, 'bob')
+    expect(await res.json()).toEqual({ suggestion: { agentSlug: 'agent-a' } })
+    expect(Object.keys(state.decisions[0].questions.agent.options ?? {})).toEqual(['agent-a'])
+  })
+
+  it('suggests nothing when no agent clearly leads', async () => {
+    state.agentProbabilities = { 'agent-a': 0.55, 'agent-b': 0.45 }
+    const res = await suggest({ title: 'Write the quarterly report for the board' })
+    expect(await res.json()).toEqual({ suggestion: null })
+  })
+
+  it('needs something written', async () => {
+    expect((await suggest({ title: '  ' })).status).toBe(400)
+    expect(state.decisions).toEqual([])
   })
 })
 

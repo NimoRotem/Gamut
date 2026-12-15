@@ -9,11 +9,16 @@
 import * as fs from 'fs'
 import path from 'path'
 import { Readable } from 'stream'
+import { pipeline } from 'stream/promises'
+import type { ReadableStream as NodeReadableStream } from 'stream/web'
 import { getTempUploadsDir } from './file-storage'
 
 export interface UploadByteStore {
-  /** Stores `bytes` under `key`. A failure may leave part of them there. */
-  put(key: string, bytes: Uint8Array): Promise<void>
+  /**
+   * Stores `bytes` under `key` as they arrive, never all of them in memory. A
+   * stream that is not `size` bytes fails. A failure may leave part of them there.
+   */
+  put(key: string, bytes: ReadableStream<Uint8Array>, size: number): Promise<void>
   /** The bytes under `key` as a stream, or null when nothing is stored there. */
   stream(key: string): Promise<ReadableStream<Uint8Array> | null>
   /** A missing key is a no-op. */
@@ -121,17 +126,39 @@ export function readPartsInOrder(
 
 /** The store that keeps bytes under this machine's temp uploads dir. */
 export const localDiskUploadByteStore: UploadByteStore = {
-  async put(key, bytes) {
+  async put(key, bytes, size) {
     const file = onDisk(key)
+    let handle: fs.promises.FileHandle
     for (let attempt = 1; ; attempt++) {
       await fs.promises.mkdir(path.dirname(file), { recursive: true })
       try {
-        await fs.promises.writeFile(file, bytes, { flag: 'wx' })
-        return
+        handle = await fs.promises.open(file, 'wx')
+        break
       } catch (error) {
         if (!isMissing(error) || attempt >= PUT_ATTEMPTS) throw error
       }
     }
+    try {
+      // Sized up front: a file system that copies a file to grow it would copy it once per piece.
+      await handle.truncate(size)
+    } catch (error) {
+      await handle.close()
+      throw error
+    }
+    const wrongSize = () => new Error(`An upload chunk is not the ${size} bytes it was sent as`)
+    let written = 0
+    await pipeline(
+      Readable.fromWeb(bytes as NodeReadableStream),
+      async function* (pieces: AsyncIterable<Uint8Array>) {
+        for await (const piece of pieces) {
+          written += piece.byteLength
+          if (written > size) throw wrongSize()
+          yield piece
+        }
+      },
+      handle.createWriteStream(),
+    )
+    if (written !== size) throw wrongSize()
   },
 
   async stream(key) {

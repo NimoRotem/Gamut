@@ -33,4 +33,15 @@ describe('hint-fires', () => {
     const matched = matchingEvents(hint, eventsFromTranscript(transcript))
     expect(matched).toEqual([{ event: 'PreToolUse', toolName: 'Bash', toolInput: { command: 'sleep 55; cat /tmp/out' } }])
   })
+
+  it('counts connected MCP calls per prompt for a hint with after, without the built-in servers', () => {
+    const script = parseHint('script.md', "---\nname: script\ndescription: d\ntriggers:\n  - event: PostToolUse\n    tool: '@connected-mcp'\nafter: 3\n---\nBody")
+    const prompt = line({ type: 'user', message: { role: 'user', content: 'Go' } })
+    const call = (id: string, name: string) =>
+      line({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input: { id } }] } })
+    const firesOn = (...lines: string[]) => matchingEvents(script, eventsFromTranscript(lines.join('\n'))).map((e) => ('toolInput' in e ? (e.toolInput as { id: string }).id : ''))
+    const linear = 'mcp__linear__get_issue'
+    expect(firesOn(prompt, call('1', linear), call('2', linear), prompt, call('3', linear), call('4', linear))).toEqual([])
+    expect(firesOn(prompt, call('1', linear), call('2', 'mcp__browser__browser_click'), call('3', linear), call('4', 'mcp__notion__search'))).toEqual(['4'])
+  })
 })

@@ -74,7 +74,8 @@ const SETTINGS_TAB_TITLES = {
   'audit-log': 'Audit Log',
   experiments: 'Experiments',
   admin: 'Admin',
-  users: 'Users',
+  users: 'Members',
+  agents: 'Agent Directory',
   'team-directory': 'Team Directory',
   auth: 'Auth',
 } satisfies Record<SettingsTab, string>

@@ -1,9 +1,9 @@
 import { SessionInputNotAcceptedError } from './session-creation-error';
-import { connectionRuntimeSchema, rememberConnectionRuntime, cachedConnectionRuntime, runtimeFingerprint, resolvePrewarmRuntime, type ConnectionRuntime } from './connection-runtime';
+import { connectionRuntimeSchema, rememberConnectionRuntime, cachedConnectionRuntime, runtimeFingerprint, resolvePrewarmRuntime } from './connection-runtime';
 import { v4 as uuidv4 } from 'uuid';
-import type { UUID } from 'crypto';
-import { forkSession as sdkForkSession, deleteSession as sdkDeleteSession } from '@anthropic-ai/claude-agent-sdk';
-import { Session, SDKMessage, CreateSessionRequest, EffortLevel, SpeedLevel, AgentCapabilityPolicies } from './types';
+import { randomUUID, type UUID } from 'crypto';
+import { forkSession as sdkForkSession, deleteSession as sdkDeleteSession, getSessionMessages as sdkGetSessionMessages } from '@anthropic-ai/claude-agent-sdk';
+import { Session, SDKMessage, CreateSessionRequest, SendOptions } from './types';
 import { agentCapabilityPoliciesSchema, speedLevelSchema } from './capability-policies';
 import { globalInstructionsSchema } from './global-instructions';
 import { ClaudeCodeProcess, type InterruptScope } from './claude-code';
@@ -250,7 +250,8 @@ export class SessionManager extends EventEmitter {
    * 1. Starts the Claude process
    * 2. Sends the first message
    * 3. Waits for Claude's session ID (emitted after first message)
-   * 4. Returns the session with Claude's canonical ID
+   * 4. Returns the session with Claude's canonical ID. For a transcript-only
+   *    start, waits for the SDK to persist the message before returning.
    *
    * This ensures the session ID matches Claude's JSONL file name.
    */
@@ -341,31 +342,73 @@ export class SessionManager extends EventEmitter {
         globalInstructions,
       });
 
-    // Promise to capture Claude's session ID and slash commands (emitted after first message is sent)
+    const transcriptOnly = request.initialShouldQuery === false;
+    const initialMessageUuid = request.initialMessageUuid ?? (transcriptOnly ? randomUUID() : undefined);
+    let capturedSessionId: string | undefined;
     let cancelInitWait = () => {};
     const initCompletePromise = new Promise<string>((resolve, reject) => {
-      let claudeSessionId: string | null = null;
-      const timeout = setTimeout(() => {
-        if (claudeSessionId) resolve(claudeSessionId);
-        else reject(new Error('Timeout waiting for Claude session ID'));
-      }, 30000);
-      cancelInitWait = () => clearTimeout(timeout);
-
-      process.once('claude-session-id', (id: string) => {
-        claudeSessionId = id;
-      });
-
-      process.once('init-complete', () => {
-        clearTimeout(timeout);
-        if (claudeSessionId) resolve(claudeSessionId);
+      let initComplete = false;
+      let receiptAccepted = !transcriptOnly;
+      const completeStartup = () => {
+        if (!initComplete || !receiptAccepted) return;
+        if (capturedSessionId) resolve(capturedSessionId);
         else reject(new Error('init-complete fired before session ID was captured'));
+      };
+      const timeout = setTimeout(() => {
+        if (capturedSessionId && !transcriptOnly) resolve(capturedSessionId);
+        else reject(new Error(transcriptOnly ? 'Timeout waiting for Claude session transcript' : 'Timeout waiting for Claude session ID'));
+      }, 30_000);
+      process.once('claude-session-id', (id: string) => { capturedSessionId = id; });
+      process.once('init-complete', () => {
+        initComplete = true;
+        completeStartup();
       });
-
-      process.once('error', (error: Error) => {
+      process.once('error', reject);
+      const onInitialResult = (message: SDKMessage) => {
+        if (message.type !== 'result') return;
+        if (message.subtype === 'success' && !message.is_error) {
+          receiptAccepted = true;
+          completeStartup();
+        } else {
+          // A process launch failure can emit a synthetic result immediately
+          // before its original error, which carries the failure class.
+          queueMicrotask(() => reject(new Error('Claude did not record the initial message')));
+        }
+      };
+      if (transcriptOnly) process.on('message', onInitialResult);
+      cancelInitWait = () => {
         clearTimeout(timeout);
-        reject(error);
-      });
+        process.off('error', reject);
+        if (transcriptOnly) process.off('message', onInitialResult);
+      };
     });
+
+    const discardUnregisteredSession = async (): Promise<boolean> => {
+      try {
+        await process.dispose();
+      } catch (error) {
+        console.error('Could not stop a failed session creation:', error);
+        return false;
+      }
+      if (!transcriptOnly || !capturedSessionId) return false;
+
+      // The SDK file helpers use this process's environment, which may point
+      // somewhere other than the CLI's when the session overrides a path.
+      const overridesTranscriptLocation = [request.customEnvVars, request.llmRuntime?.env].some((env) =>
+        env && ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_PROJECT_DIR_NAME', 'HOME', 'USERPROFILE'].some((key) => key in env),
+      );
+      if (overridesTranscriptLocation) return false;
+
+      try {
+        await sdkDeleteSession(capturedSessionId, { dir: workingDirectory });
+        return true;
+      } catch (error) {
+        // The SDK can report a missing session when its projects directory
+        // is unreadable, so even its exact not-found error is inconclusive.
+        console.error(`Could not remove an incomplete transcript-only session ${capturedSessionId}:`, error);
+        return false;
+      }
+    };
 
     // start/send may fail before the handshake is awaited.
     void initCompletePromise.catch(() => {});
@@ -380,15 +423,21 @@ export class SessionManager extends EventEmitter {
       // From here a rejection may come after the runtime queued the input.
       beforeSend();
       // Send the initial message - this triggers Claude to emit the session ID
-      await process.sendMessage(request.initialMessage, request.initialMessageUuid);
+      await process.sendMessage(request.initialMessage, initialMessageUuid, transcriptOnly ? { shouldQuery: false } : undefined);
 
-      // Wait for init to complete (session ID + slash commands)
+      // Wait for the session ID and slash commands, plus the append result for a transcript-only start.
       claudeSessionId = await initCompletePromise;
+      if (transcriptOnly) {
+        const messages = await sdkGetSessionMessages(claudeSessionId, { dir: workingDirectory });
+        if (!messages.some((message) => message.uuid === initialMessageUuid)) {
+          throw new Error('The transcript is missing the initial message');
+        }
+      }
     } catch (error) {
-      await process.dispose().catch(() => undefined);
+      const discarded = await discardUnregisteredSession();
       // The SDK can queue stdin before discovering that the executable could
       // not launch. Its explicit launch error still proves no agent ran.
-      if (error && typeof error === 'object' && 'errorClass' in error && error.errorClass === 'executable_launch_failed') {
+      if (discarded || (error && typeof error === 'object' && 'errorClass' in error && error.errorClass === 'executable_launch_failed')) {
         throw new SessionInputNotAcceptedError(error);
       }
       throw error;
@@ -417,11 +466,12 @@ export class SessionManager extends EventEmitter {
       process,
       subscribers: new Set(),
       // Authority: this container always runs the CLI with
-      // CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1, so idle comes from state
-      // events only — a bare result (pre-init running event is dropped by
-      // listener-attach timing; queued streams carry intermediate results)
-      // must never read as settled.
+      // CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1. The pre-init running event is
+      // dropped by listener-attach timing and queued streams carry intermediate
+      // results, so a real turn must await the idle state event. Transcript-only
+      // creation already waited for its receipt and has no turn to settle.
       settlement: new SessionSettlementTracker({
+        bornIdle: transcriptOnly,
         wakeGraceMs: this.wakeGraceMs,
         stateEventsAuthority: true,
       }),
@@ -465,7 +515,7 @@ export class SessionManager extends EventEmitter {
     });
 
     // Persist the session
-    this.persistence.saveSession({
+    const persisted = {
       sessionId,
       claudeSessionId,
       workingDirectory,
@@ -491,7 +541,17 @@ export class SessionManager extends EventEmitter {
       capabilityPolicies,
       globalInstructions,
       metadata: request.metadata,
-    });
+    };
+    if (transcriptOnly) {
+      try {
+        this.persistence.saveSessionChecked(persisted);
+      } catch (error) {
+        if (await discardUnregisteredSession()) throw new SessionInputNotAcceptedError(error);
+        throw error;
+      }
+    } else {
+      this.persistence.saveSession(persisted);
+    }
 
     this.sessions.set(sessionId, sessionData);
 
@@ -989,7 +1049,7 @@ export class SessionManager extends EventEmitter {
     sessionId: string,
     content: string,
     uuid?: UUID,
-    options?: { llmRuntime?: ConnectionRuntime; effort?: EffortLevel; speed?: SpeedLevel; model?: string; shouldQuery?: boolean; isAutomated?: boolean; capabilityPolicies?: AgentCapabilityPolicies; globalInstructions?: string }
+    options?: SendOptions
   ): Promise<void> {
     const releasing = this.releasing.get(sessionId);
     if (releasing) await releasing;
@@ -1040,6 +1100,10 @@ export class SessionManager extends EventEmitter {
     if (options?.model !== undefined) persisted.model = options.model;
     if (options?.capabilityPolicies !== undefined) persisted.capabilityPolicies = options.capabilityPolicies;
     if (options?.globalInstructions !== undefined) persisted.globalInstructions = options.globalInstructions;
+    if (options?.webProviders) {
+      persisted.webSearchProvider = options.webProviders.webSearchProvider;
+      persisted.webFetchProvider = options.webProviders.webFetchProvider;
+    }
     this.persistence.updateSession(sessionId, persisted);
 
     // Send to Claude Code process (messages are stored via handleMessage)

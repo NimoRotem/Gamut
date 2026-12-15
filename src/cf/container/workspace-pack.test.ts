@@ -64,12 +64,51 @@ describe('packDownload', () => {
     expect(store.seen.aborted).toBeGreaterThan(0)
   })
 
-  it('fails when a part fails', async () => {
+  it('downloads a short part again, and gives the pack in order', async () => {
     const store = rangedStore(pack)
-    const failing = (async (url: string, init: { headers: { range: string }; signal: AbortSignal }) =>
-      init.headers.range.startsWith('bytes=128-') ? new Response('the store is away', { status: 503 }) : store.fetch(url, init as never)) as unknown as typeof fetch
+    let partTwo = 0
+    const shortOnce = (async (url: string, init: { headers: { range: string }; signal: AbortSignal }) => {
+      const response = await store.fetch(url, init as never)
+      if (!init.headers.range.startsWith('bytes=128-') || ++partTwo > 1) return response
+      const bytes = new Uint8Array(await response.arrayBuffer())
+      return new Response(bytes.slice(0, 32), { status: 206, headers: response.headers })
+    }) as unknown as typeof fetch
+    const retries: string[] = []
 
-    await expect(read(packDownload('http://workspace.internal/pack/p.tar.zst', failing, { partBytes: 64, atOnce: 4 }))).rejects.toThrow('reading the pack: 503')
+    const bytes = await read(packDownload('http://workspace.internal/pack/p.tar.zst', shortOnce, { partBytes: 64, atOnce: 4, onPartRetry: (message: string) => retries.push(message) }))
+
+    expect(bytes).toEqual(pack)
+    expect(partTwo).toBe(2)
+    expect(retries).toEqual(['reading part 2 of the pack failed (try 1 of 3): expected 64 bytes, received 32'])
+  })
+
+  it('downloads a part again when the store answers another range', async () => {
+    const store = rangedStore(pack)
+    let partTwo = 0
+    const wrongOnce = (async (url: string, init: { headers: { range: string }; signal: AbortSignal }) =>
+      init.headers.range.startsWith('bytes=128-') && ++partTwo === 1
+        ? store.fetch(url, { ...init, headers: { range: 'bytes=192-255' } } as never)
+        : store.fetch(url, init as never)) as unknown as typeof fetch
+    const retries: string[] = []
+
+    const bytes = await read(packDownload('http://workspace.internal/pack/p.tar.zst', wrongOnce, { partBytes: 64, atOnce: 4, onPartRetry: (message: string) => retries.push(message) }))
+
+    expect(bytes).toEqual(pack)
+    expect(retries).toEqual(['reading part 2 of the pack failed (try 1 of 3): asked for bytes 128-191, the store answered 206 with content-range "bytes 192-255/1000"'])
+  })
+
+  it('fails when a part fails every try', async () => {
+    const store = rangedStore(pack)
+    let partTwo = 0
+    const failing = (async (url: string, init: { headers: { range: string }; signal: AbortSignal }) => {
+      if (!init.headers.range.startsWith('bytes=128-')) return store.fetch(url, init as never)
+      partTwo++
+      return new Response('the store is away', { status: 503 })
+    }) as unknown as typeof fetch
+
+    await expect(read(packDownload('http://workspace.internal/pack/p.tar.zst', failing, { partBytes: 64, atOnce: 4 })))
+      .rejects.toThrow('reading part 2 of the pack failed (try 3 of 3): reading the pack: 503')
+    expect(partTwo).toBe(3)
   })
 })
 

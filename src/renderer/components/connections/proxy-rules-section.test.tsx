@@ -9,10 +9,11 @@ const mocks = vi.hoisted(() => ({
   createSession: vi.fn(),
   agents: [] as Array<{ slug: string; name: string }>,
   assigned: [] as string[],
+  rules: [] as unknown[],
 }))
 
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => mocks.navigate }))
-vi.mock('@renderer/lib/api', () => ({ apiFetch: async () => Response.json({ rules: [] }) }))
+vi.mock('@renderer/lib/api', () => ({ apiFetch: async () => Response.json({ rules: mocks.rules }) }))
 vi.mock('@renderer/hooks/use-agents', () => ({ useAgents: () => ({ data: mocks.agents, isLoading: false }) }))
 vi.mock('@renderer/hooks/use-connected-accounts', () => ({
   useAccountAgents: () => ({ data: { agentSlugs: mocks.assigned }, isLoading: false }),
@@ -61,6 +62,38 @@ describe('ProxyRulesSection', () => {
     mocks.createSession.mockReset()
     mocks.agents = [{ slug: 'mail', name: 'Mail' }, { slug: 'ops', name: 'Ops' }, { slug: 'other', name: 'Other' }]
     mocks.assigned = ['mail', 'ops']
+    mocks.rules = []
+  })
+
+  it("shows each rule's code, prompt, or both, saying what the model does", async () => {
+    const rule = (id: string, effect: 'allow' | 'require', logic: { code?: string; prompt?: string }) => ({
+      id, agentSlug: null, createdBy: 'agent', createdByAgentSlug: 'mail', updatedAt: '2026-12-10T00:00:00.000Z', version: 1,
+      effect, name: id, description: `${id} rule`, restatement: '', patterns: ['POST /send'], tests: [], warnings: [], ...logic,
+    })
+    mocks.rules = [
+      rule('Code only', 'allow', { code: '() => true' }),
+      rule('Prompt only', 'require', { prompt: 'Emails with financial figures' }),
+      rule('Both', 'allow', { code: '(req) => req.body.internal', prompt: 'Replies that arrange a meeting' }),
+    ]
+    renderSection()
+    const open = async (name: string) => {
+      await userEvent.click(await screen.findByText(name))
+      return screen.getByText(`${name} rule`).closest('li')!
+    }
+
+    const codeOnly = await open('Code only')
+    expect(codeOnly.querySelector('[data-testid="proxy-rule-code"]')?.textContent).toBe('() => true')
+    expect(codeOnly.querySelector('[data-testid="proxy-rule-prompt"]')).toBeNull()
+
+    const promptOnly = await open('Prompt only')
+    expect(promptOnly.querySelector('[data-testid="proxy-rule-code"]')).toBeNull()
+    expect(promptOnly.querySelector('[data-testid="proxy-rule-prompt"]')?.textContent)
+      .toBe('A model holds requests covered by:Emails with financial figures')
+
+    const both = await open('Both')
+    expect(both.querySelector('[data-testid="proxy-rule-code"]')?.textContent).toBe('(req) => req.body.internal')
+    expect(both.querySelector('[data-testid="proxy-rule-prompt"]')?.textContent)
+      .toBe('Of the requests the code returns true for, a model lets through those covered by:Replies that arrange a meeting')
   })
 
   it('asks the only agent with the connection for a rule on every agent, and opens that chat', async () => {

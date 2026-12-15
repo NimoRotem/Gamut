@@ -7,6 +7,8 @@ import { useAgentPreferences, useUpdateAgentPreferences } from '@renderer/hooks/
 import { useUser } from '@renderer/context/user-context'
 import type { ComposerOptionsState } from './composer-options'
 import { familyDisplayName, findCatalogModel } from './model-family-list'
+import { AUTO_MODEL } from '@shared/lib/llm-provider/auto-model'
+import { clampEffortForDisplay, clampSpeedForDisplay } from '@shared/lib/container/runtime-options'
 import { EFFORT_LABELS } from './effort-slider'
 import { SPEED_LABELS } from './speed-section'
 import type { EffortLevel, SpeedLevel } from '@shared/lib/container/types'
@@ -54,31 +56,41 @@ export function AgentDefaultFooter({ agentSlug, state, agentHomeLink = true }: A
   // call the latest Opus an "override" of default 'opus'.
   const resolvedCurrent = findCatalogModel(state.model, state.catalog)
   const resolvedDefault = findCatalogModel(defaultModel, state.catalog)
-  const modelDiffers = (resolvedCurrent?.id ?? state.model) !== (resolvedDefault?.id ?? defaultModel)
+  // Auto is compared as Auto, whatever it has picked for this message. A
+  // composer that does not offer it holds a model, which is a different default.
+  const autoSelected = !!state.auto?.selected
+  const modelDiffers = autoSelected || defaultModel === AUTO_MODEL
+    ? autoSelected !== (defaultModel === AUTO_MODEL)
+    : (resolvedCurrent?.id ?? state.model) !== (resolvedDefault?.id ?? defaultModel)
   // The same model id on two accounts is two different runs, so the account is
   // part of the comparison. Both sides must be known: the composer's connections
   // load after its model, so an unknown side would flash the promote on open.
   const accountDiffers =
     !!state.llmProviderId && !!defaultLlmProviderId && state.llmProviderId !== defaultLlmProviderId
-  const differs = modelDiffers || accountDiffers || state.effort !== defaultEffort || state.speed !== defaultSpeed
+  // Under Auto the composer shows effort and speed as the picked model can run
+  // them. A default that was only snapped to fit is still the default.
+  const effortDiffers = state.effort !== (autoSelected ? clampEffortForDisplay(defaultEffort, resolvedCurrent?.supportedEfforts) : defaultEffort)
+  const speedDiffers = state.speed !== (autoSelected ? clampSpeedForDisplay(defaultSpeed, resolvedCurrent) : defaultSpeed)
+  const differs = modelDiffers || accountDiffers || effortDiffers || speedDiffers
 
   // Wait for both default sources — a footer computed off a half-loaded
   // default would flash the wrong state.
   if (!settings || !prefsFetched || !state.model) return null
 
   const promote = () => {
+    const speed = speedDiffers ? state.speed : defaultSpeed
     updatePreferences.mutate(
       {
         // Store what the settings picker itself would: the family alias when
         // the pick is that family's latest (rides upgrades), the concrete id
         // only for a genuinely pinned older version.
-        defaultModel: resolvedCurrent?.isLatest ? resolvedCurrent.family : state.model,
+        defaultModel: autoSelected ? AUTO_MODEL : resolvedCurrent?.isLatest ? resolvedCurrent.family : state.model,
         // Write the pair, as the agent-home card does.
         defaultLlmProviderId: state.llmProviderId,
-        defaultEffort: state.effort,
+        defaultEffort: effortDiffers ? state.effort : defaultEffort,
         // 'normal' is the built-in default, not an override — store null so it
         // never counts as a custom default (same rule as the home card).
-        defaultSpeed: state.speed === 'normal' ? null : state.speed,
+        defaultSpeed: speed === 'normal' ? null : speed,
       },
       { onError: () => toast.error("Couldn't update the agent default") },
     )
@@ -87,7 +99,9 @@ export function AgentDefaultFooter({ agentSlug, state, agentHomeLink = true }: A
   if (!canAdminAgent(agentSlug)) {
     // Members still learn the default exists and what it is.
     const defaultIsAlias = !!resolvedDefault?.isLatest && !!resolvedDefault.family && defaultModel !== resolvedDefault.id
-    const defaultLabel = defaultIsAlias
+    const defaultLabel = defaultModel === AUTO_MODEL
+      ? 'Auto'
+      : defaultIsAlias
       ? familyDisplayName(resolvedDefault.family!)
       : resolvedDefault?.label ?? defaultModel
     if (!defaultLabel) return null

@@ -124,6 +124,10 @@ vi.mock('../middleware/auth', () => ({
 
 // Import after mocks
 import { resolveInterruptedSubagents } from './agents'
+import { workspaceFilesGoByPath } from '@shared/lib/workspace-confinement/testing'
+
+// This file replaces Node's `fs`, which the native workspace calls do not go through.
+workspaceFilesGoByPath()
 
 // ============================================================================
 // Test Fixtures

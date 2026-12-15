@@ -126,7 +126,9 @@ export function decidingRuleVersionId(gate: GateResult | null): string | undefin
 
 /**
  * What the audit row keeps per rule that ran. Name and description are not
- * copied: the version id recovers them, and versions are immutable.
+ * copied: the version id recovers them, and versions are immutable. A model's
+ * judgement is kept as a number too, so the cutoff can be checked against what
+ * people decided on the requests it sent them.
  */
 export function auditRuleOutcomes(evaluations: RuleEvaluation[]): string | undefined {
   if (evaluations.length === 0) return undefined
@@ -137,6 +139,10 @@ export function auditRuleOutcomes(evaluations: RuleEvaluation[]): string | undef
     effect: e.effect,
     result: e.outcome.result,
     ...('detail' in e.outcome && e.outcome.detail ? { detail: e.outcome.detail.slice(0, 200) } : {}),
+    ...('fineProbability' in e.outcome ? {
+      fineProbability: Math.round(e.outcome.fineProbability * 10_000) / 10_000,
+      judgedBy: e.outcome.judgedBy,
+    } : {}),
     durationMs: e.durationMs,
   })))
 }

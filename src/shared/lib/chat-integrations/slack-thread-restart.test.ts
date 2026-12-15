@@ -7,6 +7,8 @@ import { chatProviders } from './providers'
 import * as threadState from './slack-thread-state'
 import { createTestDatabase, type TestDatabase } from '@shared/lib/db/testing/create-test-database'
 import { incomingMessageSchema } from './message-schema'
+import { deliverMarkdown } from './chat-delivery'
+import type { SlackThreadEntry } from './slack-thread-state-schema'
 
 type SlackMessage = { text: string; ts: string; thread_ts?: string; channel?: string; channel_type?: string; attachments?: unknown[] }
 type MessageListener = (event: { message: Record<string, unknown>; say: unknown }) => Promise<void>
@@ -16,6 +18,7 @@ const slack = vi.hoisted(() => ({
   onStart: undefined as (() => Promise<void>) | undefined,
   replies: vi.fn(async () => ({ ok: true, messages: [] as unknown[] })),
   postMessage: vi.fn(async (_message: unknown) => ({ ok: true, ts: '2000.001' })),
+  info: vi.fn<() => Promise<{ channel: { name: string; is_channel?: boolean; is_group?: boolean; is_mpim?: boolean } }>>(async () => ({ channel: { name: 'test', is_channel: true } })),
 }))
 
 vi.mock('@slack/bolt', async () => {
@@ -28,7 +31,7 @@ vi.mock('@slack/bolt', async () => {
       client = {
         auth: { test: async () => ({ ok: true, user_id: 'U_BOT' }) },
         users: { info: async () => ({ user: { real_name: 'Tester' } }) },
-        conversations: { info: async () => ({ channel: { name: 'test' } }), replies: slack.replies },
+        conversations: { info: slack.info, replies: slack.replies },
         chat: { postMessage: slack.postMessage, update: vi.fn(async () => ({ ok: true })) },
       }
       event() {}
@@ -51,10 +54,10 @@ vi.mock('@shared/lib/db', () => ({ get db() { return testDb } }))
 // Copy on load/save: a fresh connector cannot inherit the old one's Set by
 // reference. The SQLite store has separate tests that close/reopen the DB.
 function memoryStore() {
-  let saved: string[] = []
+  let saved: SlackThreadEntry[] = []
   return {
     load: vi.fn(async (_botUserId: string) => [...saved]),
-    save: vi.fn(async (_botUserId: string, threads: readonly string[]) => { saved = [...threads] }),
+    save: vi.fn(async (_botUserId: string, threads: readonly SlackThreadEntry[]) => { saved = [...threads] }),
   }
 }
 
@@ -161,6 +164,117 @@ describe('Slack thread participation across connector recreation (SUP-861)', () 
     const otherIntegration = await connect(config, memoryStore())
     await otherIntegration.receive({ text: 'same thread, different integration', ts: '1000.005', thread_ts: '1000.001' })
     expect(otherIntegration.received).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { answerInThread: true, newSessionPerThread: true, expectedChatId: 'C123|2000.001' },
+    { answerInThread: true, newSessionPerThread: false, expectedChatId: 'C123' },
+    { answerInThread: false, newSessionPerThread: false, expectedChatId: 'C123|2000.001' },
+  ])('maps a reply to a proactive post to the receipt session: %j', async ({ expectedChatId, ...config }) => {
+    const store = memoryStore()
+    const first = await connect(config, store)
+    const messageId = await first.connector.sendMessage('C123', { text: 'Hello from Gamut' })
+    const sessionKey = await first.connector.outboundSessionDestination({ externalId: 'C123', integration: {} as AgentIntegrationRecord }, messageId)
+    expect(sessionKey).toBe(expectedChatId)
+    await first.connector.disconnect()
+
+    const restarted = await connect(config, store)
+    await restarted.receive({ text: 'Thanks!', ts: '2000.002', thread_ts: messageId })
+    expect(restarted.received).toHaveBeenCalledWith(expect.objectContaining({ chatId: sessionKey, text: 'Thanks!' }))
+  })
+
+  it.each([
+    { channelType: 'group', isMpim: false, expectedChatId: 'G123|2000.001' },
+    { channelType: 'mpim', isMpim: true, expectedChatId: 'G123' },
+  ])('matches the inbound route for a proactive post in a Slack $channelType', async ({ channelType, isMpim, expectedChatId }) => {
+    slack.info.mockResolvedValueOnce({ channel: { name: 'test', is_group: true, is_mpim: isMpim } })
+    const store = memoryStore()
+    const { connector, receive, received } = await connect({ answerInThread: true, newSessionPerThread: true }, store)
+    const messageId = await connector.sendMessage('G123', { text: 'Hello from Gamut' })
+    const sessionKey = await connector.outboundSessionDestination({ externalId: 'G123', integration: {} as AgentIntegrationRecord }, messageId)
+    expect(sessionKey).toBe(expectedChatId)
+    expect(await store.load('U_BOT')).toEqual([`G123|${messageId}`])
+    await receive({ text: 'Thanks!', ts: '2000.002', thread_ts: messageId, channel: 'G123', channel_type: channelType })
+    expect(received).toHaveBeenCalledWith(expect.objectContaining({ chatId: sessionKey, text: 'Thanks!' }))
+  })
+
+  it.each(['group', 'mpim'])('retains the receipt thread after a failed lookup and a %s reply after restart', async channelType => {
+    const store = memoryStore()
+    const config = { answerInThread: true, newSessionPerThread: true }
+    const first = await connect(config, store)
+    slack.info.mockRejectedValueOnce(new Error('missing_scope'))
+    const messageId = await first.connector.sendMessage('G123', { text: 'Hello from Gamut' })
+    const sessionKey = await first.connector.outboundSessionDestination({ externalId: 'G123', integration: {} as AgentIntegrationRecord }, messageId)
+    expect(sessionKey).toBe('G123|2000.001')
+    await first.connector.disconnect()
+
+    const restarted = await connect(config, store)
+    await restarted.receive({ text: 'Thanks!', ts: '2000.002', thread_ts: messageId, channel: 'G123', channel_type: channelType })
+    expect(restarted.received).toHaveBeenCalledWith(expect.objectContaining({ chatId: sessionKey, text: 'Thanks!' }))
+    await restarted.connector.sendMessage(sessionKey, { text: 'You are welcome' })
+    expect(slack.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ channel: 'G123', thread_ts: messageId }))
+  })
+
+  it('keeps the receipt in the thread and routes a top-level mention to the channel when answerInThread is off', async () => {
+    const { connector, receive, received } = await connect({ answerInThread: false, newSessionPerThread: false }, memoryStore())
+    const messageId = await connector.sendMessage('C123', { text: 'Hello from Gamut' })
+    const sessionKey = await connector.outboundSessionDestination({ externalId: 'C123', integration: {} as AgentIntegrationRecord }, messageId)
+    await receive({ text: 'Thread reply', ts: '2000.002', thread_ts: messageId })
+    await receive({ text: '<@U_BOT> Channel question', ts: '2000.003' })
+    expect(received.mock.calls.map(([message]) => message.chatId)).toEqual([sessionKey, 'C123'])
+    expect(sessionKey).toBe(`C123|${messageId}`)
+  })
+
+  it('accepts the first reply while a fresh conversation lookup is still pending', async () => {
+    const { connector, receive, received } = await connect({ answerInThread: true, newSessionPerThread: true }, memoryStore())
+    const messageId = await connector.sendMessage('G123', { text: 'Hello from Gamut' })
+    slack.info.mockImplementationOnce(() => new Promise(() => {}))
+    vi.useFakeTimers()
+    try {
+      const route = connector.outboundSessionDestination({ externalId: 'G123', integration: {} as AgentIntegrationRecord }, messageId)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(slack.info).toHaveBeenCalledOnce()
+      const reply = receive({ text: 'Thanks!', ts: '2000.002', thread_ts: messageId, channel: 'G123', channel_type: 'mpim' })
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(await route).toBe('G123')
+      await reply
+      expect(received).toHaveBeenCalledWith(expect.objectContaining({ chatId: 'G123', text: 'Thanks!' }))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('retains the receipt route across a disconnect during lookup without overwriting new participation', async () => {
+    const store = memoryStore()
+    const { connector } = await connect({ answerInThread: true, newSessionPerThread: true }, store)
+    let finishLookup!: (result: Awaited<ReturnType<typeof slack.info>>) => void
+    slack.info.mockImplementationOnce(() => new Promise(resolve => { finishLookup = resolve }))
+    const messageId = await connector.sendMessage('G123', { text: 'Hello from Gamut' })
+    const route = connector.outboundSessionDestination({ externalId: 'G123', integration: {} as AgentIntegrationRecord }, messageId)
+    await vi.waitFor(() => expect(finishLookup).toBeTypeOf('function'))
+    const provisional = [{ threadKey: `G123|${messageId}`, receiptThread: true }] as const
+    expect(await store.load('U_BOT')).toEqual(provisional)
+    await connector.disconnect()
+    await store.save('U_BOT', [...provisional, 'G123|2000.000'])
+    finishLookup({ channel: { name: 'test', is_group: true } })
+    expect(await route).toBe(`G123|${messageId}`)
+    expect(await store.load('U_BOT')).toEqual([...provisional, 'G123|2000.000'])
+    const restarted = await connect({ answerInThread: true, newSessionPerThread: true }, store)
+    await restarted.receive({ text: 'Thanks!', ts: '2000.002', thread_ts: messageId, channel: 'G123', channel_type: 'mpim' })
+    expect(restarted.received).toHaveBeenCalledWith(expect.objectContaining({ chatId: `G123|${messageId}`, text: 'Thanks!' }))
+  })
+
+  it.each([false, true])('anchors a split proactive post at its first fragment (converted: %s)', async converted => {
+    const text = 'A long message. '.repeat(converted ? 250 : 850)
+    if (converted) slack.postMessage.mockRejectedValueOnce({ code: 'slack_webapi_platform_error', data: { error: 'invalid_blocks' } })
+    slack.postMessage.mockResolvedValueOnce({ ok: true, ts: '1000.001' }).mockResolvedValueOnce({ ok: true, ts: '1000.002' })
+    const { connector, receive, received } = await connect({ answerInThread: true, newSessionPerThread: true }, memoryStore())
+    const { messageId } = await deliverMarkdown(connector, 'agent', 'C123', text, { proactive: true })
+    expect(messageId).toBe('1000.001')
+    expect(slack.postMessage).toHaveBeenCalledTimes(converted ? 3 : 2)
+    const sessionKey = await connector.outboundSessionDestination({ externalId: 'C123', integration: {} as AgentIntegrationRecord }, messageId)
+    await receive({ text: 'Thanks!', ts: '1000.003', thread_ts: '1000.001' })
+    expect(received).toHaveBeenCalledWith(expect.objectContaining({ chatId: sessionKey, text: 'Thanks!' }))
   })
 
   it('persists a newly started thread before shutdown, including shared-session mode', async () => {

@@ -1,4 +1,4 @@
-import { agents, WorkspaceFileError, type FileEntry } from '@shared/lib/agent-actor'
+import { agents, WorkspaceFileError, type AgentReference, type FileEntry } from '@shared/lib/agent-actor'
 
 export interface Skill {
   name: string
@@ -38,6 +38,17 @@ function getDisplayName(dirName: string): string {
     .split('-')
     .map(word => word.charAt(0).toUpperCase() + word.slice(1))
     .join(' ')
+}
+
+/** The names of an agent's skills, from one directory listing: no SKILL.md is read. */
+export async function listAgentSkillNames({ files }: Pick<AgentReference, 'files'>): Promise<string[]> {
+  try {
+    return (await files.list(SKILLS_DIR)).filter((entry) => entry.kind === 'directory').map((entry) => entry.name).sort()
+  } catch (error) {
+    // No skills directory yet (or a file in its place) is simply no skills.
+    if (error instanceof WorkspaceFileError && (error.code === 'not-found' || error.code === 'not-a-directory')) return []
+    throw error
+  }
 }
 
 /**

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { VOICE_PROVIDERS, type VoiceProvider } from './provider-types'
+import { TTS_PROVIDERS, type VoiceProvider } from './provider-types'
 import { ttsSpeedSchema } from './tts-preferences'
 import type { AppSettings } from '../config/settings'
 
@@ -12,7 +12,7 @@ export interface TtsSession {
 }
 
 export const ttsSynthesisSchema = z.object({
-  provider: z.enum(VOICE_PROVIDERS),
+  provider: z.enum(TTS_PROVIDERS),
   text: z.string().trim().min(1).max(4096),
   voice: z.string().min(1).max(100),
   speed: ttsSpeedSchema.default(1),

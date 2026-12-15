@@ -29,7 +29,7 @@ describe('settings catalog', () => {
     expect(nav({ isAuthMode: true, isAdmin: true, computerUse: true })).toEqual({
       'App Settings': [
         'general', 'notifications', 'platform', 'experiments', 'analytics', 'team-directory',
-        'users', 'auth', 'admin',
+        'agents', 'users', 'auth', 'admin',
       ],
       'Agent Capabilities': [
         'mobile', 'connections', 'mcp-server', 'volumes', 'logins', 'skillsets', 'web', 'browser',

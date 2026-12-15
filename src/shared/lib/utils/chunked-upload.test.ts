@@ -6,6 +6,7 @@ import { appState, digestKeyPart } from '@shared/lib/app-state'
 import { backgroundSettled } from '@shared/lib/background'
 import { LocalFileOps } from '@shared/lib/agent-actor/local-file-ops'
 import {
+  MAX_UPLOAD_REQUEST_SIZE,
   MAX_UPLOAD_TOTAL_SIZE,
   UPLOAD_IDLE_EXPIRY_MS,
   UploadConflictError,
@@ -51,7 +52,7 @@ function memoryByteStore(): UploadByteStore {
   const blobs = new Map<string, Uint8Array>()
   return {
     put: async (key, bytes) => {
-      blobs.set(key, new Uint8Array(bytes))
+      blobs.set(key, new Uint8Array(await new Response(bytes).arrayBuffer()))
     },
     delete: async (key) => {
       blobs.delete(key)
@@ -86,7 +87,7 @@ function chunk(chunkIndex: number, totalChunks: number, data: string, overrides:
     target: 'agent:a',
     chunkIndex,
     totalChunks,
-    chunk: Buffer.from(data),
+    chunk: { size: Buffer.byteLength(data), stream: blobStream(data) },
     maxTotalBytes: CAP,
     ...overrides,
   }
@@ -94,6 +95,7 @@ function chunk(chunkIndex: number, totalChunks: number, data: string, overrides:
 
 const readAll = (stream: ReadableStream<Uint8Array>) => new Response(stream).text()
 const blobStream = (text: string) => new Blob([text]).stream() as ReadableStream<Uint8Array>
+const zeros = (size: number) => new Blob([new Uint8Array(size)]).stream() as ReadableStream<Uint8Array>
 const tick = () => new Promise((resolve) => setImmediate(resolve))
 
 /** The usual `finish`: returns what the upload's stream holds. */
@@ -172,8 +174,8 @@ describe.each<[string, () => UploadByteStore]>([
     const stored = deferred()
     const gate = deferred()
     const put = store.put.bind(store)
-    vi.spyOn(store, 'put').mockImplementationOnce(async (key, bytes) => {
-      await put(key, bytes)
+    vi.spyOn(store, 'put').mockImplementationOnce(async (key, bytes, size) => {
+      await put(key, bytes, size)
       stored.resolve()
       await gate.promise
     })
@@ -401,8 +403,8 @@ describe.each<[string, () => UploadByteStore]>([
     it('ends the attempt when a write fails, removes all its bytes, and a new upload works', async () => {
       await storeUploadChunk(chunk(0, 3, 'a'), neverFinishes())
       const put = store.put.bind(store)
-      vi.spyOn(store, 'put').mockImplementationOnce(async (key, bytes) => {
-        await put(key, bytes.subarray(0, 0))
+      vi.spyOn(store, 'put').mockImplementationOnce(async (key) => {
+        await put(key, zeros(0), 0)
         throw new Error('disk full')
       })
 
@@ -447,8 +449,8 @@ describe.each<[string, () => UploadByteStore]>([
 
     it('leaves bytes it could not delete to the sweep', async () => {
       const put = store.put.bind(store)
-      vi.spyOn(store, 'put').mockImplementationOnce(async (key, bytes) => {
-        await put(key, bytes)
+      vi.spyOn(store, 'put').mockImplementationOnce(async (key, bytes, size) => {
+        await put(key, bytes, size)
         throw new Error('disk full')
       })
       vi.spyOn(store, 'delete').mockRejectedValueOnce(new Error('store unavailable'))
@@ -537,8 +539,8 @@ describe.each<[string, () => UploadByteStore]>([
 
     it('still removes the bytes of a failed write when AppState cannot be reached', async () => {
       const put = store.put.bind(store)
-      vi.spyOn(store, 'put').mockImplementationOnce(async (key, bytes) => {
-        await put(key, bytes)
+      vi.spyOn(store, 'put').mockImplementationOnce(async (key, bytes, size) => {
+        await put(key, bytes, size)
         throw new Error('disk full')
       })
       const state = appState()
@@ -665,6 +667,18 @@ describe.each<[string, () => UploadByteStore]>([
       await expect(storeUploadChunk(chunk(0, 2, '0123456789', { maxTotalBytes: 5 }), neverFinishes())).rejects.toBeInstanceOf(UploadTooLargeError)
       expect(put).not.toHaveBeenCalled()
       await expect(storeUploadChunk(chunk(0, 2, 'x', { maxTotalBytes: 5 }), neverFinishes())).rejects.toThrow('already ended')
+    })
+
+    it('refuses a chunk said to be over one request before it reserves anything', async () => {
+      const put = vi.spyOn(store, 'put')
+      const declared = { size: MAX_UPLOAD_REQUEST_SIZE + 1, stream: blobStream('x') }
+
+      await expect(storeUploadChunk(chunk(0, 1, 'x', { chunk: declared, maxTotalBytes: MAX_UPLOAD_TOTAL_SIZE }), neverFinishes())).rejects.toMatchObject({
+        name: 'UploadTooLargeError', maxBytes: MAX_UPLOAD_REQUEST_SIZE,
+      })
+
+      expect(put).not.toHaveBeenCalled()
+      expect(await manifest()).toBeUndefined()
     })
 
     it('accepts an upload of exactly the cap', async () => {
@@ -1142,7 +1156,7 @@ describe.each<[string, () => UploadByteStore]>([
     })
 
     it('ignores keys it did not write', async () => {
-      await store.put('uploads/not-an-upload', new Uint8Array(1))
+      await store.put('uploads/not-an-upload', zeros(1), 1)
       advance(2 * HOUR)
       await cleanupStaleTempUploads(HOUR)
       expect(await storedKeys()).toEqual(['uploads/not-an-upload'])
@@ -1154,8 +1168,8 @@ describe('the local disk store', () => {
   const store = localDiskUploadByteStore
 
   it('refuses a key outside its folder', async () => {
-    await expect(store.put('uploads/../../etc/passwd', new Uint8Array(1))).rejects.toThrow('Invalid upload bytes key')
-    await expect(store.put('elsewhere/a', new Uint8Array(1))).rejects.toThrow('Invalid upload bytes key')
+    await expect(store.put('uploads/../../etc/passwd', zeros(1), 1)).rejects.toThrow('Invalid upload bytes key')
+    await expect(store.put('elsewhere/a', zeros(1), 1)).rejects.toThrow('Invalid upload bytes key')
     await expect(store.delete('uploads/a/../../b')).rejects.toThrow('Invalid upload bytes key')
   })
 
@@ -1166,8 +1180,8 @@ describe('the local disk store', () => {
   })
 
   it('lists by prefix with sizes, and removes folders it leaves empty', async () => {
-    await store.put('uploads/a/b/one', new Uint8Array(3))
-    await store.put('uploads/a/c/two', new Uint8Array(5))
+    await store.put('uploads/a/b/one', zeros(3), 3)
+    await store.put('uploads/a/c/two', zeros(5), 5)
     await expect(store.list('uploads/a/b/')).resolves.toEqual([{ key: 'uploads/a/b/one', size: 3 }])
 
     await store.delete('uploads/a/b/one')
@@ -1180,16 +1194,41 @@ describe('the local disk store', () => {
   })
 
   it('never overwrites a key', async () => {
-    await store.put('uploads/a/b/one', new Uint8Array(3))
-    await expect(store.put('uploads/a/b/one', new Uint8Array(1))).rejects.toMatchObject({ code: 'EEXIST' })
+    await store.put('uploads/a/b/one', zeros(3), 3)
+    await expect(store.put('uploads/a/b/one', zeros(1), 1)).rejects.toMatchObject({ code: 'EEXIST' })
+  })
+
+  it('writes a chunk as its bytes arrive, before the last of them', async () => {
+    const rest = deferred()
+    let sent = 0
+    const arriving = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (sent++ === 0) return controller.enqueue(new TextEncoder().encode('first half, '))
+        await rest.promise
+        controller.enqueue(new TextEncoder().encode('second half'))
+        controller.close()
+      },
+    })
+    const file = path.join(tempUploadsDir, 'chunks', 'a', 'b', 'one')
+
+    const putting = store.put('uploads/a/b/one', arriving, 23)
+    await vi.waitFor(() => expect(fs.readFileSync(file, 'utf8').startsWith('first half, ')).toBe(true))
+    rest.resolve()
+    await putting
+
+    expect(fs.readFileSync(file, 'utf8')).toBe('first half, second half')
+  })
+
+  it.each([2, 4])('fails a chunk of 3 bytes that was sent as %i', async (size) => {
+    await expect(store.put('uploads/a/b/one', zeros(3), size)).rejects.toThrow(`not the ${size} bytes it was sent as`)
   })
 
   it('writes again when another delete removes the folder under it', async () => {
-    const writeFile = vi.spyOn(fs.promises, 'writeFile').mockImplementationOnce(async () => {
+    const open = vi.spyOn(fs.promises, 'open').mockImplementationOnce(async () => {
       throw Object.assign(new Error('gone'), { code: 'ENOENT' })
     })
-    await store.put('uploads/a/b/one', new Uint8Array(3))
-    expect(writeFile).toHaveBeenCalledTimes(2)
+    await store.put('uploads/a/b/one', zeros(3), 3)
+    expect(open).toHaveBeenCalledTimes(2)
     await expect(store.list('uploads/')).resolves.toEqual([{ key: 'uploads/a/b/one', size: 3 }])
   })
 })
@@ -1286,8 +1325,8 @@ describe('startStaleUploadCleanup', () => {
     const part = digestKeyPart(OWNER)
     const old = `uploads/${part}/${UPLOAD_ID}/${T0 - HOUR - 1}-11111111-1111-1111-1111-111111111111`
     const young = `uploads/${part}/${UPLOAD_ID}/${T0 - HOUR}-22222222-2222-2222-2222-222222222222`
-    await store.put(old, new Uint8Array(1))
-    await store.put(young, new Uint8Array(1))
+    await store.put(old, zeros(1), 1)
+    await store.put(young, zeros(1), 1)
 
     startStaleUploadCleanup()
     await backgroundSettled()

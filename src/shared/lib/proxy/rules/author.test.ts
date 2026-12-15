@@ -37,6 +37,28 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {})
 })
 
+describe('what is restated', () => {
+  it('describes a prompt as a prompt, and gives the model nothing but the rule', async () => {
+    llm.create.mockResolvedValue({ content: [{ type: 'text', text: answer }] })
+    await restateRule({ kind: 'api', effect: 'require', patterns: ['POST /x'], prompt: 'Emails with figures' }, '- POST /y: also sends')
+    const [{ system, messages }] = llm.create.mock.calls[0]
+    expect(system).toContain('a model reads each matching request')
+    expect(system).not.toContain('JavaScript')
+    expect(messages[0].content).toBe('{"kind":"api","effect":"require","patterns":["POST /x"],"prompt":"Emails with figures"}\n\nCatalog:\n- POST /y: also sends')
+  })
+
+  it('describes code and a prompt together, saying what the code sends to the model', async () => {
+    llm.create.mockResolvedValue({ content: [{ type: 'text', text: answer }] })
+    await restateRule({ kind: 'api', effect: 'require', patterns: ['POST /x'], code: '(req) => req.body.external', prompt: 'Emails with figures' })
+    const [{ system, messages }] = llm.create.mock.calls[0]
+    expect(system).toContain('This rule has code and a prompt')
+    expect(system).toContain('Requests the code returns false for are NOT held by this rule')
+    expect(JSON.parse(messages[0].content)).toEqual({
+      kind: 'api', effect: 'require', patterns: ['POST /x'], code: '(req) => req.body.external', prompt: 'Emails with figures',
+    })
+  })
+})
+
 describe('restatement model', () => {
   it('uses the default model when the provider can be called directly', async () => {
     llm.create.mockResolvedValue({ content: [{ type: 'text', text: answer }] })

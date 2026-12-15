@@ -1,3 +1,4 @@
+import { AUTO_MODEL, autoModelNames } from '@shared/lib/llm-provider/auto-model'
 import { resolveSelection } from '@shared/lib/llm-provider/connection-schema'
 import { useCallback, useMemo } from 'react'
 import { useAgentPreferences } from '@renderer/hooks/use-agent-preferences'
@@ -75,7 +76,9 @@ export function useInheritedRuntimeSelection(agentSlug: string, surface: Runtime
         const selection = resolveSelection(pair(s.model, s.llmProviderId), settings.connections)
           ?? resolveSelection(pair(prefs?.defaultModel, prefs?.defaultLlmProviderId), settings.connections)
           ?? resolveSelection(settings.defaultSelection, settings.connections)
-        if (selection) { resolved.model = selection.model; resolved.llmProviderId = selection.llmProviderId }
+        // An inherited Auto runs here as its fallback tier: there is no message being written to pick by.
+        const autoModels = selection?.model === AUTO_MODEL ? settings.connections.find(c => c.id === selection.llmProviderId)?.autoModels : undefined
+        if (selection) { resolved.model = autoModels ? autoModelNames(autoModels, null)[0] : selection.model; resolved.llmProviderId = selection.llmProviderId }
       }
       const activeCatalog = settings?.connections?.find(c => c.id === resolved.llmProviderId)?.catalog ?? catalog
       const catalogModel = findCatalogModel(resolved.model, activeCatalog)

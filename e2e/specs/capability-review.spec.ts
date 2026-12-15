@@ -78,7 +78,9 @@ test.describe('Capability launch review', () => {
     await sessionPage.sendMessage('launch workflow')
     await expect(reviewCard(page)).toBeVisible({ timeout: 15000 })
 
+    // The agent's owner gets a menu: session grant or an agent-wide allow.
     await page.locator('[data-testid="capability-review-always-allow-btn"]').click()
+    await page.locator('[data-testid="capability-review-allow-session"]').click()
     await expect(reviewCard(page)).toHaveCount(0, { timeout: 10000 })
     await sessionPage.waitForInputEnabled(15000)
 
@@ -88,6 +90,27 @@ test.describe('Capability launch review', () => {
     await sessionPage.sendMessage('launch workflow')
     await sessionPage.waitForInputEnabled(15000)
     await expect(reviewCard(page)).toHaveCount(0)
+  })
+
+  test('Always allow for this agent stops prompts in new sessions and shows on the agent home', async ({ page }) => {
+    await sessionPage.sendMessage('launch workflow')
+    await expect(reviewCard(page)).toBeVisible({ timeout: 15000 })
+
+    await page.locator('[data-testid="capability-review-always-allow-btn"]').click()
+    await page.locator('[data-testid="capability-review-always-allow-agent"]').click()
+    await expect(reviewCard(page)).toHaveCount(0, { timeout: 10000 })
+    await sessionPage.waitForInputEnabled(15000)
+
+    // A fresh session of the same agent: the override is the policy now.
+    const slug = new URL(page.url()).pathname.split('/')[2]
+    await page.goto(`/agents/${slug}`)
+    await sessionPage.sendMessage('launch workflow')
+    await sessionPage.waitForInputEnabled(15000)
+    await expect(reviewCard(page)).toHaveCount(0)
+
+    await page.goto(`/agents/${slug}`)
+    await page.locator('[data-testid="home-advanced-settings-toggle"]').click()
+    await expect(page.locator('[data-testid="home-capability-workflows-trigger"]')).toHaveText('Allow')
   })
 
   test('subagent launches do not prompt under the default allow policy', async ({ page }) => {

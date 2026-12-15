@@ -22,6 +22,8 @@ export interface AgentIntegrationRecord extends StoredRuntimeOptions {
   updatedAt: Date
   /** Raised by every write to the row: which write this copy was read after. */
   version: number
+  /** Private installation context learned from the provider. */
+  providerData?: string | null
   /** Optional family-specific settings. Legacy chat rows keep their existing columns. */
   settings?: unknown
 }

@@ -1,5 +1,8 @@
 import { z } from 'zod'
 
+export const webFetchModeSchema = z.enum(['provider', 'native'])
+export type WebFetchMode = z.infer<typeof webFetchModeSchema>
+
 /**
  * Boundary check for the stored settings (the `settings` app record, and the
  * legacy settings.json it is imported from), applied on every read, write and

@@ -35,7 +35,13 @@ runs:
     - name: npm ci
       if: steps.node-modules.outputs.cache-hit != 'true'
       shell: bash
-      run: npm ci
+      run: |
+        if [ "$RUNNER_OS" = macOS ]; then
+          # Use the matching headers bundled with the runner's Node installation.
+          node_dir="$(node -p 'require("node:path").dirname(require("node:path").dirname(process.execPath))')"
+          export npm_package_config_node_gyp_nodedir="$node_dir"
+        fi
+        npm ci
 
     # Parallel jobs that all missed each try to save; the first wins and the
     # others log a warning.

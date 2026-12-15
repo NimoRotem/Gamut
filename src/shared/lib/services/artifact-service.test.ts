@@ -7,6 +7,9 @@ import {
   listArtifactsFromFilesystem,
   renameArtifactOnFilesystem,
 } from './artifact-service'
+import { stopForcingWorkspaceFilesAfterEachTest, workspaceFilesGoByPathInThisTest } from '@shared/lib/workspace-confinement/testing'
+
+stopForcingWorkspaceFilesAfterEachTest()
 
 vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
   (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('test-agent'))
@@ -52,6 +55,8 @@ describe('artifact-service', () => {
 
   describe('listArtifactsFromFilesystem', () => {
     it('never has more than ten filesystem probes in flight, even with rejected groups', async () => {
+      // Wraps Node's `fs` calls to watch them: by path, which is what goes through `fs`.
+      workspaceFilesGoByPathInThisTest()
       // 30 artifacts × 3 probes each, a third of them without package.json —
       // an artifact that gives up early frees its slot, which would let sibling
       // probes exceed the bound if the limiter wrapped artifacts.

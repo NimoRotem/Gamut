@@ -61,7 +61,7 @@ export interface MarkdownImageContext {
   agentSlug?: string
   /** Opts in to relative paths, resolved from this folder: the folder of the file being shown. */
   folder?: string
-  /** Filled with each href this transform made for an agent file or folder, keyed to the path it names. */
+  /** Filled with each href or image src this transform made for an agent file or folder, keyed to the path it names. */
   agentFileLinks?: Map<string, string>
 }
 
@@ -76,7 +76,12 @@ export function createMarkdownUrlTransform(context: MarkdownImageContext = {}): 
   return (url, key, node) => {
     if (key === 'src' && typeof url === 'string') {
       const alias = context.aliases?.get(url)
-      if (alias) return alias
+      if (alias) {
+        // A screenshot a tool saved into the agent's files still opens as that file.
+        const filePath = context.agentSlug ? resolveAgentFilePath(url, context.folder) : null
+        if (filePath !== null) context.agentFileLinks?.set(alias, filePath)
+        return alias
+      }
     }
 
     if (context.agentSlug && (key === 'src' || key === 'href') && typeof url === 'string') {
@@ -88,7 +93,10 @@ export function createMarkdownUrlTransform(context: MarkdownImageContext = {}): 
         context.agentFileLinks?.set(href, file.path)
         return href
       }
-      if (file?.isImage) return file.inlineUrl
+      if (file?.isImage && file.inlineUrl) {
+        context.agentFileLinks?.set(file.inlineUrl, file.path)
+        return file.inlineUrl
+      }
     }
 
     return markdownUrlTransform(url, key, node)

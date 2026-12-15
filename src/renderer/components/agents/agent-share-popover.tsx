@@ -60,6 +60,8 @@ interface AgentSharePopoverProps {
   agentSlug: string
   agentName: string
   trigger?: ReactNode
+  /** Members pane only, without the Publish and Export tabs. */
+  membersOnly?: boolean
 }
 
 /** Imperative surface: lets the agent menu's "Export Agent" open this
@@ -105,7 +107,7 @@ export function RoleSelectItems() {
  * owners. Local agents can manage agent access in the same pane.
  */
 export const AgentSharePopover = forwardRef<AgentSharePopoverHandle, AgentSharePopoverProps>(
-  function AgentSharePopover({ agentSlug, agentName, trigger }, ref) {
+  function AgentSharePopover({ agentSlug, agentName, trigger, membersOnly }, ref) {
   const queryClient = useQueryClient()
   const { isAuthMode } = useUser()
   const [open, setOpen] = useState(false)
@@ -117,7 +119,8 @@ export const AgentSharePopover = forwardRef<AgentSharePopoverHandle, AgentShareP
   const [confirmFullExportOpen, setConfirmFullExportOpen] = useState(false)
   const [fullExportBytes, setFullExportBytes] = useState(0)
   const searchInputRef = useRef<HTMLInputElement>(null)
-  const { data: agent } = useAgent(open ? agentSlug : null)
+  const loadPanes = open && !membersOnly
+  const { data: agent } = useAgent(loadPanes ? agentSlug : null)
 
   useImperativeHandle(ref, () => ({
     openExport: () => {
@@ -131,14 +134,14 @@ export const AgentSharePopover = forwardRef<AgentSharePopoverHandle, AgentShareP
     data: templateStatus,
     isPending: templateStatusPending,
     isError: templateStatusError,
-  } = useAgentTemplateStatus(open ? agentSlug : null)
+  } = useAgentTemplateStatus(loadPanes ? agentSlug : null)
   const exportTemplate = useExportAgentTemplate()
   const exportFull = useExportAgentFull()
   // Host-wide guard: exports stream large archives, so any in-flight export
   // (this window or another) disables the button, same as the settings tab did.
   // Only fetched (and polled) while the popover is open — the popover itself
   // is mounted with the header on every agent-home visit.
-  const { data: hostExportStatus } = useHostExportStatus(open)
+  const { data: hostExportStatus } = useHostExportStatus(loadPanes)
   const exportPending =
     !!hostExportStatus?.inProgress || exportTemplate.isPending || exportFull.isPending
   const canPublish = templateStatus?.type === 'local' && templateStatus.publishable !== false
@@ -291,7 +294,7 @@ export const AgentSharePopover = forwardRef<AgentSharePopoverHandle, AgentShareP
         {/* Tab bar — the publish flow replaces it with its own back
             navigation. Same segmented Tabs control as the connection
             directory's APIs/MCPs. */}
-        {!(tab === 'publish' && publishFlowOpen) && (
+        {!membersOnly && !(tab === 'publish' && publishFlowOpen) && (
           <Tabs value={tab} onValueChange={(v) => setTab(v as typeof tab)}>
             <div className="px-3 pt-3">
               <TabsList className="h-8">

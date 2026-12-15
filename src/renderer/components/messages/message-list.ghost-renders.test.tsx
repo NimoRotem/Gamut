@@ -53,7 +53,7 @@ const mockStreamState = {
   isCompacting: false,
   activeSubagents: [] as unknown[],
   completedSubagents: null as Set<string> | null,
-  typingUser: null as { id: string; name?: string } | null,
+  typingUsers: [] as Array<{ id: string; name?: string }>,
   peerUserMessages: [] as PeerGhost[],
   discardedCommandUuids: [] as string[],
   thinkingBlocks: [] as unknown[],

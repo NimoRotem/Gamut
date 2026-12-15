@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiFetch } from '@renderer/lib/api'
 import { invalidateModelCatalog } from '@renderer/lib/model-catalog-query'
 import type { ConnectionInfo, ModelSelection } from '@shared/lib/llm-provider/connection-schema'
+import { savedDefaultSelection } from '@shared/lib/llm-provider/auto-model'
 
 export interface ConnectionsResponse {
   legacyLlmProviderId?: string
@@ -32,7 +33,8 @@ export function useLlmConnections(
       void scopedRequest?.catch(() => {})
       const root = await rootRequest
       if (!root.ok) throw new Error('Could not load model connections')
-      const data: ConnectionsResponse = await root.json()
+      const data: ConnectionsResponse & { defaultSelectionAuto?: boolean } = await root.json()
+      data.defaultSelection = savedDefaultSelection(data) ?? null
       if (scopedRequest) {
         const response = await scopedRequest
         if (!response.ok) throw new Error('Could not load session connection')
@@ -75,6 +77,8 @@ export function useConnectionMutation(options?: { onSaved?: () => void }) {
       invalidateModelCatalog(queryClient),
       ...(path && /^\/[^/]+$/.test(path) ? [queryClient.invalidateQueries({ queryKey: ['llm-provider-usage', path.slice(1)] })] : []),
       queryClient.invalidateQueries({ queryKey: ['runtime-status'] }),
+      // Answers Auto kept were judged with the connection's earlier models and guidance.
+      queryClient.removeQueries({ queryKey: ['auto-model-tier'] }),
     ]),
   })
 }

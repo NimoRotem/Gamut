@@ -34,6 +34,8 @@ const mockUpdateAgentMutateAsync = vi.fn()
 const mockDeleteAgentMutate = vi.fn()
 
 // The cards read the page's search; these tests render Agent Home without a router.
+vi.mock('@renderer/hooks/use-experiment', () => ({ useExperiment: () => false }))
+vi.mock('@renderer/hooks/use-auto-model-tier', () => ({ useAutoModelTier: () => ({ tier: null, deciding: false, decide: async () => null }) }))
 vi.mock('@tanstack/react-router', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@tanstack/react-router')>()),
   useRouterState: ({ select }: { select: (s: { location: { href: string } }) => unknown }) => select({ location: { href: '/agents/test-agent' } }),
@@ -66,6 +68,8 @@ vi.mock('@renderer/hooks/use-agents', () => ({
 // Default to "loaded, empty" — most tests don't care. Specific tests that need
 // a non-empty list override mockSessionsData before rendering.
 let mockSessionsData: unknown = []
+let mockReportsTotal = true
+const mockFullSessions = vi.fn((slug: string | null) => ({ data: slug ? mockSessionsData : undefined }))
 
 vi.mock('@renderer/hooks/use-sessions', () => ({
   // The session list rows now render SessionContextMenu, which reads these.
@@ -73,7 +77,12 @@ vi.mock('@renderer/hooks/use-sessions', () => ({
   useForkSession: () => ({ mutate: vi.fn(), isPending: false }),
   useForkAndCompact: () => ({ mutate: vi.fn(), isPending: false }),
   useCreateSession: () => mockCreateSession,
-  useSessions: () => ({ data: mockSessionsData, isSuccess: mockSessionsData !== undefined }),
+  useSessions: (slug: string | null) => mockFullSessions(slug),
+  useRecentSessions: () => ({
+    data: Array.isArray(mockSessionsData) ? mockSessionsData.slice(0, 6) : undefined,
+    isSuccess: mockSessionsData !== undefined,
+  }),
+  useSessionTotal: () => mockReportsTotal && Array.isArray(mockSessionsData) ? mockSessionsData.length : undefined,
   useDeleteSession: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
   useSession: () => ({ data: undefined }),
   useUpdateSessionName: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
@@ -313,6 +322,7 @@ describe('AgentHome', () => {
     mockCanAdminAgent = false
     capturedComposerOptions = undefined
     mockSessionsData = []
+    mockReportsTotal = true
     mockPendingAgentHomeAction = null
   })
 
@@ -339,6 +349,67 @@ describe('AgentHome', () => {
       <AgentHome agent={testAgent} onSessionCreated={onSessionCreated} />
     )
     expect(screen.getByText('Test Agent')).toBeInTheDocument()
+  })
+
+  const recentSessions = Array.from({ length: 8 }, (_, index) => ({
+    id: `session-${index}`,
+    agentSlug: testAgent.slug,
+    name: `Chat ${index}`,
+    createdAt: new Date(2026, 8, 8 - index),
+    lastActivityAt: new Date(2026, 8, 8 - index),
+  }))
+
+  it('shares the recent slice until expansion and releases the full list on collapse', async () => {
+    const user = userEvent.setup()
+    mockSessionsData = recentSessions
+    renderWithProviders(<AgentHome agent={testAgent} onSessionCreated={onSessionCreated} />)
+
+    expect(mockFullSessions).not.toHaveBeenCalledWith(testAgent.slug)
+    expect(screen.getByText('Chat 2')).toBeInTheDocument()
+    expect(screen.queryByText('Chat 3')).not.toBeInTheDocument()
+    await user.click(screen.getByTestId('home-see-all-sessions'))
+    expect(mockFullSessions).toHaveBeenLastCalledWith(testAgent.slug)
+    await user.click(screen.getByLabelText('Next page'))
+    expect(screen.getByText('Chat 7')).toBeInTheDocument()
+    await user.click(screen.getByTestId('home-see-all-sessions'))
+    expect(mockFullSessions).toHaveBeenLastCalledWith(null)
+    expect(screen.getByText('Chat 0')).toBeInTheDocument()
+  })
+
+  it('looks beyond the six newest rows for a search or oldest-first sort', async () => {
+    const user = userEvent.setup()
+    mockSessionsData = recentSessions
+    renderWithProviders(<AgentHome agent={testAgent} onSessionCreated={onSessionCreated} />)
+
+    await user.click(screen.getByLabelText('Search sessions'))
+    expect(mockFullSessions).not.toHaveBeenCalledWith(testAgent.slug)
+    await user.type(screen.getByPlaceholderText('Filter sessions...'), 'Chat 7')
+    expect(screen.getByText('Chat 7')).toBeInTheDocument()
+    await user.click(screen.getByLabelText('Search sessions'))
+    expect(mockFullSessions).toHaveBeenLastCalledWith(null)
+    await user.click(screen.getByLabelText('Sort sessions'))
+    await user.click(screen.getByText('Oldest first'))
+    expect(screen.getByText('Chat 7')).toBeInTheDocument()
+    expect(screen.queryByText('Chat 0')).not.toBeInTheDocument()
+  })
+
+  it('loads older rows on expansion when a legacy server omits the total', async () => {
+    const user = userEvent.setup()
+    mockSessionsData = recentSessions
+    mockReportsTotal = false
+    renderWithProviders(<AgentHome agent={testAgent} onSessionCreated={onSessionCreated} />)
+    expect(mockFullSessions).not.toHaveBeenCalledWith(testAgent.slug)
+    await user.click(screen.getByTestId('home-see-all-sessions'))
+    expect(mockFullSessions).toHaveBeenLastCalledWith(testAgent.slug)
+  })
+
+  it('expands locally when the reported total fits exactly in the recent slice', async () => {
+    const user = userEvent.setup()
+    mockSessionsData = recentSessions.slice(0, 6)
+    renderWithProviders(<AgentHome agent={testAgent} onSessionCreated={onSessionCreated} />)
+    await user.click(screen.getByTestId('home-see-all-sessions'))
+    expect(screen.getByText('Chat 4')).toBeInTheDocument()
+    expect(mockFullSessions).not.toHaveBeenCalledWith(testAgent.slug)
   })
 
   it('orders sessions by last activity rather than creation time', () => {

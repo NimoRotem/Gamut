@@ -13,6 +13,7 @@ const wrote = (file_path: string): HintEventInput => ({ event: 'PostToolUse', to
 const edited = (file_path: string): HintEventInput => ({ event: 'PostToolUse', toolName: 'Edit', toolInput: { file_path } })
 const before = (toolName: string, toolInput: Record<string, unknown> = {}): HintEventInput => ({ event: 'PreToolUse', toolName, toolInput })
 const after = (toolName: string, toolInput: Record<string, unknown> = {}): HintEventInput => ({ event: 'PostToolUse', toolName, toolInput })
+const afterConnected = (toolName: string): HintEventInput => ({ event: 'PostToolUse', toolName, toolInput: {}, connectedMcp: true })
 const submitted = (prompt: string): HintEventInput => ({ event: 'UserPromptSubmit', prompt })
 
 // Every row lists the exact hints an event triggers. A new hint that also fires on another hint's example
@@ -55,6 +56,8 @@ const CASES: Array<[string, HintEventInput, string[]]> = [
   ['mailbox connection search', after('mcp__user-input__search_connection_options', { search: 'email' }), ['mailbox-provider-mx']],
   ['email marketing connection search', after('mcp__user-input__search_connection_options', { search: 'email marketing' }), []],
   ['supabase SQL', before('mcp__supabase__execute_sql', { project_id: 'abc', query: 'select id from public.orders limit 5' }), ['supabase-check-columns']],
+  ['a connected MCP tool (from the fifth on)', afterConnected('mcp__linear__list_issues'), ['mcp-from-code']],
+  ['a built-in MCP tool', after('mcp__browser__browser_click'), []],
   ['supabase list tables', before('mcp__supabase__list_tables', { project_id: 'abc' }), []],
   ['after a sign-in step', after('mcp__user-input__request_login', { message: 'Sign in to MockMail.', fields: [] }), ['sign-in-verify-way']],
   ['before a sign-in step', before('mcp__user-input__request_login', { message: 'Sign in to MockMail.' }), []],
@@ -109,6 +112,17 @@ const CASES: Array<[string, HintEventInput, string[]]> = [
   ['parallel workers joined on a later line', bash('first &\nsecond &\nwait'), []],
   ['foreground operators and redirects', bash('command <&0 && next &>>log || fallback |& cat'), []],
   ['ampersand inside prose', bash('echo "salt & pepper"'), []],
+  ['long sleep before a status check', bash('sleep 300; gh run view 123'), ['no-sleep-wait']],
+  ['sleep in seconds with a unit', bash('sleep 30s && curl -s localhost:3000/health'), ['no-sleep-wait']],
+  ['sleep in minutes', bash('sleep 2m'), ['no-sleep-wait']],
+  ['sleep inside a poll loop', bash('until curl -sf localhost:3000; do sleep 10; done'), ['no-sleep-wait']],
+  ['background sleep', before('Bash', { command: 'sleep 600; echo done', run_in_background: true }), ['no-sleep-wait']],
+  ['short pause after starting a server', bash('npm run dev > dev.log 2>&1 & sleep 2; curl -s localhost:3000'), []],
+  ['short pause in a loop', bash('for i in 1 2 3; do curl -sf localhost:3000 && break; sleep 5; done'), []],
+  ['fractional pause', bash('sleep 0.5'), []],
+  ['sleep line in a heredoc (false match)', bash("cat > retry.sh <<'EOF'\nsleep 30\nEOF"), ['no-sleep-wait']],
+  ['sleep inside a quoted search pattern (false match)', bash('grep -rn "retry\\|sleep 10 && echo" logs/'), ['no-sleep-wait']],
+  ['short sleep before a port ending in 0 (false match)', bash('sleep 2 & curl -s localhost:3000'), ['no-sleep-wait']],
   // Command globs match each segment independently, including text in a here-document.
   ['setsid fork with an explicit wait (warns once)', bash('setsid --fork --wait worker'), ['detached-bash']],
   ['documenting a detached launch (warns once)', bash("cat <<'EOF' > notes.md\nsetsid nohup worker &\nEOF"), ['detached-bash']],
@@ -169,6 +183,32 @@ describe('built-in hints: which hints each call triggers', () => {
 
     turn = 2
     expect(await run('tool-3')).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } })
+  })
+
+  it('no-sleep-wait refuses the first long sleep of each turn', async () => {
+    let turn = 1
+    const hook = createHintsHook(allBuiltinHints, () => turn)
+    const call = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'sleep 120; gh pr checks 42' } } as HookInput
+    const run = (id: string) => hook(call, id, { signal: new AbortController().signal })
+
+    const first = await run('tool-1')
+    expect(first).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } })
+    expect(JSON.stringify(first)).toContain('schedule_resume')
+    expect(await run('tool-2')).toEqual({})
+
+    turn = 2
+    expect(await run('tool-3')).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } })
+  })
+
+  it('no-sleep-wait tells the agent to rerun a call that does not wait, and the rerun runs', async () => {
+    const hook = createHintsHook(allBuiltinHints, () => 1)
+    const call = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: "cat > retry.sh <<'EOF'\nsleep 30\nEOF" } } as HookInput
+    const run = (id: string) => hook(call, id, { signal: new AbortController().signal })
+
+    const first = await run('tool-1')
+    expect(first).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } })
+    expect(JSON.stringify(first)).toContain('run the same command again')
+    expect(await run('tool-2')).toEqual({})
   })
 
   it('pkill-f-self-match refuses the first pkill -f call of each turn', async () => {

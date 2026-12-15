@@ -19,9 +19,9 @@
  * same connection (`use`): the download watcher today. Each rider is handed
  * every connection the watch makes, to subscribe to its events and set what it
  * needs on it, and never closes it. The watch itself sends nothing after the
- * start, except a probe after a browser call failed: a command could count as
- * activity to a provider that times out idle sessions, and an idle socket
- * costs nothing.
+ * start, except a probe after a browser call failed and one before a session
+ * attaches to the browser already open: a command could count as activity to
+ * a provider that times out idle sessions, and an idle socket costs nothing.
  */
 import type { CdpConnection, CdpEvent } from './login-cdp'
 

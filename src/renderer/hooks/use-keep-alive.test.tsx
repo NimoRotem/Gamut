@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   apiFetch: vi.fn(),
@@ -16,6 +16,7 @@ describe('useKeepAlive', () => {
   beforeEach(() => {
     visibilityState = 'visible'
     vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibilityState)
+    mocks.apiFetch.mockClear()
     mocks.apiFetch.mockResolvedValue(new Response(null, { status: 200 }))
   })
 
@@ -43,5 +44,16 @@ describe('useKeepAlive', () => {
     unmount()
     act(() => document.dispatchEvent(new Event('visibilitychange')))
     expect(mocks.apiFetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('pings again before the shortest auto-sleep timeout (1 minute) runs out', () => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const { unmount } = renderHook(() => useKeepAlive('agent-a'))
+
+    vi.advanceTimersByTime(60_000 - 1)
+
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(2)
+    unmount()
   })
 })

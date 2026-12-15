@@ -8,6 +8,7 @@ import {
   browserAccountSessions,
   browserAccounts,
   scheduledTasks,
+  sessionWaits,
   notifications,
   sessionUnreadMarks,
   agentSessions,
@@ -87,6 +88,7 @@ function factoryResetTables(): SQLiteTable[] { return [
   // personal Todo board items (they point at agents and sessions)
   todos,
   scheduledTasks,
+  sessionWaits,
   // Provider-owned child tables precede their installation parent.
   ...agentIntegrationRegistry.storageTables(),
   integrationDeliveries,

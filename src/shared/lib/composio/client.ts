@@ -284,7 +284,7 @@ export async function getOrCreateAuthConfig(
 
 export interface ComposioConnection {
   id: string
-  status: 'ACTIVE' | 'INITIATED' | 'INITIALIZING' | 'FAILED' | 'EXPIRED' | 'INACTIVE'
+  status: 'ACTIVE' | 'INITIATED' | 'INITIALIZING' | 'FAILED' | 'EXPIRED' | 'INACTIVE' | 'REVOKED'
   toolkitSlug?: string
   createdAt?: string
   /** The provider-side name Composio fills in for some toolkits, e.g. a Slack user and workspace. */

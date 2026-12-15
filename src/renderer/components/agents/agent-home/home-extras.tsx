@@ -6,6 +6,7 @@ import { useFilePreview } from '@renderer/context/file-preview-context'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@renderer/components/ui/collapsible'
 import { HomeDefaultModel } from './home-default-model'
 import { HomeRetention } from './home-retention'
+import { HomeLaunchPolicies } from './home-launch-policies'
 import { HOME_SECTION_HEADER_CLASS, useHomeCardLook } from './home-collapsible'
 
 interface HomeExtrasProps {
@@ -23,7 +24,7 @@ export function HomeExtras({ agentSlug, onOpenSettings, className }: HomeExtrasP
   // Tucked behind a "Show more" toggle ("Show less" once open), closed until opened. Inside
   // are two cards, spaced like any other pair in the column. Neither has
   // vertical padding of its own: that would stack onto its first and last
-  // rows and make them read taller than the rest. The three per-agent picker
+  // rows and make them read taller than the rest. The per-agent picker
   // rows are a standalone group at one height; the navigation rows are one
   // uniform height too, flush with their card, which clips them to its
   // rounded corners so the focus ring stays inside.
@@ -33,6 +34,7 @@ export function HomeExtras({ agentSlug, onOpenSettings, className }: HomeExtrasP
         <div className="divide-y divide-border/50">
           <HomeDefaultModel agentSlug={agentSlug} />
           <HomeRetention agentSlug={agentSlug} />
+          <HomeLaunchPolicies agentSlug={agentSlug} />
         </div>
       </div>
       <div className={cn('overflow-hidden', look.card, !look.grouped && className)}>

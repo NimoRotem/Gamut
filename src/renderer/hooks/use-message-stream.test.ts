@@ -1904,16 +1904,21 @@ describe('useMessageStream', () => {
     expect(result.current.browserActive).toBe(false)
   })
 
-  it('refreshes the open session when a wake is scheduled during its first detail read', async () => {
+  const wait = { waitId: 'wait-1', agentSlug: 'helper', sessionId: 'child', openedAt: '2026-12-07T22:33:00Z' }
+  it.each([
+    { change: 'a wake is scheduled', before: {}, after: { pendingWakeTaskId: 'wake-1', pendingWakeAt: '2026-12-07T22:33:00Z' } },
+    { change: 'a wait opens', before: { waitingOn: [] }, after: { waitingOn: [wait] } },
+    { change: 'a wait closes', before: { waitingOn: [wait] }, after: { waitingOn: [] } },
+  ])('refreshes the open session when $change during its first detail read', async ({ before, after }) => {
     const { useMessageStream } = await getHookModule()
     const wrapper = createWrapper()
     const lists = seedSessionLists(wrapper.queryClient, false)
-    const beforeWake = { id: 'session-1' }
-    const afterWake = { ...beforeWake, pendingWakeTaskId: 'wake-1', pendingWakeAt: '2026-12-07T22:33:00Z' }
-    let finishOldRead!: (session: typeof beforeWake) => void
+    const beforeChange = { id: 'session-1', ...before }
+    const afterChange = { id: 'session-1', ...after }
+    let finishOldRead!: (session: typeof beforeChange) => void
     const readDetail = vi.fn()
       .mockImplementationOnce(() => new Promise(resolve => { finishOldRead = resolve }))
-      .mockResolvedValue(afterWake)
+      .mockResolvedValue(afterChange)
     const detail = ['session', 'session-1', 'agent-1']
     renderHook(() => {
       useMessageStream('session-1', 'agent-1')
@@ -1924,9 +1929,9 @@ describe('useMessageStream', () => {
     await act(async () => {
       MockEventSource.instances[0].simulateMessage({ type: 'session_updated' })
     })
-    await act(async () => { finishOldRead(beforeWake) })
+    await act(async () => { finishOldRead(beforeChange) })
 
-    expect(wrapper.queryClient.getQueryData(detail)).toEqual(afterWake)
+    expect(wrapper.queryClient.getQueryData(detail)).toEqual(afterChange)
     expect(lists.invalidated(lists.own)).toBe(false)
     expect(lists.invalidated(lists.other)).toBe(false)
   })
@@ -2920,6 +2925,87 @@ describe('useMessageStream', () => {
       ])
     })
 
+    it('updates a known writer’s last message in place, including on a repeated echo', async () => {
+      const { useMessageStream } = await getHookModule()
+      const wrapper = createWrapper()
+      const detail = ['session', 'known-writer', 'agent-1']
+      const before = { id: 'known-writer', participants: [{ id: 'u1', name: 'Sam', lastMessageId: 'older', lastWroteAt: '2026-12-08T10:00:00.000Z' }, { id: 'u2' }] }
+      const readDetail = vi.fn().mockResolvedValue(before)
+      renderHook(() => {
+        useMessageStream('known-writer', 'agent-1')
+        return useQuery({ queryKey: detail, queryFn: readDetail })
+      }, { wrapper })
+      await vi.waitFor(() => expect(wrapper.queryClient.getQueryData(detail)).toEqual(before))
+      const es = MockEventSource.instances[MockEventSource.instances.length - 1]
+      const event = { type: 'user_message', uuid: 'newer', content: 'Hello', sender: { id: 'u1' }, wroteAt: '2026-12-08T10:01:00.000Z' }
+      act(() => es.simulateMessage(event))
+      const patched = wrapper.queryClient.getQueryData(detail)
+      expect(patched).toEqual({ ...before, participants: [
+        { ...before.participants[0], lastMessageId: 'newer', lastWroteAt: event.wroteAt }, before.participants[1],
+      ] })
+      act(() => es.simulateMessage(event))
+      // A delayed echo and a lower ID at the same millisecond both lose the SQL tie-break.
+      act(() => es.simulateMessage({ ...event, uuid: 'older', wroteAt: '2026-12-08T10:00:00.000Z' }))
+      act(() => es.simulateMessage({ ...event, uuid: 'lower' }))
+      expect(wrapper.queryClient.getQueryData(detail)).toBe(patched)
+      act(() => es.simulateMessage({ ...event, uuid: 'winner' }))
+      expect(wrapper.queryClient.getQueryData(detail)).toMatchObject({
+        participants: [{ lastMessageId: 'winner', lastWroteAt: event.wroteAt }, before.participants[1]],
+      })
+      expect(readDetail).toHaveBeenCalledTimes(1)
+
+      // An older server has no authoritative timestamp.
+      act(() => es.simulateMessage({ ...event, uuid: 'unknown', wroteAt: undefined }))
+      await vi.waitFor(() => expect(readDetail).toHaveBeenCalledTimes(2))
+    })
+
+    it('rereads the session when a teammate writes, so who took part and when is current', async () => {
+      const { useMessageStream } = await getHookModule()
+      const wrapper = createWrapper()
+      const before = { id: 'peer-roster', participants: [{ id: 'u1', lastWroteAt: '2026-12-08T10:00:00Z' }] }
+      const after = { id: 'peer-roster', participants: [{ id: 'u2', lastWroteAt: '2026-12-08T10:05:00Z' }, ...before.participants] }
+      const readDetail = vi.fn().mockResolvedValueOnce(before).mockResolvedValue(after)
+      const detail = ['session', 'peer-roster', 'agent-1']
+      renderHook(() => {
+        useMessageStream('peer-roster', 'agent-1')
+        return useQuery({ queryKey: detail, queryFn: readDetail })
+      }, { wrapper })
+      await vi.waitFor(() => expect(wrapper.queryClient.getQueryData(detail)).toEqual(before))
+      const es = MockEventSource.instances[MockEventSource.instances.length - 1]
+
+      await act(async () => {
+        es.simulateMessage({ type: 'connected', isActive: true })
+        es.simulateMessage({ type: 'user_message', uuid: 'peer-uuid-9', content: 'Hello', sender: { id: 'u2', name: 'Alice' } })
+      })
+
+      await vi.waitFor(() => expect(wrapper.queryClient.getQueryData(detail)).toEqual(after))
+    })
+
+    it('does not reread the session for a message no person sent (an integration, the host)', async () => {
+      const { useMessageStream } = await getHookModule()
+      const wrapper = createWrapper()
+      const readDetail = vi.fn().mockResolvedValue({ id: 'peer-no-sender' })
+      const readMessages = vi.fn().mockResolvedValue([])
+      const detail = ['session', 'peer-no-sender', 'agent-1']
+      renderHook(() => {
+        useMessageStream('peer-no-sender', 'agent-1')
+        useQuery({ queryKey: ['messages', 'peer-no-sender'], queryFn: readMessages })
+        return useQuery({ queryKey: detail, queryFn: readDetail })
+      }, { wrapper })
+      await vi.waitFor(() => expect(readDetail).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() => expect(readMessages).toHaveBeenCalledTimes(1))
+      const es = MockEventSource.instances[MockEventSource.instances.length - 1]
+
+      await act(async () => {
+        es.simulateMessage({ type: 'connected', isActive: true })
+        es.simulateMessage({ type: 'user_message', uuid: 'slack-uuid-1', content: 'From Slack' })
+      })
+
+      // The event was handled (the thread refetched), and the session read was left alone.
+      await vi.waitFor(() => expect(readMessages.mock.calls.length).toBeGreaterThan(1))
+      expect(readDetail).toHaveBeenCalledTimes(1)
+    })
+
     it('accumulates multiple peer messages and dedupes by uuid', async () => {
       const { result, es } = await setupHook('peer-s2')
 
@@ -2943,18 +3029,19 @@ describe('useMessageStream', () => {
       expect(result.current.peerUserMessages).toEqual([])
     })
 
-    it('clears the typing indicator when the peer message arrives', async () => {
+    it('takes only the sender out of the typing list when their message arrives', async () => {
       const { result, es } = await setupHook('peer-s4')
 
       act(() => {
         es.simulateMessage({ type: 'user_typing', sender: { id: 'u2', name: 'Alice' } })
+        es.simulateMessage({ type: 'user_typing', sender: { id: 'u3', name: 'Bo' } })
       })
-      expect(result.current.typingUser).toEqual({ id: 'u2', name: 'Alice' })
+      expect(result.current.typingUsers).toEqual([{ id: 'u2', name: 'Alice' }, { id: 'u3', name: 'Bo' }])
 
       act(() => {
         es.simulateMessage({ type: 'user_message', uuid: 'p1', content: 'done typing', sender: { id: 'u2', name: 'Alice' } })
       })
-      expect(result.current.typingUser).toBeNull()
+      expect(result.current.typingUsers).toEqual([{ id: 'u3', name: 'Bo' }])
     })
 
     it('preserves peer messages across unrelated stream events', async () => {
@@ -4145,23 +4232,97 @@ describe('useMessageStream — extended thinking blocks', () => {
 
 
 describe('typing leases', () => {
-  it('keeps the latest photo and typing event alive for a full five seconds, then cleans up on unmount', async () => {
+  const ada = { id: 'u2', name: 'Ada' }
+  const bo = { id: 'u3', name: 'Bo' }
+
+  it('keeps the latest photo and typing event alive for a full five seconds', async () => {
     const { useMessageStream } = await getHookModule()
     vi.useFakeTimers()
     try {
       const { result, unmount } = renderHook(() => useMessageStream('typing-session', 'agent-1'), { wrapper: createWrapper() })
       const es = MockEventSource.instances[0]
-      act(() => es.simulateMessage({ type: 'user_typing', sender: { id: 'u2', name: 'Ada', image: 'https://example.com/ada.png' } }))
+      act(() => es.simulateMessage({ type: 'user_typing', sender: { ...ada, image: 'https://example.com/ada.png' } }))
       act(() => vi.advanceTimersByTime(3000))
-      act(() => es.simulateMessage({ type: 'user_typing', sender: { id: 'u2', name: 'Ada', image: 'https://example.com/new.png' } }))
+      act(() => es.simulateMessage({ type: 'user_typing', sender: { ...ada, image: 'https://example.com/new.png' } }))
       act(() => vi.advanceTimersByTime(2500))
-      expect(result.current.typingUser?.image).toBe('https://example.com/new.png')
+      expect(result.current.typingUsers).toEqual([{ ...ada, image: 'https://example.com/new.png' }])
       act(() => vi.advanceTimersByTime(2500))
-      expect(result.current.typingUser).toBeNull()
-      act(() => es.simulateMessage({ type: 'user_typing', sender: { id: 'u2', name: 'Ada' } }))
+      expect(result.current.typingUsers).toEqual([])
       unmount()
-      const remounted = renderHook(() => useMessageStream('typing-session', 'agent-1'), { wrapper: createWrapper() })
-      expect(remounted.result.current.typingUser).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps two people typing at once, in the order they started, each expiring five seconds after their own last event', async () => {
+    const { useMessageStream } = await getHookModule()
+    vi.useFakeTimers()
+    try {
+      const { result, unmount } = renderHook(() => useMessageStream('typing-two', 'agent-1'), { wrapper: createWrapper() })
+      const es = MockEventSource.instances[0]
+      act(() => es.simulateMessage({ type: 'user_typing', sender: ada }))
+      act(() => vi.advanceTimersByTime(2000))
+      act(() => es.simulateMessage({ type: 'user_typing', sender: bo }))
+      expect(result.current.typingUsers).toEqual([ada, bo])
+
+      // Bo's later events neither move Bo ahead of Ada nor extend Ada's five
+      // seconds, and change nothing a reader would have to draw again.
+      const listed = result.current.typingUsers
+      act(() => vi.advanceTimersByTime(2000))
+      act(() => es.simulateMessage({ type: 'user_typing', sender: bo }))
+      expect(result.current.typingUsers).toBe(listed)
+      act(() => vi.advanceTimersByTime(1000))
+      expect(result.current.typingUsers).toEqual([bo])
+
+      // Bo's five seconds run from Bo's own last event.
+      act(() => vi.advanceTimersByTime(3999))
+      expect(result.current.typingUsers).toEqual([bo])
+      act(() => vi.advanceTimersByTime(1))
+      expect(result.current.typingUsers).toEqual([])
+      unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    ['session_active', { type: 'session_active' }],
+    ['session_idle', { type: 'session_idle' }],
+    ['session_waiting_background', { type: 'session_waiting_background' }],
+    ['session_error', { type: 'session_error', error: 'boom' }],
+  ])('keeps the people typing through %s: the agent\'s turn says nothing about them', async (_name, event) => {
+    const { useMessageStream } = await getHookModule()
+    const { result, unmount } = renderHook(() => useMessageStream('typing-through-turn', 'agent-1'), { wrapper: createWrapper() })
+    const es = MockEventSource.instances[0]
+    act(() => {
+      es.simulateMessage({ type: 'connected', isActive: true })
+      es.simulateMessage({ type: 'user_typing', sender: ada })
+      es.simulateMessage({ type: 'user_typing', sender: bo })
+    })
+    act(() => es.simulateMessage(event))
+    expect(result.current.typingUsers).toEqual([ada, bo])
+    unmount()
+  })
+
+  it('forgets everyone and leaves no timer when the stream closes', async () => {
+    const { useMessageStream } = await getHookModule()
+    vi.useFakeTimers()
+    try {
+      const { unmount } = renderHook(() => useMessageStream('typing-close', 'agent-1'), { wrapper: createWrapper() })
+      const es = MockEventSource.instances[0]
+      const timersBeforeTyping = vi.getTimerCount()
+      act(() => {
+        es.simulateMessage({ type: 'user_typing', sender: ada })
+        es.simulateMessage({ type: 'user_typing', sender: bo })
+      })
+      expect(vi.getTimerCount()).toBe(timersBeforeTyping + 2)
+      // Ada's message takes her out of the list, and her timer with her.
+      act(() => es.simulateMessage({ type: 'user_message', uuid: 'p1', content: 'sent', sender: ada }))
+      unmount()
+      expect(vi.getTimerCount()).toBeLessThanOrEqual(timersBeforeTyping)
+
+      const remounted = renderHook(() => useMessageStream('typing-close', 'agent-1'), { wrapper: createWrapper() })
+      expect(remounted.result.current.typingUsers).toEqual([])
       remounted.unmount()
     } finally {
       vi.useRealTimers()

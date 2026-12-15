@@ -3,6 +3,7 @@ import { sqliteTable, text, integer, real, uniqueIndex, index, check, primaryKey
 import { AGENT_INTEGRATION_PROVIDERS } from '@shared/lib/agent-integrations/provider-types'
 import { NOTIFICATION_TYPES } from '@shared/lib/notifications/notification-filters'
 import { DEFAULT_PERSON_COLOR, PERSON_COLORS } from '@shared/lib/person-color'
+import type { SlackThreadEntry } from '@shared/lib/chat-integrations/slack-thread-state-schema'
 
 // =============================================================================
 // Better Auth tables (user, session, account, verification)
@@ -59,6 +60,8 @@ export const llmConnections = sqliteTable('llm_connections', {
   modelOverrides: text('model_overrides').notNull().default('[]'),
   browserModel: text('browser_model'),
   dashboardModel: text('dashboard_model'),
+  // JSON (storedAutoModelsSchema): the models "Auto" picks from, where they differ from the provider's defaults.
+  autoModels: text('auto_models'),
   generation: integer('generation').notNull().default(0),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
   updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
@@ -570,6 +573,23 @@ export const scheduledTasks = sqliteTable('scheduled_tasks', {
   agentStatusIdx: index('scheduled_tasks_agent_slug_status_idx').on(table.agentSlug, table.status),
 }))
 
+// Session waits - one row per wait a session holds: here, an agent's session
+// waiting on a session it invoked. Deleted when the wait resolves, so there is
+// no status column. Keys are `session:<agentSlug>/<sessionId>`.
+export const sessionWaits = sqliteTable('session_waits', {
+  id: text('id').primaryKey(),
+  kind: text('kind', { enum: ['agent-session'] }).notNull(),
+  waiterKey: text('waiter_key').notNull(),
+  onKey: text('on_key').notNull(),
+  // Validated on read (session-waits/session-wait-schema.ts).
+  data: text('data', { mode: 'json' }).$type<unknown>().notNull(),
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+}, (table) => ({
+  // Reads by waiter use the edge index, which starts with the waiter key.
+  byOn: index('session_waits_on_idx').on(table.kind, table.onKey),
+  oneEdge: uniqueIndex('session_waits_edge_unique').on(table.waiterKey, table.kind, table.onKey),
+}))
+
 // Notifications - user notifications for session events
 export const notifications = sqliteTable('notifications', {
   id: text('id').primaryKey(),
@@ -773,6 +793,20 @@ export const remoteMcpServers = sqliteTable('remote_mcp_servers', {
   oauthClientId: text('oauth_client_id'),
   oauthClientSecret: text('oauth_client_secret'),
   oauthResource: text('oauth_resource'),
+  /** How the client authenticates at the token endpoint; null means the secret, if any, goes in the body. */
+  oauthTokenAuthMethod: text('oauth_token_auth_method', { enum: ['client_secret_basic', 'client_secret_post', 'none'] }),
+  oauthRevocationEndpoint: text('oauth_revocation_endpoint'),
+  oauthRevocationAuthMethod: text('oauth_revocation_auth_method', { enum: ['client_secret_basic', 'client_secret_post', 'none'] }),
+  /** The authorization server the client registration and grant belong to. */
+  oauthIssuer: text('oauth_issuer'),
+  /** The latest sign-in started for this server; only its callback may replace the grant. */
+  oauthPendingFlowId: text('oauth_pending_flow_id'),
+  /** Scopes the server demanded with 403 insufficient_scope (step-up), granted or not; every reconnect asks for them too. */
+  oauthStepUpScope: text('oauth_step_up_scope'),
+  /** Scopes the last completed authorization asked for, without offline_access. */
+  oauthRequestedScope: text('oauth_requested_scope'),
+  /** Scopes the token was granted: the token response's `scope`, else what was requested (RFC 6749 §5.1). */
+  oauthGrantedScope: text('oauth_granted_scope'),
 
   // Server metadata (cached from discovery)
   toolsJson: text('tools_json'),
@@ -811,6 +845,9 @@ export const mcpAuditLog = sqliteTable('mcp_audit_log', {
   ruleVersionId: text('rule_version_id'), // proxy rule version that allowed the request
   ruleOutcomes: text('rule_outcomes'), // JSON RuleEvaluation[] for every rule that ran
   decidedByUserId: text('decided_by_user_id'), // as on proxy_audit_log
+  // What made the call: the agent's own tool call, a script it ran, or a
+  // dashboard or widget. Null when the request did not say, and on older rows.
+  calledFrom: text('called_from', { enum: ['tool', 'script', 'artifact'] }),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 }, (table) => ({
   agentSlugCreatedAtIdx: index('mcp_audit_log_agent_slug_created_at_idx').on(table.agentSlug, table.createdAt),
@@ -973,6 +1010,11 @@ export const messageAuthor = sqliteTable('message_author', {
 }, (table) => ({
   pk: primaryKey({ columns: [table.agentSlug, table.sessionId, table.id] }),
   sessionIdx: index('message_author_session_idx').on(table.sessionId),
+  // A roster groups by writer, then seeks the last message at that writer's latest timestamp.
+  writerLatestIdx: index('message_author_writer_latest_idx').on(
+    table.agentSlug, table.sessionId, table.userId, table.authorAgentSlug,
+    sql`${table.createdAt} desc`, sql`${table.id} desc`,
+  ),
   // A retried integration delivery can move to a replacement session.
   integrationDelivery: uniqueIndex('message_author_integration_delivery_idx').on(table.id).where(sql`${table.integrationId} is not null`),
   authorCheck: check('message_author_author_check', sql`
@@ -1032,8 +1074,9 @@ export const mcpToolPolicies = sqliteTable('mcp_tool_policies', {
   mcpToolUnique: uniqueIndex('mcp_tool_policies_unique').on(table.mcpId, table.toolName),
 }))
 
-// Proxy rules - JS predicates that can move a request the scope/tool policy
-// sends to review to allow. A rule targets one connected account (kind 'api')
+// Proxy rules - JS predicates, or prompts for the decision model, that can move
+// a request the scope/tool policy sends to review to allow, or hold one it
+// allows for review. A rule targets one connected account (kind 'api')
 // or one remote MCP server (kind 'mcp'), optionally only one agent's calls.
 // Deleting a rule is soft so audit rows keep resolving its versions.
 export const proxyRules = sqliteTable('proxy_rules', {
@@ -1064,9 +1107,10 @@ export const proxyRuleVersions = sqliteTable('proxy_rule_versions', {
   name: text('name').notNull(), // short label, written with the restatement
   effect: text('effect', { enum: ['allow', 'require'] }).notNull(), // allow: can lift review; require: can force it
   description: text('description').notNull(), // the request the rule was written from
-  restatement: text('restatement').notNull(), // what the code does, written from the code alone
+  restatement: text('restatement').notNull(), // what the rule does, written from its code or prompt alone
   patterns: text('patterns').notNull(), // JSON string[]: 'METHOD /path' (api) or tool-name globs (mcp)
-  code: text('code').notNull(),
+  code: text('code').notNull(), // empty when the rule has a prompt
+  prompt: text('prompt'), // set when the decision model judges the request instead of code
   tests: text('tests').notNull(), // JSON RuleTestCase[]
   warnings: text('warnings').notNull(), // JSON string[]
   toolSchemaHash: text('tool_schema_hash'), // mcp: hash of matched tools' input schemas at authoring time
@@ -1257,7 +1301,7 @@ export const slackThreadState = sqliteTable('slack_thread_state', {
   integrationId: text('integration_id').primaryKey()
     .references(() => chatIntegrations.id, { onDelete: 'cascade' }),
   botUserId: text('bot_user_id').notNull(),
-  activeThreads: text('active_threads', { mode: 'json' }).$type<string[]>().notNull(),
+  activeThreads: text('active_threads', { mode: 'json' }).$type<SlackThreadEntry[]>().notNull(),
 })
 
 export const chatIntegrationAccess = sqliteTable('chat_integration_access', {
@@ -1407,6 +1451,7 @@ export type AgentBrowserAccount = typeof agentBrowserAccounts.$inferSelect
 export type BrowserAccountSession = typeof browserAccountSessions.$inferSelect
 export type ScheduledTask = typeof scheduledTasks.$inferSelect
 export type NewScheduledTask = typeof scheduledTasks.$inferInsert
+export type SessionWaitRow = typeof sessionWaits.$inferSelect
 export type Notification = typeof notifications.$inferSelect
 export type NewNotification = typeof notifications.$inferInsert
 export type ProxyToken = typeof proxyTokens.$inferSelect

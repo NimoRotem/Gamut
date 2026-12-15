@@ -20,7 +20,9 @@ const rel = (filePath: string) => path.relative(testDir, filePath)
 
 beforeEach(async () => {
   testDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'jsonl-files-test-'))
-  files = new LocalFileOps(() => testDir)
+  // By path: these tests count and interrupt reads by wrapping Node's own `fs.promises.open`, which the
+  // confined opens do not go through. What they pin is the line reader above `OpenFile`, the same on both.
+  files = new LocalFileOps(() => testDir, { confinement: 'path' })
 })
 
 afterEach(async () => {

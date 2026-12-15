@@ -38,6 +38,8 @@ export function makeSession(
     archivedAt: null,
     createdAt: now,
     updatedAt: now,
+    isActive: false,
+    isAwaitingInput: false,
     ...over,
   }
 }

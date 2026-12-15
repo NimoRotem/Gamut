@@ -83,9 +83,16 @@ describe('longContextWarningText', () => {
 })
 
 describe('webToolsWarning', () => {
-  it('warns for both when supportsWebSearch is false and no vendor is set', () => {
-    const w = webToolsWarning(CATALOG.find((m) => m.id === 'gpt-5.5'), false)!
-    expect(w).toMatch(/Web search and fetch aren.t available on this model/)
+  it.each([undefined, true])('warns only about search when native search is unavailable and supportsWebFetch is %s', (supportsWebFetch) => {
+    const model = { id: 'qwen4', label: 'Qwen4', supportedEfforts: STD, supportsWebSearch: false, supportsWebFetch }
+    expect(webToolsWarning(model, false)).toBe(
+      'Native web search isn’t available on this model. Choose a search provider in Settings → Web Search.',
+    )
+  })
+
+  it('warns about both tools when the catalog explicitly disables both', () => {
+    const w = webToolsWarning(getProviderCatalog('platform').find((m) => m.id === 'gemini-4-carbon'), false)!
+    expect(w).toMatch(/Native web search and fetch aren.t available on this model/)
     expect(w).toMatch(/Set a provider under Settings . Web Search to use them on any model/)
   })
 
@@ -101,7 +108,7 @@ describe('webToolsWarning', () => {
       false,
     )!
     expect(w).toMatch(/Native web fetch isn.t available/)
-    expect(w).toMatch(/Set a provider under Settings . Web Search to use fetch/)
+    expect(w).toMatch(/Choose a provider for page reading in Settings . Web Search/)
     expect(w).toMatch(/search still works/)
   })
 
@@ -571,11 +578,19 @@ describe('ModelFamilyList', () => {
     expect(onPick).not.toHaveBeenCalled()
   })
 
-  it('warns when a non-Claude model lacks web tools and no vendor is set, and not for Claude', () => {
-    const { rerender } = render(<ModelFamilyList catalog={CATALOG} value="gpt-5.5" onPick={vi.fn()} />)
-    expect(screen.getByTestId('model-no-websearch-warning')).toHaveTextContent(/search and fetch/)
+  it('warns only about native search for Qwen and clears the warning for Claude', () => {
+    const catalog = [...CATALOG, ...new QwenSubscriptionLlmProvider().getBuiltinCatalog()]
+    const { rerender } = render(
+      <ModelFamilyList catalog={catalog} value="qwen4-max-preview" onPick={vi.fn()} webProvider="native" />,
+    )
+    const warning = screen.getByTestId('model-no-websearch-warning')
+    expect(warning).toHaveTextContent(/Native web search/)
+    expect(warning).not.toHaveTextContent(/fetch/i)
 
-    rerender(<ModelFamilyList catalog={CATALOG} value="claude-opus-4-8" onPick={vi.fn()} />)
+    rerender(<ModelFamilyList catalog={catalog} value="qwen4-max-preview" onPick={vi.fn()} webProvider="exa" webFetchMode="native" />)
+    expect(screen.queryByTestId('model-no-websearch-warning')).not.toBeInTheDocument()
+
+    rerender(<ModelFamilyList catalog={catalog} value="claude-opus-4-8" onPick={vi.fn()} webProvider="native" />)
     expect(screen.queryByTestId('model-no-websearch-warning')).not.toBeInTheDocument()
   })
 

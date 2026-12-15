@@ -2,6 +2,7 @@ import { oauthCredentialSchema } from './oauth-schema'
 import { isReservedEnvVar } from '../container/reserved-env-vars'
 import { z } from 'zod'
 import { LLM_PROVIDER_IDS } from './provider-types'
+import { AUTO_MODEL, autoModelNames, autoModelsSchema, storedAutoModelsSchema } from './auto-model'
 import { catalogOverrideEntrySchema, isFamilyAlias, modelCatalogSchema, modelDefinitionSchema, type ModelDefinition, type CatalogOverrideEntry } from './model-catalog-schema'
 
 export const modelSelectionSchema = z.object({
@@ -96,6 +97,8 @@ export const connectionInputSchema = z
     modelOverrides: connectionModelOverridesSchema.optional(),
     browserModel: z.string().min(1).nullable().optional(),
     dashboardModel: z.string().min(1).nullable().optional(),
+    /** Left out, the saved ones stay. */
+    autoModels: storedAutoModelsSchema.optional(),
   })
   .strict()
 
@@ -168,6 +171,7 @@ export const connectionInfoSchema = z.object({
   defaultModel: z.string().nullable(),
   browserModel: z.string().nullable(),
   dashboardModel: z.string().nullable(),
+  autoModels: autoModelsSchema.optional(),
   baseUrl: z.string().optional(),
   apiFormat: apiFormatSchema.optional(),
   chatTokenLimitField: z.enum(['max_tokens', 'max_completion_tokens']).optional(),
@@ -180,16 +184,23 @@ export const connectionInfoSchema = z.object({
 export type ConnectionInfo = z.infer<typeof connectionInfoSchema>
 
 /** Shared by the renderer and execution surfaces. Catalogs are local data;
- * network/auth errors never mean that a model was deleted. */
+ * network/auth errors never mean that a model was deleted.
+ *
+ * "Auto" stays the selection's `model`; its `wireModel` is the connection's
+ * fallback tier. A caller that passes no `autoModels` does not accept Auto. */
 export function resolveSelection(
   selection: ModelSelection | null | undefined,
-  connections: readonly Pick<ConnectionInfo, 'id' | 'catalog'>[]
+  connections: readonly Pick<ConnectionInfo, 'id' | 'catalog' | 'autoModels'>[]
 ): (ModelSelection & { wireModel: string }) | null {
   if (!selection) return null
   const connection = connections.find((c) => c.id === selection.llmProviderId)
+  const name = selection.model === AUTO_MODEL
+    ? connection?.autoModels && autoModelNames(connection.autoModels, null)[0]
+    : selection.model
+  if (!name) return null
   const model =
-    connection?.catalog.find((m) => m.id === selection.model) ??
-    connection?.catalog.find((m) => m.isLatest && isFamilyAlias(m, selection.model))
+    connection?.catalog.find((m) => m.id === name) ??
+    connection?.catalog.find((m) => m.isLatest && isFamilyAlias(m, name))
   return model ? { ...selection, wireModel: model.id } : null
 }
 

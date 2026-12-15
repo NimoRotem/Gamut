@@ -290,10 +290,11 @@ describe('useComposerOptions default adoption', () => {
 })
 
 describe('useComposerOptions web provider', () => {
-  it('exposes the active webProvider from settings', () => {
-    state.settings = { ...LOADED_SETTINGS, webProvider: 'platform', webProviderIsDefault: true }
+  it('exposes provider search with native page reading', () => {
+    state.settings = { ...LOADED_SETTINGS, webProvider: 'platform', webProviderIsDefault: true, webFetchMode: 'native' }
     const { result } = render({ agentKey: 'a', agentDefaultsReady: true })
     expect(result.current.webProvider).toBe('platform')
+    expect(result.current.webFetchMode).toBe('native')
   })
 })
 

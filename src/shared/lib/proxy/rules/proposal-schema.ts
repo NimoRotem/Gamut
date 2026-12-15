@@ -22,12 +22,16 @@ export const ruleProposalSchema = z.object({
   appliesTo: z.enum(['agent', 'all_agents']),
   effect: z.enum(['allow', 'require']).default('allow'),
   description: z.string(),
-  /** Name and restatement are written from the code alone; the agent never
-   * sees or supplies them. */
+  /** Name and restatement are written from the code and prompt alone; the
+   * agent never sees or supplies them. */
   name: z.string().optional(),
   restatement: z.string(),
   patterns: z.array(z.string()),
-  code: z.string(),
+  /** The rule has code, a prompt, or both (the code picks which requests the model judges). */
+  code: z.string().optional(),
+  prompt: z.string().optional(),
+  /** With a prompt: the model that reads matching requests today. */
+  judgedBy: z.string().optional(),
   tests: z.array(z.object({
     name: z.string(),
     expect: z.boolean(),

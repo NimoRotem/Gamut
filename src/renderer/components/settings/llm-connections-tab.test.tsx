@@ -5,10 +5,17 @@ import userEvent from '@testing-library/user-event'
 
 const state = vi.hoisted(() => ({
   data: {} as Record<string, unknown>,
+  loading: false,
+  hash: '',
   mutate: vi.fn(),
+  autoModel: false,
 }))
+vi.mock('@tanstack/react-router', () => ({
+  useRouterState: ({ select }: { select: (router: { location: { hash: string } }) => unknown }) => select({ location: { hash: state.hash } }),
+}))
+vi.mock('@renderer/hooks/use-experiment', () => ({ useExperiment: () => state.autoModel }))
 vi.mock('@renderer/hooks/use-llm-connections', () => ({
-  useLlmConnections: () => ({ data: state.data }),
+  useLlmConnections: () => ({ data: state.loading ? undefined : state.data, isLoading: state.loading }),
   useConnectionMutation: () => ({ mutate: state.mutate, mutateAsync: state.mutate, isPending: false }),
 }))
 vi.mock('@renderer/hooks/use-settings', () => ({
@@ -19,7 +26,8 @@ vi.mock('@renderer/context/user-context', () => ({
   useUser: () => ({ isAdmin: true, isAuthMode: false }),
 }))
 vi.mock('./settings-model-select', () => ({
-  ProviderModelPickerPopover: () => null,
+  ProviderModelPickerPopover: ({ model, emptyLabel, onPick }: { model?: string; emptyLabel?: string; onPick: (model: string) => void }) =>
+    emptyLabel ? null : <button type="button" onClick={() => onPick('fable')}>{model ?? 'none'}</button>,
   SettingsModelSelect: ({ directApiOnly, model, llmProviderId, appDefault }: {
     directApiOnly?: boolean; model?: string; llmProviderId?: string
     appDefault?: { isOverride: boolean; onUseAppDefault: () => void; label?: string }
@@ -43,9 +51,13 @@ vi.mock('./subscription-sign-in', async (importOriginal) => ({
   ),
 }))
 import { LlmConnectionsTab } from './llm-connections-tab'
+import { selectAllMarkdownComposer } from '@renderer/components/messages/markdown-composer-editor'
 
 beforeEach(() => {
   vi.clearAllMocks()
+  state.loading = false
+  state.hash = ''
+  state.autoModel = false
   // Radix Select needs these in jsdom.
   HTMLElement.prototype.hasPointerCapture = () => false
   HTMLElement.prototype.scrollIntoView = () => {}
@@ -57,6 +69,17 @@ beforeEach(() => {
 })
 
 describe('global helper settings', () => {
+  it('focuses the requested default model row after the data arrives', () => {
+    state.loading = true
+    state.hash = 'default-model-for-agents'
+    const { rerender } = render(<LlmConnectionsTab />)
+    expect(screen.queryByText('Default model for agents')).not.toBeInTheDocument()
+
+    state.loading = false
+    rerender(<LlmConnectionsTab />)
+    expect(document.getElementById('default-model-for-agents')).toHaveFocus()
+  })
+
   it('does not claim inheritance without an app default', () => {
     state.data.defaultSelection = null
     render(<LlmConnectionsTab />)
@@ -178,5 +201,90 @@ describe('expired subscription sign-in', () => {
     expect(screen.getByTestId('sign-in')).toHaveTextContent('expired:me@x.ai')
     await userEvent.click(screen.getByRole('button', { name: 'Finish sign-in' }))
     expect(screen.getByTestId('sign-in')).toHaveTextContent('signed-in:me@x.ai')
+  })
+})
+
+describe('the models Auto picks from', () => {
+  const family = (name: string) => ({ id: `${name}-5`, label: name, family: name, isLatest: true, supportedEfforts: ['medium'] })
+  const edit = async (saved: { guidance?: string } = {}) => {
+    state.data.connections = [{
+      id: 'api', name: 'API', provider: 'anthropic', userId: null, supportsDirectApi: true, canManage: true, canDelete: false,
+      modelOverrides: ['haiku', 'sonnet', 'opus', 'fable'].map(family), browserModel: null, dashboardModel: null,
+      autoModels: { fast: 'haiku', balanced: 'sonnet', strongest: 'opus', fallback: 'balanced', ...saved },
+    }]
+    state.mutate.mockResolvedValue({ id: 'api' })
+    render(<LlmConnectionsTab />)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Actions for API' }))
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    return user
+  }
+  const savedBody = () => state.mutate.mock.calls.at(-1)![0].body
+
+  it('are part of the experiment', async () => {
+    await edit()
+    expect(screen.queryByTestId('connection-auto-models')).not.toBeInTheDocument()
+  })
+
+  it('show the provider’s own, and are sent only once one is changed', async () => {
+    state.autoModel = true
+    const user = await edit()
+    const tiers = screen.getByTestId('connection-auto-models')
+    expect([...tiers.querySelectorAll('button:not([role])')].map((b) => b.textContent)).toEqual(['haiku', 'sonnet', 'opus'])
+    expect(screen.getByTestId('connection-auto-fallback')).toHaveTextContent('Balanced')
+    expect(screen.queryByTestId('connection-auto-unavailable')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /^Save/ }))
+    expect(savedBody()).not.toHaveProperty('autoModels')
+
+    await user.click(screen.getByRole('button', { name: 'Actions for API' }))
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    await user.click(screen.getByRole('button', { name: 'opus' }))
+    await user.click(screen.getByTestId('connection-auto-fallback'))
+    await user.click(screen.getByRole('option', { name: 'Strongest' }))
+    await user.click(screen.getByRole('button', { name: /^Save/ }))
+    expect(savedBody().autoModels).toEqual({ fast: 'haiku', balanced: 'sonnet', strongest: 'fable', fallback: 'strongest' })
+  })
+
+  it('take the person’s guidance as Markdown, keep it through other changes, and clear it', async () => {
+    state.autoModel = true
+    const user = await edit({ guidance: '**Opus** for pricing.' })
+    const editor = () => screen.getByRole('textbox', { name: 'Your guidance' })
+    expect(editor().querySelector('strong')).toHaveTextContent('Opus')
+    expect(screen.getByTestId('connection-auto-guidance-count')).toHaveTextContent('21 / 1,000')
+    await user.click(screen.getByTestId('connection-auto-fallback'))
+    await user.click(screen.getByRole('option', { name: 'Strongest' }))
+    await user.click(screen.getByRole('button', { name: /^Save/ }))
+    expect(savedBody().autoModels).toEqual({ fast: 'haiku', balanced: 'sonnet', strongest: 'opus', fallback: 'strongest', guidance: '**Opus** for pricing.' })
+
+    await user.click(screen.getByRole('button', { name: 'Actions for API' }))
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    selectAllMarkdownComposer(editor())
+    await user.keyboard('{Backspace}')
+    await user.type(editor(), 'Haiku for **meals**')
+    expect(editor().querySelector('strong')).toHaveTextContent('meals')
+    await user.click(screen.getByRole('button', { name: /^Save/ }))
+    expect(savedBody().autoModels).toMatchObject({ fallback: 'balanced', guidance: 'Haiku for **meals**' })
+
+    await user.click(screen.getByRole('button', { name: 'Actions for API' }))
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    selectAllMarkdownComposer(editor())
+    await user.keyboard('{Backspace}')
+    await user.click(screen.getByRole('button', { name: /^Save/ }))
+    expect(savedBody().autoModels).toEqual({ fast: 'haiku', balanced: 'sonnet', strongest: 'opus', fallback: 'balanced' })
+  })
+
+  it('will not save guidance over the limit', async () => {
+    state.autoModel = true
+    await edit({ guidance: 'x'.repeat(1001) })
+    expect(screen.getByTestId('connection-auto-guidance-count')).toHaveTextContent('1,001 / 1,000')
+    expect(screen.getByTestId('connection-auto-guidance-count')).toHaveClass('text-destructive')
+    expect(screen.getByRole('button', { name: /^Save/ })).toBeDisabled()
+  })
+
+  it('say why Auto is missing when all three are one model', async () => {
+    state.autoModel = true
+    const user = await edit()
+    for (const name of ['haiku', 'sonnet', 'opus']) await user.click(screen.getByRole('button', { name }))
+    expect(screen.getByTestId('connection-auto-unavailable')).toHaveTextContent('at least two different models')
   })
 })

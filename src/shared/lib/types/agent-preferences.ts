@@ -19,6 +19,9 @@ export const agentPreferencesSchema = z.object({
 
 export type AgentPreferences = z.infer<typeof agentPreferencesSchema>
 
+/** As the API answers with them. For clients that know only models, an Auto default is given as the model it falls back to, and flagged. */
+export type AgentPreferencesResponse = AgentPreferences & { defaultModelAuto?: true }
+
 /**
  * PUT /api/agents/:id/preferences body: each field optional, `null` clears it
  * back to the app-wide default. Unknown keys are stripped.

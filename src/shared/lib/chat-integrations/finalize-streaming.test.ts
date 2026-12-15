@@ -86,6 +86,37 @@ describe('SlackConnector.finalizeStreamingMessage', () => {
     expect(mockUpdate).toHaveBeenCalledTimes(1)
     expect(mockPostMessage).toHaveBeenCalledTimes(2)
   })
+
+  it('throws when not connected, so the caller does not count the reply as sent', async () => {
+    ;(connector as any).app = undefined
+
+    await expect(connector.finalizeStreamingMessage('C123', '1000.001', 'reply')).rejects.toThrow('not connected')
+  })
+
+  it('throws when Slack refuses the edit, so the caller posts the reply anew', async () => {
+    mockUpdate.mockRejectedValue(new Error('An API error occurred: msg_too_long'))
+
+    await expect(connector.finalizeStreamingMessage('C123', '1000.001', 'reply')).rejects.toThrow('msg_too_long')
+  })
+
+  it('still posts the rest when the draft already shows the first chunk', async () => {
+    mockUpdate.mockRejectedValue(new Error('An API error occurred: no_change'))
+
+    await connector.finalizeStreamingMessage('C123', '1000.001', 'a'.repeat(7000) + '\n\n' + 'b'.repeat(7000))
+
+    expect(mockPostMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps an edit within chat.update text limit while the block holds the whole table', async () => {
+    const row = `| ${'x'.repeat(150)} | ${'y'.repeat(150)} |`
+    const table = ['| A | B |', '|---|---|', ...Array.from({ length: 20 }, () => row)].join('\n')
+
+    await connector.finalizeStreamingMessage('C123', '1000.001', table)
+
+    const { text, blocks } = mockUpdate.mock.calls[0][0]
+    expect(text.length).toBeLessThanOrEqual(4000)
+    expect(blocks[0].text).toBe(table)
+  })
 })
 
 // ── Telegram ───────────────────────────────────────────────────────────

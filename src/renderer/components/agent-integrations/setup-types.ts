@@ -10,6 +10,8 @@ export interface IntegrationSetupProps {
   initial?: Record<string, string>
   /** Replaces opening the new integration's page, for setup started from a session. */
   onIntegrationCreated?: (integrationId: string) => void
+  /** A setup left halfway: the form opens on it, at the step it stopped. */
+  integration?: PublicAgentIntegration
 }
 
 /**

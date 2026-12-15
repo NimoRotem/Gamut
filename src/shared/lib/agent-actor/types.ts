@@ -26,7 +26,7 @@ export type { SubagentRef } from './subagent-metadata'
  * (`live()`, `sessions.live()`): reads consumed together are taken together,
  * and a read → decide → write is one op, so no state changes between them.
  */
-import type { XAgentFileTransfer, XAgentRuntime } from '@shared/lib/proxy/x-agent-review'
+import type { XAgentReviewRequest } from '@shared/lib/proxy/x-agent-review'
 import type { AgentAvatar } from '@shared/lib/types/agent-avatar'
 import type {
   ContainerInfo,
@@ -190,6 +190,8 @@ export interface WidgetOps {
 export interface McpSessionOps {
   /** Open a session for `mcpId`: the id the client sends back. */
   open(mcpId: string, protocolVersion: string): Promise<string>
+  /** The session every plain HTTP call to `mcpId` shares, opened on first use. */
+  shared(mcpId: string, protocolVersion: string): Promise<string>
   /** The session `id` if it is this MCP's and still in use; reading it counts as use. */
   get(mcpId: string, id: string): Promise<McpProxySession | null>
   /** The upstream session `id` now speaks for (null: the upstream is stateless). */
@@ -475,8 +477,8 @@ export interface SessionOps {
   markActive(sessionId: string): Promise<void>
   /** `LiveSessions.markIdle` */
   markIdle(sessionId: string): Promise<void>
-  /** `client.stopTask` — stop one background task by its SDK task id. */
-  stopTask(sessionId: string, taskId: string): Promise<boolean>
+  /** Stop one background task or stop waiting on an invoked session. */
+  stopTask(sessionId: string, taskId: string): Promise<StopSessionTaskResult>
   /** The saved context, or an on-demand measurement from an already running process. */
   contextBreakdown(sessionId: string, refresh: boolean): Promise<SessionContext>
   /**
@@ -717,6 +719,8 @@ export interface DeliverRequest {
   requireStoredProvider?: boolean
   /** Cancel what the session waits on first, so the message starts a fresh turn. */
   cancelAwaiting?: boolean
+  /** Joining a running turn, the session's open asks and approvals stay open: a host notice is not an answer to them. */
+  keepOpenRequests?: boolean
   /** Hold the message while the session recovers from a runtime death; the recovery sends it. */
   coalesce?: boolean
   /** The `user_message` the session's viewers see, sent once it is known whether the message is queued. */
@@ -735,6 +739,8 @@ export type DeliverResult = (
 /** What a `user_message` echo shows besides the delivery's uuid and queued flag. */
 export interface UserMessageEcho {
   content: string
+  /** ISO timestamp from the human sender's message_author row. */
+  wroteAt?: string
   /** Who sent it, where several people share the agent. */
   sender?: { id: string; name: string; image?: string | null; avatarColor?: PersonColor }
   /** The integration card the message arrived with. */
@@ -760,6 +766,7 @@ export interface StartSessionRequest {
 }
 
 export interface StopSessionOptions {
+  /** A full stop also closes waits held by the session. */
   scope: 'turn' | 'all'
   /** Only a session that is running: an idle one is left alone (`skipped-idle`). */
   ifActive?: boolean
@@ -793,6 +800,8 @@ export interface StopSessionResult extends InterruptSessionResult {
   /** The turn stop became a full stop (`escalateUntracked`). */
   escalated: boolean
 }
+
+export type StopSessionTaskResult = 'stopped' | 'not-running' | 'not-stopped'
 
 export interface InputOps {
   // Open requests — the agent's own `AgentInputRequests` store, owned by the
@@ -875,16 +884,7 @@ export interface ReviewOps {
   request(details: ReviewRequest, options: { id: string; recheck?: boolean }): Promise<ReviewOutcome>
   /** `AgentReviews.requestXAgent` with this agent as the caller. */
   requestXAgent(
-    request: {
-      targetAgentSlug: string
-      targetAgentName: string
-      operation: 'list' | 'read' | 'invoke' | 'create'
-      preview?: string
-      fileTransfer?: XAgentFileTransfer
-      runtime?: XAgentRuntime
-      /** The session the call came from, when the request named one. */
-      callerSessionId?: string
-    },
+    request: XAgentReviewRequest,
     options: { id: string },
   ): Promise<ReviewOutcome>
   /** `AgentReviews.withdraw`: the caller is gone; close the card. */

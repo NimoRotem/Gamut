@@ -18,6 +18,8 @@ import { Copy, Check } from 'lucide-react'
 import { IMESSAGE_PHONE_E164, type ChatProvider } from '@shared/lib/chat-integrations/config-schema'
 import { SLACK_BOT_EVENTS, SLACK_BOT_SCOPES, slackAppManifest, type SlackAppIdentity } from '@shared/lib/chat-integrations/slack-manifest'
 import { useAgent } from '@renderer/hooks/use-agents'
+import { DEFAULT_PHONE_COUNTRY, formatPhoneNumber } from '@renderer/lib/phone-country'
+import { IMessagePhoneField, type IMessagePhoneValue } from './imessage-phone-field'
 import { slackAppIconStep } from './slack-app-appearance'
 import { slackAppIdentity, type SlackAppAgent } from './slack-app-identity'
 import { TelegramSetupForm } from './telegram-setup-form'
@@ -79,7 +81,6 @@ const PROVIDER_INFO: Record<ManualChatProvider, {
   imessage: {
     label: 'iMessage',
     fields: [
-      { key: 'phoneNumber', label: 'Your phone number', placeholder: '+15551234567', type: 'text' as const },
       { key: 'code', label: 'Setup code', placeholder: '6-digit code', type: 'text' as const },
     ],
   },
@@ -109,6 +110,7 @@ export function ChatSetupSteps({ agentSlug, provider, onClose, leading, agent, n
   const testCredentials = useTestAgentIntegrationCredentials()
 
   const [formData, setFormData] = useState<Record<string, string>>({})
+  const [phone, setPhone] = useState<IMessagePhoneValue>({ country: DEFAULT_PHONE_COUNTRY, nationalNumber: '' })
   const [behavior, setBehavior] = useState(DEFAULT_CHAT_SETUP_BEHAVIOR)
   const [testResult, setTestResult] = useState<{ valid: boolean; info?: string } | null>(null)
   const [slackSetupMode, setSlackSetupMode] = useState<'manifest' | 'manual'>('manifest')
@@ -181,7 +183,8 @@ export function ChatSetupSteps({ agentSlug, provider, onClose, leading, agent, n
       label: 'Enter the code',
       subtitle: 'Enter the phone number you texted from and the code you got back.',
       content: <>
-        {field('phoneNumber')}{field('code')}
+        <IMessagePhoneField value={phone} onChange={setPhone} disabled={readOnly} />
+        {field('code')}
         <IntegrationSetupNote>Codes expire after 15 minutes. Text <IntegrationSetupCode>/setup</IntegrationSetupCode> again for a new one.</IntegrationSetupNote>
       </>,
       fields: ['phoneNumber', 'code'],
@@ -260,9 +263,13 @@ export function ChatSetupSteps({ agentSlug, provider, onClose, leading, agent, n
     optionsStep,
   ]
 
+  const credentials = provider === 'imessage' ? {
+    ...formData, phoneNumber: formatPhoneNumber(phone.country, phone.nationalNumber),
+  } : formData
+
   // Returns an error message string when required fields are missing, else null.
   const validateRequired = (): string | null => {
-    const missingRequired = info.fields.some((f) => !f.optional && !formData[f.key]?.trim())
+    const missingRequired = steps.some(s => s.fields?.some(key => !credentials[key]?.trim()))
     if (!missingRequired) return null
     if (provider === 'slack') return 'Paste the app token and the bot token first.'
     return 'Enter your phone number and setup code first.'
@@ -276,7 +283,7 @@ export function ChatSetupSteps({ agentSlug, provider, onClose, leading, agent, n
       return
     }
     try {
-      const result = await testCredentials.mutateAsync({ provider, config: formData })
+      const result = await testCredentials.mutateAsync({ provider, config: credentials })
       const detail = provider === 'slack'
         ? `Workspace: ${result.team}`
         : `Connected: ${result.phoneNumber || 'OK'}`
@@ -289,13 +296,13 @@ export function ChatSetupSteps({ agentSlug, provider, onClose, leading, agent, n
   const handleCreate = async () => {
     const missing = validateRequired()
     if (missing) {
-      const emptyAt = steps.findIndex(s => s.fields?.some(key => !formData[key]?.trim()))
+      const emptyAt = steps.findIndex(s => s.fields?.some(key => !credentials[key]?.trim()))
       if (emptyAt >= 0) setStep(emptyAt)
       setTestResult({ valid: false, info: missing })
       return
     }
     try {
-      const config: Record<string, unknown> = { ...formData, ...(provider === 'slack' ? slackBehaviorConfig(behavior) : {}) }
+      const config: Record<string, unknown> = { ...credentials, ...(provider === 'slack' ? slackBehaviorConfig(behavior) : {}) }
       if (provider === 'imessage') {
         config.gatewayUrl = 'https://imsgw.com'
       }

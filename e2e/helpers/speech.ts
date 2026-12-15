@@ -31,8 +31,7 @@ export async function mockSpeech(page: Page, { supportsTts = true } = {}): Promi
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
-        configured: true,
-        supportsTts,
+        capabilities: { stt: true, tts: supportsTts, conversation: supportsTts ? 'chained' : null },
         voices: supportsTts ? [{ id: 'aura-2-thalia-en', label: 'Thalia', description: 'Clear, confident, energetic' }] : [],
         defaultVoice: supportsTts ? 'aura-2-thalia-en' : undefined,
       }),

@@ -19,6 +19,8 @@ export const RESERVED_ENV_VAR_KEYS: ReadonlySet<string> = new Set([
   // Proxy authentication
   'PROXY_BASE_URL',
   'PROXY_TOKEN',
+  // Set by the container itself (agent-container/src/mcp-proxy-env.ts)
+  'MCP_PROXY_BASE_URL',
   // Platform services (independent of the selected LLM provider)
   'PLATFORM_BASE_URL',
   'PLATFORM_AUTH_TOKEN',

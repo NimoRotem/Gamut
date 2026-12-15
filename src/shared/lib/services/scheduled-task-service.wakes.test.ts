@@ -18,6 +18,11 @@ vi.mock('../db', async () => {
   }
 })
 
+const mockLookAtCallee = vi.fn(async (..._args: unknown[]) => {})
+vi.mock('./x-agent/wait-notices', () => ({ lookAtCallee: (...args: unknown[]) => mockLookAtCallee(...args) }))
+
+import { backgroundSettled } from '@shared/lib/background'
+
 // Import after mocking
 import {
   cancelPendingWakeForSession,
@@ -30,6 +35,7 @@ import {
   listSessionIdsWithPendingWakes,
   cancelScheduledTask,
   markTaskExecuted,
+  markTaskFailed,
   getDueTasks,
 } from './scheduled-task-service'
 
@@ -484,6 +490,20 @@ describe('scheduled-task-service session wakes', () => {
 
       const regular = await getScheduledTask(regularId)
       expect(regular!.status).toBe('pending')
+    })
+  })
+
+  describe('a wake that will not fire', () => {
+    it('has a session waiting on its session look at it again, whether cancelled or failed', async () => {
+      mockLookAtCallee.mockClear()
+      const wake = () => createSessionWake({ agentSlug: 'test-agent', scheduleExpression: 'at now + 1 hour', note: 'n', sessionId: 'session-abc' })
+      await cancelScheduledTask((await wake()).taskId)
+      await markTaskFailed((await wake()).taskId, 'boom')
+      await backgroundSettled()
+      expect(mockLookAtCallee.mock.calls).toEqual([
+        [{ agentSlug: 'test-agent', sessionId: 'session-abc' }],
+        [{ agentSlug: 'test-agent', sessionId: 'session-abc' }],
+      ])
     })
   })
 

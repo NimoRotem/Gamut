@@ -18,6 +18,11 @@ Each scenario records, for one request:
   Sync calls (`sync.statSync`, …) and `fs.createReadStream` are counted too
   (not delayed), so moving work onto an API the shim cannot slow down still
   shows up as a count change.
+  Workspace file operations on macOS and Linux do not go through `fs`: they
+  are native calls on held folders (`src/shared/lib/workspace-confinement`).
+  They report each storage call to the shim themselves, under the name of the
+  `fs` call that does the same job, so a budget reads the same whichever kind
+  of call does the work. Budgets are recorded on Linux, as CI runs them.
 - **wall-clock** at `NFS_SIM_LATENCY_MS` (default 10) — catches serialised
   work that op counts cannot see (a `for … await` where a `Promise.all`
   belonged). Only enforced at the default latency; run with another value to

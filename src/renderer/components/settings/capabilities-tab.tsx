@@ -74,8 +74,9 @@ export function CapabilitiesTab() {
           />
         </SettingsCard>
         <p className="px-1 text-[11px] text-muted-foreground leading-relaxed">
-          Policies apply to every agent. Under Review, approving with &ldquo;Allow for this session&rdquo; stops
-          repeat prompts within that conversation. Changes take effect from each session&apos;s next message.
+          Policies apply to every agent unless its owners override them on the agent&apos;s home page. Under
+          Review, approving with &ldquo;Allow for this session&rdquo; stops repeat prompts within that
+          conversation. Changes take effect from each session&apos;s next message.
         </p>
       </SettingsSection>
 

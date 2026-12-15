@@ -20,6 +20,7 @@ import { getRequestListener } from '@hono/node-server'
 import { createServer, request as httpRequest, type ClientRequest } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { runInNewContext } from 'node:vm'
+import { DASHBOARD_KEEP_ALIVE_INTERVAL_MS } from '@shared/lib/dashboard-keep-alive'
 import { Readable, Writable } from 'node:stream'
 import { createHash } from 'node:crypto'
 import { WorkspaceFileError } from '@shared/lib/agent-actor'
@@ -220,10 +221,11 @@ vi.mock('../middleware/auth', () => ({
   getResolvedAgent: (c: any) => agentRegistry.get(c.get('agentId') ?? c.req.param('id')),
   getAuthorizedAgentRole: (c: any) => c.get('authorizedAgentRole') ?? null,
   getMeetingParticipant: () => mockMeetingParticipant.value,
-  // As the real one outside a signed-in workspace.
-  canUseAgent: async () => true,
+  // As the real one outside a signed-in workspace, unless a test says otherwise.
+  canUseAgent: async (...args: unknown[]) => (await mockCanUseAgent(...args)) ?? true,
 }))
 const mockMeetingParticipant = vi.hoisted(() => ({ value: null as unknown }))
+const mockCanUseAgent = vi.hoisted(() => vi.fn(async (..._args: unknown[]): Promise<boolean | undefined> => undefined))
 
 // Container host — a manager-shaped mock (slug as first argument) adapted into
 // the per-agent runtime shape the actor gets from containerHost.createRuntime(slug).
@@ -425,6 +427,18 @@ vi.mock('@shared/lib/db', () => ({
     update: () => ({ set: (...args: unknown[]) => mockDbUpdateSet(...args) }),
     transaction: (cb: (...a: unknown[]) => unknown) => mockTransaction(cb),
   },
+}))
+
+// The session waits live in a table this file's database does not have.
+vi.mock('@shared/lib/services/x-agent/wait-notices', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@shared/lib/services/x-agent/wait-notices')>(),
+  recheckWaiter: vi.fn(async () => {}),
+  closeWaitsOf: vi.fn(async () => {}),
+  stopWaitsOf: vi.fn(async () => false),
+}))
+vi.mock('@shared/lib/session-waits', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@shared/lib/session-waits')>(),
+  sessionWaits: { heldBy: vi.fn(async () => []), touching: vi.fn(async () => []), all: vi.fn(async () => []), deleteHeldBy: vi.fn(async () => {}) },
 }))
 
 vi.mock('@shared/lib/db/schema', () => ({
@@ -684,9 +698,11 @@ vi.mock('@shared/lib/services/webhook-trigger-service', () => ({
   listCancelledWebhookTriggers: vi.fn(() => Promise.resolve([])),
 }))
 
-const mockGetSessionParticipants = vi.hoisted(() => vi.fn(async (_agentSlug: string, _sessionIds: string[]) => new Map()))
+const mockGetSessionRosters = vi.hoisted(() => vi.fn(async (_agentSlug: string, _sessionIds: string[]): Promise<Map<string, { people: unknown[]; agents: unknown[] }>> => new Map()))
+const mockGetAgentsWaitingOnSessions = vi.hoisted(() => vi.fn(async (_agentSlug: string, _sessionIds: string[]): Promise<Map<string, unknown[]>> => new Map()))
 vi.mock('@shared/lib/services/session-participants-service', () => ({
-  getSessionParticipants: mockGetSessionParticipants,
+  getSessionRosters: mockGetSessionRosters,
+  getAgentsWaitingOnSessions: mockGetAgentsWaitingOnSessions,
 }))
 
 vi.mock('@shared/lib/services/notification-service', () => ({
@@ -957,6 +973,8 @@ import { notificationManager } from '@shared/lib/notifications/notification-mana
 import { appendMentions } from '@shared/lib/utils/mentions'
 import { appendComputerUseNote } from '@shared/lib/utils/computer-use-note'
 import { listSessions, listSessionsByIds, getSessionMessagesWithCompact, getSessionMessagesPage, getSessionMessagesDelta, getSessionSummary, sessionExists, sessionIsKnown, isSessionRegistered, deleteSession, getSession, getSessionWithMetadata, getSessionMetadata, updateSessionName, registerSession, readSessionMetadata, updateSessionMetadata } from '@shared/lib/services/session-service'
+import { sessionWaits } from '@shared/lib/session-waits'
+import { stopWaitsOf } from '@shared/lib/services/x-agent/wait-notices'
 import { createScheduledTask, getPendingWakeForSession, listCompletedOneTimeTasks, listPendingScheduledTasks, listPendingWakesByAgent, updateScheduleExpression } from '@shared/lib/services/scheduled-task-service'
 import { listArtifactsFromFilesystem } from '@shared/lib/services/artifact-service'
 import { scanArtifactsIn } from '@shared/lib/services/artifact-scan'
@@ -1006,6 +1024,10 @@ import { listWebhookTriggers } from '@shared/lib/services/webhook-trigger-servic
 import { runtimeCapabilities } from '@shared/lib/facts/capabilities'
 import { osOf } from '@shared/lib/facts/facts-schema'
 import { declareServerCapabilities } from '@shared/lib/facts/server-facts'
+import { workspaceFilesGoByPath } from '@shared/lib/workspace-confinement/testing'
+
+// This file watches or replaces Node's `fs`, which the native workspace calls do not go through.
+workspaceFilesGoByPath()
 
 /** Be the desktop app outside the sandbox, on this OS: copying a folder in by its path and computer use are desktop-only. */
 function asDesktopApp(): void {
@@ -1228,6 +1250,36 @@ describe('GET /:id/artifacts/:artifactSlug/view', () => {
       expect(fetchMock).toHaveBeenCalledTimes(4)
     })
     expect(dom.statusElement.textContent).toBe('Preparing dashboard for first use…')
+  })
+
+  it('pings the keep-alive while the page is visible, and not while it is hidden', async () => {
+    const res = await getReq(createApp(), '/api/agents/test-agent/artifacts/sales/view')
+    const html = await res.text()
+    const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+      .map((match) => match[1])
+      .find((body) => body.includes('/keep-alive'))
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 200 }))
+    const setIntervalMock = vi.fn((_ping: () => void, _ms: number) => 0)
+    const listeners: Array<() => void> = []
+    const document = {
+      visibilityState: 'visible',
+      addEventListener: (_type: string, listener: () => void) => listeners.push(listener),
+    }
+
+    expect(script).toBeDefined()
+    runInNewContext(script!, { document, fetch: fetchMock, setInterval: setIntervalMock })
+
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(fetchMock).toHaveBeenCalledWith('/api/agents/test-agent/keep-alive', { method: 'POST' })
+    expect(setIntervalMock).toHaveBeenCalledWith(expect.any(Function), DASHBOARD_KEEP_ALIVE_INTERVAL_MS)
+
+    document.visibilityState = 'hidden'
+    setIntervalMock.mock.calls[0][0]()
+    expect(fetchMock).toHaveBeenCalledOnce()
+
+    document.visibilityState = 'visible'
+    listeners.forEach((listener) => listener())
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -2473,7 +2525,7 @@ describe('POST /api/agents/import-template (chunked)', () => {
       target: 'template-import',
       chunkIndex: 0,
       totalChunks: 2,
-      chunk: expect.any(Buffer),
+      chunk: { size: 11, stream: expect.any(ReadableStream) },
       maxTotalBytes: 500 * 1024 * 1024,
     }, expect.any(Function))
   })
@@ -4627,6 +4679,16 @@ describe('file upload with relativePath — POST /:id/upload-file', () => {
     }
   })
 
+  it('answers a destination the workspace refuses with that refusal, not as a server error', async () => {
+    // `uploads` planted as a link that leads out of the workspace: the write is refused before anything lands.
+    vi.mocked(writeFileAtomicStream).mockRejectedValueOnce(new WorkspaceFileError('outside-workspace'))
+    const formData = new FormData()
+    formData.append('file', new File(['hello'], 'test.txt', { type: 'text/plain' }))
+    const res = await postFormData(app, '/api/agents/test-agent/upload-file', formData)
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'Invalid path' })
+  })
+
   it('writes the uploaded bytes to disk unchanged (hash-identical)', async () => {
     const content = Buffer.from(
       Array.from({ length: 256 * 1024 }, (_, i) => i % 251),
@@ -4848,7 +4910,7 @@ describe('file upload with relativePath — POST /:id/upload-file', () => {
       target: 'agent:test-agent',
       chunkIndex: 0,
       totalChunks: 1,
-      chunk: expect.any(Buffer),
+      chunk: { size: 5, stream: expect.any(ReadableStream) },
       maxTotalBytes: 2 * 1024 * 1024 * 1024,
     }, expect.any(Function))
   })
@@ -4863,6 +4925,56 @@ describe('file upload with relativePath — POST /:id/upload-file', () => {
     return form
   }
 
+  it('hands a chunk on while the request is still arriving, when the form says its size first', async () => {
+    const boundary = 'upload-test-boundary'
+    const field = (name: string, value: string) => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`
+    const head = [
+      field('uploadId', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),
+      field('chunkIndex', '0'),
+      field('totalChunks', '2'),
+      field('chunkSize', '23'),
+      field('filename', 'report.pdf'),
+      `--${boundary}\r\nContent-Disposition: form-data; name="chunk"; filename="blob"\r\nContent-Type: application/octet-stream\r\n\r\nfirst half, `,
+    ].join('')
+    const tail = `second half\r\n--${boundary}--\r\n`
+    let sendTail!: () => void
+    const tailAsked = new Promise<void>((resolve) => { sendTail = resolve })
+    let sent = 0
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (sent++ === 0) return controller.enqueue(new TextEncoder().encode(head))
+        await tailAsked
+        controller.enqueue(new TextEncoder().encode(tail))
+        controller.close()
+      },
+    })
+    let stored = ''
+    mockStoreUploadChunk.mockImplementation(async (input: { chunk: { stream: ReadableStream<Uint8Array> } }) => {
+      const reader = input.chunk.stream.getReader()
+      const decoder = new TextDecoder()
+      stored += decoder.decode((await reader.read()).value)
+      // The request ends only now: the chunk was handed on before the end of it.
+      sendTail()
+      for (let next = await reader.read(); !next.done; next = await reader.read()) stored += decoder.decode(next.value)
+      return { status: 'received' }
+    })
+
+    const res = await app.request('http://localhost/api/agents/test-agent/upload-file', {
+      method: 'POST',
+      headers: { 'content-type': `multipart/form-data; boundary=${boundary}`, 'content-length': String(head.length + tail.length) },
+      body,
+      duplex: 'half',
+    } as RequestInit)
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ status: 'chunk_received', chunkIndex: 0 })
+    expect(stored).toBe('first half, second half')
+    expect(mockStoreUploadChunk).toHaveBeenCalledWith(
+      expect.objectContaining({ chunkIndex: 0, totalChunks: 2, chunk: { size: 23, stream: expect.any(ReadableStream) } }),
+      expect.any(Function),
+    )
+  })
+
   it('returns 409 with what to do when the chunk is refused', async () => {
     mockStoreUploadChunk.mockRejectedValue(new UploadConflictError('This upload has already ended. Start a new upload to send the file again.'))
 
@@ -4870,6 +4982,42 @@ describe('file upload with relativePath — POST /:id/upload-file', () => {
 
     expect(res.status).toBe(409)
     expect((await res.json()).error).toContain('Start a new upload')
+  })
+
+  it('puts a chunked file where a relativePath sent after the chunk says', async () => {
+    mockStoreUploadChunk.mockImplementation(async (input: { chunk: { stream: ReadableStream<Uint8Array> } }, finish: (assembled: unknown) => Promise<unknown>) => {
+      await new Response(input.chunk.stream).arrayBuffer()
+      return { status: 'finished', result: await finish({ size: 5, stream: () => new Blob(['final']).stream(), toFile: vi.fn() }) }
+    })
+    mockFsStat.mockResolvedValue({ isFile: () => true, isDirectory: () => false, size: 5 })
+    const form = new FormData()
+    form.append('uploadId', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')
+    form.append('chunkIndex', '0')
+    form.append('totalChunks', '1')
+    form.append('chunkSize', '5')
+    form.append('filename', 'report.pdf')
+    form.append('chunk', new File(['final'], 'blob'))
+    form.append('relativePath', 'reports/report.pdf')
+
+    const res = await postFormData(app, '/api/agents/test-agent/upload-file', form)
+
+    expect(res.status).toBe(200)
+    expect((await res.json()).path).toBe('/workspace/uploads/reports/report.pdf')
+  })
+
+  it('answers 400 to a file sent in base64, and stores nothing', async () => {
+    const boundary = 'upload-test-boundary'
+    const body = `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\nContent-Transfer-Encoding: base64\r\n\r\naGVsbG8=\r\n--${boundary}--\r\n`
+
+    const res = await app.request('http://localhost/api/agents/test-agent/upload-file', {
+      method: 'POST',
+      headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+      body,
+    })
+
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toContain('base64')
+    expect(mockCreateWriteStream).not.toHaveBeenCalled()
   })
 
   it('answers a plain failure when the write into the workspace fails', async () => {
@@ -7708,6 +7856,7 @@ describe('user message SSE broadcast — POST /:id/sessions/:sessionId/messages'
     expect(mockLiveSessions.emit).toHaveBeenCalledWith('test-agent', 'sess-1', {
       type: 'user_message',
       content: 'hello everyone',
+      wroteAt: mockDbInsertValues.mock.calls[0][0].createdAt.toISOString(),
       sender: { id: 'test-user-id', name: 'Test User', image: null, avatarColor: 'tonal-grey' },
       uuid: expect.any(String),
       queued: false,
@@ -7975,6 +8124,26 @@ describe('cancel queued message — DELETE /:id/sessions/:sessionId/queued-messa
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ cancelled: false })
     expect(withdrawSessionMentions).not.toHaveBeenCalled()
+  })
+
+  describe('the author row, in auth mode', () => {
+    beforeEach(() => mockIsAuthMode.mockReturnValue(true))
+    afterEach(() => mockIsAuthMode.mockReturnValue(false))
+
+    it('is removed with the cancelled message, so its author is not listed as having taken part', async () => {
+      mockCancelQueuedMessage.mockResolvedValue(true)
+      expect((await deleteReq(app, URL)).status).toBe(200)
+      expect(mockDeleteAuthor.mock.calls).toEqual([['test-agent', 'sess-1', UUID]])
+      expect(globalFeed.publish).toHaveBeenCalledWith({ type: 'session_updated', agentSlug: 'test-agent', sessionId: 'sess-1' })
+      expect(globalFeed.publish).toHaveBeenCalledAfter(mockDeleteAuthor)
+    })
+
+    it('stays when the message was already picked up', async () => {
+      mockCancelQueuedMessage.mockResolvedValue(false)
+      expect(await (await deleteReq(app, URL)).json()).toEqual({ cancelled: false })
+      expect(mockDeleteAuthor).not.toHaveBeenCalled()
+      expect(globalFeed.publish).not.toHaveBeenCalled()
+    })
   })
 
   it('rejects a malformed uuid with 400 without calling the container', async () => {
@@ -11294,7 +11463,59 @@ describe('sessions list query contract — GET /:id/sessions', () => {
     expect(listSessions).toHaveBeenCalledWith(expect.objectContaining({ slug: 'test-agent' }), {
       excludeAutomated: true,
     })
-    expect(mockGetSessionParticipants).toHaveBeenCalledWith('test-agent', ['newest', 'middle'])
+    expect(mockGetSessionRosters).toHaveBeenCalledWith('test-agent', ['newest', 'middle'])
+  })
+
+  it('answers each row\'s people and other agents who took part, in auth mode', async () => {
+    mockIsAuthMode.mockReturnValue(true)
+    vi.mocked(listSessions).mockResolvedValue([
+      sessionInfo('wrote-in', '2026-01-02T00:00:00Z'),
+      sessionInfo('nobody-wrote', '2026-01-01T00:00:00Z'),
+    ])
+    const sam = { id: 'sam', name: 'Sam', email: 'sam@co.com', image: null, lastWroteAt: '2026-01-02T00:00:00.000Z', lastMessageId: 'm-sam' }
+    const triage = { slug: 'triage', name: 'Support Triage', avatar: { color: 'tonal-brown', shape: 'triangle' }, lastWroteAt: '2026-01-02T00:01:00.000Z', lastMessageId: 'm-triage' }
+    mockGetSessionRosters.mockResolvedValueOnce(new Map([['wrote-in', { people: [sam], agents: [triage] }]]))
+
+    const body = await (await getReq(app, URL)).json()
+    const sessions = Array.isArray(body) ? body : body.sessions
+    const byId = new Map(sessions.map((session: { id: string }) => [session.id, session]))
+
+    expect(byId.get('wrote-in')).toMatchObject({ participants: [sam], agentParticipants: [triage] })
+    expect(byId.get('nobody-wrote')).not.toHaveProperty('participants')
+    expect(byId.get('nobody-wrote')).not.toHaveProperty('agentParticipants')
+  })
+
+  it('answers each row\'s agents waiting on it as here, as the session read does, in one lookup', async () => {
+    mockIsAuthMode.mockReturnValue(true)
+    vi.mocked(listSessions).mockResolvedValue([
+      sessionInfo('waited-on', '2026-01-02T00:00:00Z'),
+      sessionInfo('not-waited-on', '2026-01-01T00:00:00Z'),
+    ])
+    const scout = { slug: 'scout', name: 'Scout', avatar: { color: 'tonal-red', shape: 'circle' } }
+    mockGetAgentsWaitingOnSessions.mockClear()
+    mockGetAgentsWaitingOnSessions.mockResolvedValueOnce(new Map([['waited-on', [scout]]]))
+
+    const body = await (await getReq(app, URL)).json()
+    const sessions = Array.isArray(body) ? body : body.sessions
+    const byId = new Map(sessions.map((session: { id: string }) => [session.id, session]))
+
+    expect(byId.get('waited-on')).toMatchObject({ agentsHere: [scout] })
+    expect(byId.get('not-waited-on')).not.toHaveProperty('agentsHere')
+    expect(mockGetAgentsWaitingOnSessions).toHaveBeenCalledTimes(1)
+    expect(mockGetAgentsWaitingOnSessions).toHaveBeenCalledWith('test-agent', ['waited-on', 'not-waited-on'])
+  })
+
+  it('still answers the list when the lookup of waiting agents fails', async () => {
+    mockIsAuthMode.mockReturnValue(true)
+    vi.mocked(listSessions).mockResolvedValue([sessionInfo('waited-on', '2026-01-02T00:00:00Z')])
+    mockGetAgentsWaitingOnSessions.mockRejectedValueOnce(new Error('db down'))
+
+    const res = await getReq(app, URL)
+    const body = await res.json()
+    const sessions = Array.isArray(body) ? body : body.sessions
+
+    expect(res.status).toBe(200)
+    expect(sessions[0]).not.toHaveProperty('agentsHere')
   })
 
   it('accepts notable=false as the ordinary visible-list path', async () => {
@@ -11912,6 +12133,19 @@ describe('session existence guards read metadata, not the transcript', () => {
     })
   })
 
+  it('lists the sessions it waits on', async () => {
+    vi.mocked(sessionWaits.heldBy).mockResolvedValueOnce([{
+      id: 'w1', createdAt: new Date('2026-03-01T09:00:00Z'), on: { agentSlug: 'helper-b', sessionId: 's9', toolUseId: 'invoke-b' },
+    }] as never)
+
+    const res = await getReq(app, '/api/agents/test-agent/sessions/sess-1')
+
+    expect(sessionWaits.heldBy).toHaveBeenCalledWith({ type: 'session', agentSlug: 'test-agent', sessionId: 'sess-1' })
+    expect((await res.json()).waitingOn).toEqual([
+      { agentSlug: 'helper-b', sessionId: 's9', toolUseId: 'invoke-b', waitId: 'w1', openedAt: '2026-03-01T09:00:00.000Z' },
+    ])
+  })
+
   it.each([
     ['the pending wake', () => { vi.mocked(getPendingWakeForSession).mockRejectedValue(new Error('db down')) }],
     ['the fork source', () => {
@@ -11997,6 +12231,65 @@ describe('session existence guards read metadata, not the transcript', () => {
     const body = await res.json()
     expect(body.forkedFromSessionId).toBe('src-1')
     expect(body).not.toHaveProperty('forkedFromSessionName')
+  })
+
+  it('answers who took part, people and other agents, in auth mode', async () => {
+    mockIsAuthMode.mockReturnValue(true)
+    const sam = { id: 'sam', name: 'Sam', email: 'sam@co.com', image: null, lastWroteAt: '2026-12-07T10:00:00.000Z', lastMessageId: 'm-sam' }
+    const triage = { slug: 'triage', name: 'Support Triage', avatar: { color: 'tonal-brown', shape: 'triangle' }, lastWroteAt: '2026-12-07T11:00:00.000Z', lastMessageId: 'm-triage' }
+    mockGetSessionRosters.mockResolvedValueOnce(new Map([['sess-1', { people: [sam], agents: [triage] }]]))
+
+    const res = await getReq(app, '/api/agents/test-agent/sessions/sess-1')
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ participants: [sam], agentParticipants: [triage] })
+    expect(mockGetSessionRosters).toHaveBeenCalledWith('test-agent', ['sess-1'])
+  })
+
+  it('answers the agents waiting on the session as here, in auth mode', async () => {
+    mockIsAuthMode.mockReturnValue(true)
+    const scout = { slug: 'scout', name: 'Scout', avatar: { color: 'tonal-red', shape: 'circle' } }
+    mockGetAgentsWaitingOnSessions.mockResolvedValueOnce(new Map([['sess-1', [scout]]]))
+
+    const res = await getReq(app, '/api/agents/test-agent/sessions/sess-1')
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ agentsHere: [scout] })
+    expect(mockGetAgentsWaitingOnSessions).toHaveBeenCalledWith('test-agent', ['sess-1'])
+  })
+
+  it('does not look up who took part or who waits outside auth mode', async () => {
+    mockIsAuthMode.mockReturnValue(false)
+    mockGetSessionRosters.mockClear()
+    mockGetAgentsWaitingOnSessions.mockClear()
+
+    const body = await (await getReq(app, '/api/agents/test-agent/sessions/sess-1')).json()
+
+    expect(mockGetSessionRosters).not.toHaveBeenCalled()
+    expect(mockGetAgentsWaitingOnSessions).not.toHaveBeenCalled()
+    expect(body).not.toHaveProperty('participants')
+    expect(body).not.toHaveProperty('agentParticipants')
+    expect(body).not.toHaveProperty('agentsHere')
+  })
+
+  it('still answers the session when the lookup of the agents waiting on it fails', async () => {
+    mockIsAuthMode.mockReturnValue(true)
+    mockGetAgentsWaitingOnSessions.mockRejectedValueOnce(new Error('db down'))
+
+    const res = await getReq(app, '/api/agents/test-agent/sessions/sess-1')
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).not.toHaveProperty('agentsHere')
+  })
+
+  it('still answers the session when the lookup of who took part fails', async () => {
+    mockIsAuthMode.mockReturnValue(true)
+    mockGetSessionRosters.mockRejectedValueOnce(new Error('db down'))
+
+    const res = await getReq(app, '/api/agents/test-agent/sessions/sess-1')
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).not.toHaveProperty('participants')
   })
 
   it('renames a session with a single session read', async () => {
@@ -12414,23 +12707,34 @@ describe('cross-agent session scoping', () => {
       expect(mockLiveSessions.markInterrupted).toHaveBeenCalledWith(ATTACKER, OWN_SESSION)
     })
 
-    it('stops only the turn by default, sparing background tasks', async () => {
+    it('stops only the turn by default, sparing background tasks and waits', async () => {
       const res = await postJson(app, url(OWN_SESSION, '/interrupt'), {})
 
       expect(res.status).toBe(200)
+      expect(stopWaitsOf).not.toHaveBeenCalled()
       expect(mockInterruptSession).toHaveBeenCalledWith(OWN_SESSION, { scope: 'turn' })
       expect(mockLiveSessions.markInterrupted).toHaveBeenCalledWith(ATTACKER, OWN_SESSION, { processKept: true, turnGenerationBefore: 0 })
       await expect(res.json()).resolves.toMatchObject({ success: true, processKept: true })
     })
 
-    it('passes a full stop through as scope all', async () => {
+    it('passes a full stop through as scope all, ending the waits', async () => {
       mockInterruptSession.mockResolvedValue({ interrupted: true, processKept: false })
 
       const res = await postJson(app, url(OWN_SESSION, '/interrupt'), { scope: 'all' })
 
       expect(res.status).toBe(200)
+      expect(stopWaitsOf).toHaveBeenCalledWith({ agentSlug: ATTACKER, sessionId: OWN_SESSION }, undefined)
       expect(mockInterruptSession).toHaveBeenCalledWith(OWN_SESSION, { scope: 'all' })
       expect(mockLiveSessions.markInterrupted).toHaveBeenCalledWith(ATTACKER, OWN_SESSION, { processKept: false, turnGenerationBefore: 0 })
+    })
+
+    it('still stops the session when ending its waits fails', async () => {
+      vi.mocked(stopWaitsOf).mockRejectedValueOnce(new Error('database busy'))
+
+      const res = await postJson(app, url(OWN_SESSION, '/interrupt'), { scope: 'all' })
+
+      expect(res.status).toBe(200)
+      expect(mockInterruptSession).toHaveBeenCalledWith(OWN_SESSION, { scope: 'all' })
     })
 
     it('drops background-task state when a turn stop had to restart the process', async () => {
@@ -12564,6 +12868,18 @@ describe('cross-agent session scoping', () => {
       const res = await postJson(app, url(OWN_SESSION, '/tasks/bg_123/stop'), {})
 
       expect(res.status).toBe(500)
+    })
+
+    it('stops a wait the session holds by its id, though the agent is asleep', async () => {
+      const waitId = '0b9f4c1e-2a7d-4e58-9c3b-6f1d2e8a7b40'
+      vi.mocked(stopWaitsOf).mockResolvedValueOnce(true)
+      mockGetCachedInfo.mockReturnValue({ status: 'stopped', port: 0 })
+
+      const res = await postJson(app, url(OWN_SESSION, `/tasks/${waitId}/stop`), {})
+
+      expect(res.status).toBe(200)
+      expect(mockStopTask).not.toHaveBeenCalled()
+      expect(stopWaitsOf).toHaveBeenCalledWith({ agentSlug: ATTACKER, sessionId: OWN_SESSION }, waitId)
     })
   })
 

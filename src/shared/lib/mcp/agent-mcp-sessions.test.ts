@@ -44,6 +44,18 @@ describe('AgentMcpSessions', () => {
     expect(sessions.get('mcp-1', kept, 2 * DAY_MS - 2)).not.toBeNull()
   })
 
+  it('plain HTTP calls to one MCP share a session until it expires or is closed', () => {
+    const sessions = new AgentMcpSessions()
+    const id = sessions.shared('mcp-1', 'v', 0)
+    expect(sessions.shared('mcp-1', 'v', 1)).toBe(id)
+    expect(sessions.shared('mcp-2', 'v', 1)).not.toBe(id)
+    expect(sessions.open('mcp-1', 'v', 1)).not.toBe(id)
+    const next = sessions.shared('mcp-1', 'v', 2 * DAY_MS)
+    expect(next).not.toBe(id)
+    sessions.close(next)
+    expect(sessions.shared('mcp-1', 'v', 2 * DAY_MS)).not.toBe(next)
+  })
+
   it('opening a session prunes the expired ones', () => {
     const sessions = new AgentMcpSessions()
     const old = sessions.open('mcp-1', 'v', 0)

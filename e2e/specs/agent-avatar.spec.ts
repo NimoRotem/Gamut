@@ -18,6 +18,67 @@ async function expectAvatar(picker: Locator, avatar: AgentAvatar) {
   await expect(orb).toHaveAttribute('data-avatar-shape', avatar.shape)
 }
 
+test('seasonal decorations follow the agent, the calendar and the viewer’s preference', async ({ page, request }, testInfo) => {
+  const agent = await createAgent(request, uniqueName(testInfo, 'Seasonal agent'))
+  try {
+    // Scope this switch to our page. Other parallel tests share the same user.
+    let enabled = true
+    let failNextSave = true
+    await page.route('**/api/user-settings', async route => {
+      if (route.request().method() === 'PUT') {
+        const patch = z.object({ avatarAddonsEnabled: z.boolean().optional() }).parse(route.request().postDataJSON())
+        if (patch.avatarAddonsEnabled === undefined) return route.continue()
+        if (failNextSave) {
+          failNextSave = false
+          return route.fulfill({ status: 500, json: { error: 'Could not save' } })
+        }
+        enabled = patch.avatarAddonsEnabled
+      }
+      const response = await route.fetch({ method: 'GET' })
+      await route.fulfill({ response, json: { ...await response.json(), avatarAddonsEnabled: enabled } })
+    })
+    await page.clock.setFixedTime(new Date(2026, 11, 24, 12))
+    await page.goto(`/agents/${agent.slug}`)
+    const home = page.getByTestId('agent-identity-trigger')
+    const accessory = home.locator('[data-avatar-addon]')
+    await expect(accessory).toBeVisible({ timeout: 15_000 })
+    const item = (await accessory.getAttribute('data-avatar-addon'))!
+    expect(['santa', 'beanie', 'carrot', 'antlers']).toContain(item)
+    if ((page.viewportSize()?.width ?? 1280) >= 768) {
+      const row = page.locator('[data-sidebar="menu-button"]').filter({ has: page.getByTestId(`agent-item-${agent.slug}`) })
+      await expect(row.locator('[data-avatar-addon]')).toHaveAttribute('data-avatar-addon', item)
+    }
+
+    const toggle = page.getByRole('switch', { name: 'Seasonal avatar decorations' })
+    await page.goto('/settings/general')
+    await expect(toggle).toBeChecked()
+    await toggle.click()
+    await expect(page.getByText('Could not save seasonal avatar decorations')).toBeVisible()
+    await expect(toggle).toBeChecked()
+    await toggle.click()
+    await expect(toggle).not.toBeChecked()
+    await page.goto(`/agents/${agent.slug}`)
+    await expect(home).toBeVisible()
+    await expect(accessory).toHaveCount(0)
+
+    await page.clock.setFixedTime(new Date(2027, 0, 1, 12))
+    await page.goto('/settings/general')
+    await expect(toggle).not.toBeChecked()
+    await toggle.click()
+    await expect(toggle).toBeChecked()
+    await page.goto(`/agents/${agent.slug}`)
+    await expect(accessory).toHaveAttribute('data-avatar-addon', /^(year2027|party|crown|topHat)$/)
+
+    await page.clock.setFixedTime(new Date(2027, 0, 3, 12))
+    await page.goto('/settings/general')
+    await expect(page.getByLabel('Appearance')).toBeVisible()
+    await expect(toggle).toHaveCount(0)
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' })
+    await request.delete(`/api/agents/${agent.slug}`)
+  }
+})
+
 test('older deployments without avatar metadata remain navigable', async ({ page, request }, testInfo) => {
   const agent = await createAgent(request, uniqueName(testInfo, 'Legacy cloud agent'))
   try {

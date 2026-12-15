@@ -16,6 +16,9 @@ import {
 } from './usage-service'
 
 import { LocalFileOps } from '@shared/lib/agent-actor/local-file-ops'
+import { stopForcingWorkspaceFilesAfterEachTest, workspaceFilesGoByPathInThisTest } from '@shared/lib/workspace-confinement/testing'
+
+stopForcingWorkspaceFilesAfterEachTest()
 
 const FIXTURES_DIR = path.resolve(__dirname, '__fixtures__/usage-data')
 
@@ -558,6 +561,10 @@ describe('usage-service', () => {
     })
 
     it('warns when a discovered transcript cannot be read', async () => {
+
+      // Wraps Node's `fs` calls to watch them: by path, which is what goes through `fs`.
+
+      workspaceFilesGoByPathInThisTest()
       const dir = mkdtempSync(path.join(tmpdir(), 'usage-unreadable-'))
       const transcript = path.join(dir, 'unreadable.jsonl')
       writeFileSync(transcript, '{}\n')
@@ -956,6 +963,7 @@ describe('usage-service', () => {
       ['openai/gpt-6.1-terra', 1, 5],
       ['gpt-6.2-sol', 2, 10],
       ['gpt-6.2-astra', 8, 40],
+      ['gpt-6.3-astra', 8, 40],
       ['openai/gpt-5.5-20260423', 5, 30],
       ['gpt-5.5-2026-04-23', 5, 30],
       ['openai/gpt-5.5-2026-04-23', 5, 30],

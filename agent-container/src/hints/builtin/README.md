@@ -6,7 +6,7 @@ name: uv-run-env-file
 description: Shown in the hints list
 triggers:
   - event: PreToolUse          # PreToolUse | PostToolUse
-    tool: Bash                 # exact tool name, MCP tools included
+    tool: Bash                 # exact tool name, MCP tools included; '@connected-mcp' = any tool of an MCP server the user connected
     input:                     # optional; every field must match its glob
       command: uv run *
     input_not:                 # optional; a part (or value) that also matches its glob here doesn't count
@@ -14,6 +14,7 @@ triggers:
   - event: UserPromptSubmit
     prompt: \bdeploy\b         # case-insensitive regex on the prompt text
 repeat: turn                   # optional; turn (default) = first match per user message, once = per session, always = every match
+after: 5                       # optional; tool triggers only. Fire from the 5th match on, counted from each user message and separately in each subagent
 deny: true                     # optional; PreToolUse triggers only. When the hint fires (per repeat), refuse the call with the body as the reason
 requires: platform             # optional; load the hint only when platform services are on (PLATFORM_AUTH_ACTIVE=true)
 ---

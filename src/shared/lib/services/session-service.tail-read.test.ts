@@ -18,6 +18,10 @@ import {
 } from './session-service'
 import type { JsonlMessageEntry, JsonlSystemEntry } from '@shared/lib/types/agent'
 import { createLocalSessionStore } from '@shared/lib/agent-actor/local-session-store'
+import { workspaceFilesGoByPath } from '@shared/lib/workspace-confinement/testing'
+
+// This file watches or replaces Node's `fs`, which the native workspace calls do not go through.
+workspaceFilesGoByPath()
 
 type Entry = JsonlMessageEntry | JsonlSystemEntry
 type Predicate = (entry: Entry) => boolean

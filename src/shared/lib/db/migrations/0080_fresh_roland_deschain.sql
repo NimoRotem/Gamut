@@ -1,0 +1,1 @@
+ALTER TABLE `llm_connections` ADD `auto_models` text;

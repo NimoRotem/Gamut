@@ -103,4 +103,16 @@ describe('ModelEffortMenu', () => {
     render(<ModelEffortMenu state={makeState({ model: 'openai/gpt-5.5', speed: 'fast', setSpeed })} maxHeight={400} />)
     expect(setSpeed).not.toHaveBeenCalled()
   })
+
+  it('offers Auto where the composer does, and picks it', () => {
+    const setModel = vi.fn()
+    const auto = { offered: true, ready: true, fallback: 'balanced' as const, selected: false, tier: null, setTier: vi.fn() }
+    const { rerender } = render(<ModelEffortMenu state={makeState({ setModel, auto })} maxHeight={400} />)
+    fireEvent.click(screen.getByTestId('model-auto'))
+    expect(setModel).toHaveBeenCalledWith('gamut:auto')
+    rerender(<ModelEffortMenu state={makeState({ auto: { ...auto, offered: false } })} maxHeight={400} />)
+    expect(screen.queryByTestId('model-auto')).not.toBeInTheDocument()
+    rerender(<ModelEffortMenu state={makeState({})} maxHeight={400} />)
+    expect(screen.queryByTestId('model-auto')).not.toBeInTheDocument()
+  })
 })

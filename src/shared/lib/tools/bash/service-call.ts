@@ -3,11 +3,13 @@ import { SCOPE_MAPS } from '@shared/lib/proxy/scope-maps'
 import { getProviderDisplayName } from '@shared/lib/account-providers/service-catalog'
 import { SERVICE_DEFINITIONS } from '@shared/lib/connection-catalog/service-definitions'
 
-/** Built-in platform services, named by capability unless the brand is the subject. */
+/** Built-in platform services keyed by their route under /v1, named by capability unless the brand is the subject. */
 const BUILT_IN_SERVICES = {
   replicate: 'Media generation',
   apollo: 'Lead enrichment',
   openai: 'Audio',
+  'openai/decisions': 'Decision model',
+  exa: 'Web search',
   x: 'X',
 } as const
 
@@ -21,12 +23,19 @@ export type ServiceCall =
 // The whole host or service segment; the allowlist and the built-in list decide whether it is real.
 // Older agent docs reached built-ins through $ANTHROPIC_BASE_URL.
 const PROXY_URL = /\$(?:\{PROXY_BASE_URL\}|PROXY_BASE_URL)\/[^/\s"']+\/([^/\s"'?]+)(\/[^\s"'?]*)?/g
-const PLATFORM_URL = /\$(?:\{(?:PLATFORM|ANTHROPIC)_BASE_URL\}|(?:PLATFORM|ANTHROPIC)_BASE_URL)\/v1\/([^/\s"'?]+)/g
+const PLATFORM_URL = /\$(?:\{(?:PLATFORM|ANTHROPIC)_BASE_URL\}|(?:PLATFORM|ANTHROPIC)_BASE_URL)\/v1\/([^/\s"'?]+)(?:\/([^/\s"'?]+))?/g
 // An unquoted URL can run straight into a shell terminator: `curl $PROXY_BASE_URL/a/api.github.com; ...`
 const TRAILING_TERMINATORS = /[;|&)]+$/
 
 function isBuiltInService(service: string): service is BuiltInService {
   return Object.hasOwn(BUILT_IN_SERVICES, service)
+}
+
+/** A nested route (openai/decisions) is a different service from its parent (openai). */
+function builtInServiceFor(service: string, subpath = ''): BuiltInService | null {
+  const nested = `${service}/${subpath.replace(TRAILING_TERMINATORS, '')}`
+  if (isBuiltInService(nested)) return nested
+  return isBuiltInService(service) ? service : null
 }
 
 /** Name the API service, even when a broader toolkit can authenticate to its host. */
@@ -69,9 +78,9 @@ export function identifyServiceCall(command: string): ServiceCall | null {
     keys.add(`connected-account:${toolkit}`)
     call = { kind: 'connected-account', toolkit, name: getProviderDisplayName(toolkit) }
   }
-  for (const [, segment] of command.matchAll(PLATFORM_URL)) {
-    const service = segment.replace(TRAILING_TERMINATORS, '')
-    if (!isBuiltInService(service)) return null
+  for (const [, segment, subpath] of command.matchAll(PLATFORM_URL)) {
+    const service = builtInServiceFor(segment.replace(TRAILING_TERMINATORS, ''), subpath)
+    if (!service) return null
     keys.add(`built-in:${service}`)
     call = { kind: 'built-in', service, name: BUILT_IN_SERVICES[service] }
   }

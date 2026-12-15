@@ -477,7 +477,7 @@ function createSessionOps(
       state.runtime().noteSessionActivity()
       live.markIdle(sessionId)
     },
-    stopTask: async (sessionId, taskId) => (await client()).stopTask(sessionId, taskId),
+    stopTask: (sessionId, taskId) => delivery.stopTask(sessionId, taskId),
     contextBreakdown: (sessionId, refresh) => readSessionContext(store, sessionId, refresh, async () => {
       if (state.runtime().getCachedInfo().status !== 'running') return { breakdown: null }
       return (await client()).getContextBreakdown(sessionId)
@@ -714,6 +714,7 @@ function createMcpSessionOps(state: AgentState): McpSessionOps {
   const sessions = state.mcpSessions
   return {
     open: async (mcpId, protocolVersion) => sessions.open(mcpId, protocolVersion),
+    shared: async (mcpId, protocolVersion) => sessions.shared(mcpId, protocolVersion),
     get: async (mcpId, id) => sessions.get(mcpId, id),
     bind: async (id, upstreamSessionId) => sessions.bind(id, upstreamSessionId),
     unbind: async (id, upstreamSessionId) => sessions.unbind(id, upstreamSessionId),

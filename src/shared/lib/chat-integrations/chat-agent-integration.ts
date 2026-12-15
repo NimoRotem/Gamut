@@ -61,6 +61,8 @@ export interface OutgoingMessage {
   replyToExternalId?: string
   /** A thread reply that also shows in the channel ("Also send to channel"). */
   alsoSendToChannel?: boolean
+  /** A standalone send whose first post anchors the receipt. */
+  proactive?: boolean
 }
 
 /** Context available at chat-session creation, passed to generateSystemPrompt. */
@@ -164,8 +166,8 @@ export abstract class ChatAgentIntegration extends AgentIntegration {
    * conversation it is serving (e.g. Slack DM vs channel thread) and any
    * provider conventions (delivery semantics, reaction tags, …).
    *
-   * Static rather than an instance method: the prompt derives from the
-   * incoming message alone and must not depend on live connection state.
+   * The prompt derives from the conversation alone and does not depend on
+   * live connection state.
    */
   static generateSystemPrompt?: (message: SystemPromptContext) => string
 
@@ -225,7 +227,12 @@ export abstract class ChatAgentIntegration extends AgentIntegration {
    */
   abstract sendStreamingUpdate(chatId: string, text: string, existingMessageId?: string, replyToExternalId?: string): Promise<string>
 
-  /** Finalize a streaming message (last edit with final text). */
+  /**
+   * Finalize a streaming message (last edit with final text). Every edit fits the platform's
+   * edit limit, which can be below its post limit. Throws when the final text did not land,
+   * not connected included, so the caller posts it anew; an unchanged edit is success.
+   * Telegram still swallows a refused edit: its busy refusals must not be re-sent.
+   */
   abstract finalizeStreamingMessage(chatId: string, messageId: string, finalText: string, replyToExternalId?: string): Promise<void>
 
   /**
@@ -370,6 +377,10 @@ export abstract class ChatAgentIntegration extends AgentIntegration {
 
   sessionPolicy(integration: AgentIntegrationRecord, route: Partial<IntegrationRoute>): IntegrationSessionPolicy {
     return chatIntegrationPolicy.sessionPolicy(integration, route)
+  }
+
+  outboundSessionPrompt(context: IntegrationSessionContext): string | undefined {
+    return (this.constructor as ChatConnectorClass).generateSystemPrompt?.({ chatId: context.externalId })
   }
 
   shouldUpdateDisplayName(current: string | null | undefined): boolean {

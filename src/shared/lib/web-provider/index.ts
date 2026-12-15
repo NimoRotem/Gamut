@@ -3,10 +3,13 @@ export { ExaWebProvider } from './exa-web-provider'
 export { PlatformWebProvider } from './platform-web-provider'
 export { WEB_PROVIDER_IDS } from './types'
 export {
+  activeWebFetchProviderFrom,
   activeWebProviderFrom,
   findWebProvider,
   getActiveWebProvider,
   getWebProvider,
+  hasWebProviderKey,
+  webProviderKeyStatusesFrom,
   resolveEffectiveWebVendor,
   resolveEffectiveWebVendorFrom,
 } from './web-provider-factory'

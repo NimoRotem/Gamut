@@ -50,7 +50,7 @@ export const OLLAMA_CATALOG_DEFAULT_MODELS: CatalogDefaultModels = GENERIC_CATAL
 
 export const GROK_DEFAULT_MODELS: CatalogDefaultModels = { agentModel: 'grok', summarizerModel: 'grok', browserModel: 'grok', dashboardBuilderModel: 'grok' }
 
-export const CODEX_DEFAULT_MODELS: CatalogDefaultModels = { agentModel: 'gpt-sol', summarizerModel: 'gpt-sol', browserModel: 'gpt-sol', dashboardBuilderModel: 'gpt-sol' }
+export const CODEX_DEFAULT_MODELS: CatalogDefaultModels = { agentModel: 'gpt-sol', summarizerModel: 'gpt-luna', browserModel: 'gpt-sol', dashboardBuilderModel: 'gpt-sol' }
 
 export const KIMI_DEFAULT_MODELS: CatalogDefaultModels = { agentModel: 'kimi', summarizerModel: 'kimi', browserModel: 'kimi', dashboardBuilderModel: 'kimi' }
 

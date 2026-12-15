@@ -9,7 +9,6 @@ import { saveBlob } from '@renderer/lib/download'
 import type { PublicAgentIntegration } from '@shared/lib/agent-integrations/public'
 import { publicSlackDelivery } from '@shared/lib/chat-integrations/public'
 import { CopyTextButton, SlackAppsLink } from './slack-delivery-card'
-import { IntegrationSetupAside } from './integration-setup-layout'
 import type { IntegrationSetupWizardStep } from './integration-setup-wizard'
 import { agentAppIconSvg } from './agent-app-icon'
 import { slackAppIcon, slackAppIdentity, type SlackAppAgent } from './slack-app-identity'
@@ -52,22 +51,6 @@ function ColorSwatch({ color }: { color: string }) {
     <span className="inline-flex items-center gap-1.5 font-mono text-xs"><span className="h-3.5 w-3.5 rounded-sm border" style={{ background: color }} />{color}</span>
     <CopyTextButton text={color} label="Copy color" />
   </span>
-}
-
-/**
- * On the card that finishes a setup left half done, what a manifest can't
- * set: the icon. Only for an agent with an avatar. (The setup itself has a
- * step for it, `slackAppIconStep`.)
- */
-export function SlackAppIconAside({ agent, withColor = false }: { agent: SlackAppAgent; withColor?: boolean }) {
-  const { backgroundColor } = slackAppIdentity(agent)
-  if (!agent.avatar) return null
-  return <IntegrationSetupAside action={<span className="inline-flex flex-wrap items-center gap-3">
-    <SlackAppIconButton agent={agent} />
-    {withColor && backgroundColor && <ColorSwatch color={backgroundColor} />}
-  </span>}>
-    Optional: to give the app this agent’s face, upload its icon{withColor && backgroundColor ? ' and set the background color' : ''} under {where}.
-  </IntegrationSetupAside>
 }
 
 /**

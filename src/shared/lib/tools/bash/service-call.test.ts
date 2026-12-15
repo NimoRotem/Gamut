@@ -77,6 +77,16 @@ for id in 1 2; do curl -sS "$G/messages/$id" ${AUTH}; done`
     expect(identifyServiceCall('curl -sS -X POST "$PLATFORM_BASE_URL/v1/replicate/models/o/n/predictions"'))
       .toEqual({ kind: 'built-in', service: 'replicate', name: 'Media generation' })
     expect(identifyServiceCall(`curl "\${PLATFORM_BASE_URL}/v1/x/2/users/by/username/a"`)?.name).toBe('X')
+    expect(identifyServiceCall('curl -sS "$PLATFORM_BASE_URL/v1/exa/search" -d @q.json')?.name).toBe('Web search')
+  })
+
+  it('names a decision call apart from the audio calls that share its /v1/openai prefix', () => {
+    expect(identifyServiceCall('curl -sS -X POST "$PLATFORM_BASE_URL/v1/openai/decisions" -d @req.json | head -c 800'))
+      .toEqual({ kind: 'built-in', service: 'openai/decisions', name: 'Decision model' })
+    expect(identifyServiceCall('curl -X POST $PLATFORM_BASE_URL/v1/openai/decisions; echo')?.name).toBe('Decision model')
+    expect(identifyServiceCall('curl "$PLATFORM_BASE_URL/v1/openai/audio/speech" -o out.mp3')?.name).toBe('Audio')
+    expect(identifyServiceCall('curl "$PLATFORM_BASE_URL/v1/openai/decisions-extra"')?.name).toBe('Audio')
+    expect(identifyServiceCall('curl "$PLATFORM_BASE_URL/v1/openai/decisions" && curl "$PLATFORM_BASE_URL/v1/openai/audio/speech"')).toBeNull()
   })
 
   it('stays plain Bash for no service, two services, or an unknown one', () => {
@@ -85,7 +95,7 @@ for id in 1 2; do curl -sS "$G/messages/$id" ${AUTH}; done`
     expect(identifyServiceCall('curl "$PROXY_BASE_URL/a/api.github.com/user"; curl "$PROXY_BASE_URL/b/slack.com/api/auth.test"')).toBeNull()
     expect(identifyServiceCall('curl "$PROXY_BASE_URL/a/api.github.com/user" && curl "$PLATFORM_BASE_URL/v1/apollo/people"')).toBeNull()
     expect(identifyServiceCall('curl "$PROXY_BASE_URL/a/example.com/x"')).toBeNull()
-    expect(identifyServiceCall('curl "$PLATFORM_BASE_URL/v1/exa/search"')).toBeNull()
+    expect(identifyServiceCall('curl "$PLATFORM_BASE_URL/v1/unknown/search"')).toBeNull()
     expect(identifyServiceCall('curl "$PROXY_BASE_URL/a/api.github.com2/user"')).toBeNull()
     expect(identifyServiceCall('curl "$PLATFORM_BASE_URL/v1/x-extra/search"')).toBeNull()
     expect(identifyServiceCall('curl "$PROXY_BASE_URL/a/api.github.com_extra/user"')).toBeNull()

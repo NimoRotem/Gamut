@@ -16,6 +16,7 @@ import {
 } from '../db/schema'
 import { getEffectiveModels, type AppSettings } from '../config/settings'
 import { resolveSelection } from './connection-schema'
+import { AUTO_MODEL } from './auto-model'
 import { getLlmProvider } from './index'
 import * as providerRegistry from './index'
 
@@ -68,11 +69,12 @@ import {
   listConnectionsWithSelection,
   resolveGlobalSelection,
   connectionCatalog,
+  connectionAutoGuidance,
 } from './connections'
 import { importLlmConnections } from '../db/data-migrations/0003-import-llm-connections'
 import { runDataMigrations } from '../db/data-migrations'
 import { syncProviderSettings, ensureManagedPlatformConnection } from './connection-settings'
-import { bindAgentModelChoice, connectionNeedsAttachment, connectionRuntime } from './connection-runtime'
+import { bindAgentModelChoice, connectionNeedsAttachment, connectionRuntime, resolveConnectionRuntimeInherit } from './connection-runtime'
 import { runWithRequestUser } from '../platform-attribution/request-context'
 import { LlmProviderNotFoundError } from '../agent-runtime-errors/llm-provider-not-found/llm-provider-not-found-error'
 
@@ -530,6 +532,7 @@ it('a first key save leaves the default and summarizer another writer chose mean
   state.settings.llmLegacyProviderId = undefined
   await runDataMigrations(handle.db, [importLlmConnections])
   const other = await add('Other')
+  delete state.settings.llmDefault
   state.settings.apiKeys = { anthropicApiKey: 'first-key' }
   expect(state.settings.llmDefault).toBeUndefined()
   state.beforeNextWrite = () => {
@@ -543,6 +546,16 @@ it('a first key save leaves the default and summarizer another writer chose mean
   expect(state.beforeNextWrite).toBeUndefined()
   expect(state.settings.llmDefault).toEqual({ llmProviderId: other, model: 'a' })
   expect(state.settings.llmSummarizer).toEqual({ llmProviderId: other, model: 'a' })
+})
+
+it('initializing the app default leaves a selection another writer made meanwhile', async () => {
+  const selection = { llmProviderId: 'concurrently-configured', model: 'opus' }
+  state.beforeNextWrite = () => {
+    state.settings = { ...state.settings, llmDefault: selection }
+  }
+  await add()
+  expect(state.beforeNextWrite).toBeUndefined()
+  expect(state.settings.llmDefault).toEqual(selection)
 })
 
 it('legacy model updates preserve explicit pins without replacing connection-local catalog edits', async () => {
@@ -1034,6 +1047,27 @@ describe('a model the provider says cannot run counts as unset (SUP-1124)', () =
     expect(await resolveHelperSelection()).toMatchObject({ wireModel: 'model-b' })
   })
 
+  it('uses the active provider’s summarizer for SDK background calls independently of the global selection', async () => {
+    const id = await saveConnection({ name: 'Claude', provider: 'anthropic', config: { apiKeys: { anthropicApiKey: 'claude-key' } } }, admin)
+    const other = await add('Other')
+    const chat = await resolveExecutionSelection({ llmProviderId: id, model: 'opus' })
+    const haiku = await resolveExecutionSelection({ llmProviderId: id, model: 'haiku' })
+
+    for (const global of [{ llmProviderId: id, model: 'sonnet' }, { llmProviderId: other, model: 'a' }]) {
+      await setGlobalSelection('summarizer', global)
+      expect(await connectionRuntime(chat, 'agent')).toMatchObject({
+        llmProviderId: id, model: chat.wireModel,
+        env: { ANTHROPIC_API_KEY: 'claude-key', ANTHROPIC_DEFAULT_HAIKU_MODEL: haiku.wireModel },
+      })
+    }
+
+    locked.add(haiku.wireModel)
+    expect(await connectionRuntime(chat, 'agent')).toMatchObject({
+      llmProviderId: id, model: chat.wireModel,
+      env: { ANTHROPIC_API_KEY: 'claude-key', ANTHROPIC_DEFAULT_HAIKU_MODEL: chat.wireModel },
+    })
+  })
+
   it('gives the container a runnable browser model and offers subagents only runnable models', async () => {
     const id = await addThree()
     await setGlobalSelection('default', { llmProviderId: id, model: 'a' })
@@ -1084,5 +1118,117 @@ describe('a model an agent names for an automation', () => {
     await expect(bindAgentModelChoice('model-a', agent)).rejects.toThrow(
       'Unknown model "model-a". Models available to this agent: deepseek-v4, deepseek-r2.'
     )
+  })
+})
+
+describe('Auto as a saved selection', () => {
+  const auto = { model: AUTO_MODEL }
+  const addClaude = (extra: object = {}, id?: string) => saveConnection({
+    name: 'Claude', provider: 'anthropic', config: { apiKeys: { anthropicApiKey: 'key' } }, ...extra,
+  }, admin, id)
+  const info = async (id: string) => (await listConnections(admin)).find((connection) => connection.id === id)!
+
+  it('keeps what the person changed, through saves that do not mention it, until it is changed back', async () => {
+    const id = await addClaude()
+    expect((await getConnection(id))!.autoModels).toBeNull()
+    expect((await info(id)).autoModels).toEqual({ fast: 'haiku', balanced: 'sonnet', strongest: 'opus', fallback: 'balanced' })
+
+    await addClaude({ autoModels: { fast: 'haiku', balanced: 'sonnet', strongest: 'fable', fallback: 'strongest' } }, id)
+    expect(JSON.parse((await getConnection(id))!.autoModels!)).toEqual({ strongest: 'fable', fallback: 'strongest' })
+    // A rename, or signing in again.
+    await addClaude({ name: 'Renamed' }, id)
+    expect((await info(id)).autoModels).toMatchObject({ strongest: 'fable', fallback: 'strongest' })
+
+    await addClaude({ autoModels: { strongest: 'opus', fallback: 'balanced' } }, id)
+    expect((await getConnection(id))!.autoModels).toBeNull()
+  })
+
+  it('keeps the person’s guidance, for those who can use the connection only', async () => {
+    const id = await addClaude({ autoModels: { guidance: 'Opus for pricing.' } })
+    expect(JSON.parse((await getConnection(id))!.autoModels!)).toEqual({ guidance: 'Opus for pricing.' })
+    expect((await info(id)).autoModels).toMatchObject({ guidance: 'Opus for pricing.' })
+    const shared = await connectionAutoGuidance(id, { userId: 'bob', admin: false }, state.settings)
+    expect(shared?.text).toBe('Opus for pricing.')
+    expect(Object.keys(shared!.models)).toEqual(['fast', 'balanced', 'strongest'])
+
+    await state.db!.insert(user).values({ id: 'alice', name: 'Alice', email: 'alice@example.com' }).run()
+    const alice = { userId: 'alice', admin: false }
+    const personal = await saveConnection({
+      name: 'Mine', provider: 'anthropic', userId: 'alice', config: { apiKeys: { anthropicApiKey: 'key' } }, autoModels: { guidance: 'Haiku for meals.' },
+    }, alice)
+    expect((await connectionAutoGuidance(personal, alice, state.settings))?.text).toBe('Haiku for meals.')
+    expect(await connectionAutoGuidance(personal, { userId: 'bob', admin: false }, state.settings)).toBeNull()
+    expect(await connectionAutoGuidance('missing', alice, state.settings)).toBeNull()
+
+    await addClaude({ autoModels: { guidance: '' } }, id)
+    expect(await connectionAutoGuidance(id, admin, state.settings)).toBeNull()
+  })
+
+  it('stays Auto where it is saved, and runs as the connection\'s fallback tier', async () => {
+    const id = await addClaude()
+    const sonnet = resolveSelection({ llmProviderId: id, model: 'sonnet' }, [await info(id)])!.wireModel
+    await setGlobalSelection('default', { llmProviderId: id, ...auto })
+    expect((await listConnectionsWithSelection(admin)).defaultSelection).toEqual({ llmProviderId: id, ...auto })
+
+    // The app default, an agent's default, and a pick all reach a run the same way.
+    expect(await resolveSelectionHierarchy()).toMatchObject({ llmProviderId: id, model: sonnet, wireModel: sonnet })
+    expect(await resolveSelectionHierarchy({ llmProviderId: id, ...auto })).toMatchObject({ model: sonnet, wireModel: sonnet })
+    expect((await resolveHelperSelection()).wireModel).toBe(sonnet)
+
+    await addClaude({ autoModels: { fallback: 'fast' } }, id)
+    const haiku = resolveSelection({ llmProviderId: id, model: 'haiku' }, [await info(id)])!.wireModel
+    expect(await resolveSelectionHierarchy()).toMatchObject({ model: haiku, wireModel: haiku })
+  })
+
+  it('runs with an effort and speed its fallback model has, whatever was saved for the stronger ones', async () => {
+    const id = await saveConnection({ name: 'Local', provider: 'generic', config: { apiKeys: { genericApiKey: 'key', genericBaseUrl: 'https://local.example' } },
+      modelOverrides: [
+        { id: 'small', label: 'Small', supportedEfforts: ['low', 'medium'] },
+        { id: 'large', label: 'Large', supportedEfforts: ['low', 'medium', 'max'], supportedSpeeds: ['normal', 'fast'] },
+      ],
+      autoModels: { fast: 'small', strongest: 'large', fallback: 'fast' },
+    }, admin)
+    await setGlobalSelection('default', { llmProviderId: id, model: 'large' })
+    const run = async (defaultModel: string) => resolveConnectionRuntimeInherit(
+      {}, { defaultModel, defaultLlmProviderId: id, defaultEffort: 'max', defaultSpeed: 'fast' }, await getEffectiveModels(), state.settings)
+    expect(await run(AUTO_MODEL)).toMatchObject({ model: 'small', effort: 'medium', speed: 'normal' })
+    expect(await run('large')).toMatchObject({ model: 'large', effort: 'max', speed: 'fast' })
+  })
+
+  it('is given to clients of an agent\'s preferences as the model it falls back to, flagged', async () => {
+    const id = await addClaude()
+    await setGlobalSelection('default', { llmProviderId: id, model: 'opus' })
+    const sonnet = resolveSelection({ llmProviderId: id, model: 'sonnet' }, [await info(id)])!.wireModel
+    const { agentPreferencesResponse } = await import('../services/agent-preferences-service')
+    expect(await agentPreferencesResponse({ defaultModel: AUTO_MODEL, defaultLlmProviderId: id, defaultEffort: 'high' }))
+      .toEqual({ defaultModel: sonnet, defaultModelAuto: true, defaultLlmProviderId: id, defaultEffort: 'high' })
+    expect(await agentPreferencesResponse({ defaultModel: 'opus', defaultLlmProviderId: id })).toEqual({ defaultModel: 'opus', defaultLlmProviderId: id })
+    expect(await agentPreferencesResponse({ defaultEffort: 'high' })).toEqual({ defaultEffort: 'high' })
+  })
+
+  it('counts as unset on a connection with no models for it', async () => {
+    const claude = await addClaude()
+    const other = await add('Other')
+    await setGlobalSelection('default', { llmProviderId: claude, model: 'opus' })
+    expect(await resolveSelectionHierarchy({ llmProviderId: other, ...auto })).toMatchObject({ llmProviderId: claude, model: 'opus' })
+    await expect(setGlobalSelection('default', { llmProviderId: other, ...auto })).rejects.toThrow('Select a model')
+  })
+
+  it('is not a model for summaries, nor one an agent can name for an automation', async () => {
+    const id = await addClaude()
+    await setGlobalSelection('default', { llmProviderId: id, model: 'opus' })
+    await expect(setGlobalSelection('summarizer', { llmProviderId: id, ...auto })).rejects.toThrow('Choose one model for summaries')
+    await expect(bindAgentModelChoice(AUTO_MODEL, {})).rejects.toThrow('Unknown model')
+  })
+
+  it('hands a subscription default a real summarizer model when the previous default was Auto', async () => {
+    const id = await addClaude()
+    await setGlobalSelection('default', { llmProviderId: id, ...auto })
+    const subscription = await saveConnection({
+      name: 'Max', provider: 'claude-subscription', config: { apiKeys: { claudeSubscriptionToken: 'sk-ant-oat01-test' } },
+    }, admin)
+    await setGlobalSelection('default', { llmProviderId: subscription, model: 'opus' })
+    expect(state.settings.llmSummarizer).toMatchObject({ llmProviderId: id })
+    expect(state.settings.llmSummarizer?.model).not.toBe(AUTO_MODEL)
   })
 })

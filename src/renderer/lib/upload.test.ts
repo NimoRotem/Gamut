@@ -94,6 +94,20 @@ describe('uploadFileChunked (XHR transport)', () => {
     await expect(p).resolves.toEqual({ path: '/p' })
   })
 
+  it('sends every field, and the chunk size, before the chunk itself', async () => {
+    const p = uploadFileChunked({ url: '/api/x', file: file(UPLOAD_CHUNK_SIZE + 10), fields: { mode: 'full' } })
+    FakeXHR.instances[0].respond(200, { status: 'chunk_received' })
+    await vi.advanceTimersByTimeAsync(0)
+    const last = FakeXHR.instances[1].body!
+    FakeXHR.instances[1].respond(200, {})
+    await p
+
+    expect([...FakeXHR.instances[0].body!.keys()]).toEqual(['uploadId', 'chunkIndex', 'totalChunks', 'chunkSize', 'filename', 'mode', 'chunk'])
+    expect(FakeXHR.instances[0].body!.get('chunkSize')).toBe(String(UPLOAD_CHUNK_SIZE))
+    expect(last.get('chunkSize')).toBe('10')
+    expect((last.get('chunk') as File).size).toBe(10)
+  })
+
   it('rejects with UploadStalledError after stallMs without progress and aborts the XHR', async () => {
     const p = uploadFileChunked({ url: '/api/x', file: file(10), stallMs: UPLOAD_STALL_MS })
     const xhr = FakeXHR.instances[0]

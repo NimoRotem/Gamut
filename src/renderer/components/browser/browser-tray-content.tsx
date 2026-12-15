@@ -202,7 +202,8 @@ export function BrowserTrayContent({
             <FollowAgentToggle autoFollow={stream.autoFollow} onToggle={stream.toggleAutoFollow} className="-mr-1" />
           </div>
           <div className="flex flex-1 min-h-0 flex-col -mx-2">
-            <BrowserActivityLog sessionId={sessionId} agentSlug={agentSlug} />
+            {/* Keyed: the log holds what it saw in one session's stream. */}
+            <BrowserActivityLog key={sessionId} sessionId={sessionId} agentSlug={agentSlug} />
           </div>
         </div>
       </div>

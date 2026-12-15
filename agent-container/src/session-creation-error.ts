@@ -1,4 +1,4 @@
-/** Only failures before the initial input is submitted carry rejection evidence. */
+/** The runtime never accepted the input, or it definitively discarded a transcript-only creation. */
 export class SessionInputNotAcceptedError extends Error {
   constructor(cause: unknown) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });

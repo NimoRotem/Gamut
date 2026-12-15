@@ -2934,6 +2934,27 @@ West</textarea></label>
       '<input name="reason" required placeholder="Why these?">\n<button type="button" name="preview">Preview</button>\n</form>\n' +
       '<script>setInterval(() => parent.postMessage({ type: \'superagent:html-block-form-values\', nonce: \'x\', forms: [{ name: \'x\', fields: [[\'UNASKED\', [\'1\']]] }] }, \'*\'), 500)</script>\n```\n'
     )],
+    ['html preview links', new SimpleTextResponseScenario(
+      '```html\n<table><tr><td><a href="https://example.test/report?year=2026#summary"><strong>Report</strong></a></td>' +
+      '<td><a target="_blank" href="https://example.test/details">Details</a></td></tr></table>\n' +
+      '<a href="#notes">Notes</a><p id="notes">Report notes</p>\n' +
+      '<script>document.querySelector("a").click()</script>\n```'
+    )],
+    ['html preview pictures', new SimpleTextResponseScenario(
+      'Review the weekly orders chart and add any notes.\n\n```html\n' +
+      `<form aria-label="Weekly orders review">
+<label>Review notes <input name="notes" placeholder="Add a note"></label>
+<picture><source srcset="https://example.test/preview-chart.png">
+  <img src="/workspace/uploads/images/preview.png" alt="Weekly orders chart" style="display:block;max-width:100%;height:auto;border-radius:8px">
+</picture>
+</form>
+<img src="file:///workspace/uploads/images/preview.png" alt="Same chart" hidden>
+<img src="/workspace/uploads/images/missing.png" alt="" data-testid="missing-picture">
+<img src="/workspace/uploads/images/corrupt.png" alt="" data-testid="corrupt-picture">
+<img src="https://example.test/preview-chart.png" alt="" data-testid="remote-picture">
+<script>document.querySelector('input[name="notes"]').dataset.ready = 'yes'</script>
+` + '\n```'
+    )],
     // Wide, many-column markdown table to exercise table breakout (SUP-319).
     ['wide table', new SimpleTextResponseScenario(
       'Here is the quarterly breakdown:\n\n' +
@@ -2970,12 +2991,14 @@ West</textarea></label>
     speed?: string
     model?: string
     initialMessage?: string
+    initialShouldQuery?: false
   } | null = null
   static createSessionCalls: Array<{
     effort?: string
     speed?: string
     model?: string
     initialMessage?: string
+    initialShouldQuery?: false
   }> = []
 
   static resetCallRecords(): void {
@@ -3797,31 +3820,25 @@ West</textarea></label>
 
   async createSession(options: CreateSessionOptions): Promise<ContainerSession> {
     // Match POST /sessions and SessionManager: the first message creates the
-    // runtime's canonical session ID. An empty idle session is not supported.
+    // runtime's canonical session ID, including for a transcript-only start.
     if (!options.initialMessage) throw new Error('initialMessage is required')
     // Resolve the selection exactly as the real container client does, so E2E
     // assertions see the concrete wire id the SDK would receive.
     const model = await resolveContainerModel(options.model, 'agent')
     // Record for E2E test assertions
-    MockContainerClient.lastCreateSessionCall = {
+    const call = {
       effort: options.effort,
       speed: options.speed,
       model,
       initialMessage: options.initialMessage,
+      ...(options.initialShouldQuery === false ? { initialShouldQuery: false as const } : {}),
     }
-    MockContainerClient.createSessionCalls.push({
-      effort: options.effort,
-      speed: options.speed,
-      model,
-      initialMessage: options.initialMessage,
-    })
+    MockContainerClient.lastCreateSessionCall = call
+    MockContainerClient.createSessionCalls.push(call)
     this.writeMockRecord({
       type: 'createSession',
       agentSlug: this.config.agentId,
-      effort: options.effort,
-      speed: options.speed,
-      model,
-      initialMessage: options.initialMessage,
+      ...call,
       // Secret env var NAMES the host resolved from the agent .env and passed to
       // the container — lets E2E assert a UI-added secret reaches the container
       // through the full setSecret → .env → listSecrets path.
@@ -3831,7 +3848,7 @@ West</textarea></label>
 
     // Simulate container startup latency for onboarding sessions so the
     // "Setting up your agent…" modal is visible long enough for E2E assertions.
-    if (options.initialMessage?.includes('agent-onboarding')) {
+    if (options.initialShouldQuery !== false && options.initialMessage.includes('agent-onboarding')) {
       await new Promise((r) => setTimeout(r, 2000))
     }
 
@@ -3850,6 +3867,17 @@ West</textarea></label>
     this.streamCallbacks.set(sessionId, new Set())
 
     console.log(`[MockContainerClient] Created session ${sessionId}`)
+
+    if (options.initialShouldQuery === false) {
+      this.writeJsonlEntry(sessionId, {
+        type: 'user',
+        queueTranscriptOnly: true,
+        uuid: options.initialMessageUuid,
+        message: { role: 'user', content: options.initialMessage },
+        timestamp: now,
+      })
+      return session
+    }
 
     // If there's an initial message, process it after a longer delay
     // to ensure the caller has time to subscribe to the stream

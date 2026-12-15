@@ -4,10 +4,12 @@ import { useIsDark } from '@renderer/hooks/use-theme'
 import { useSendMessage } from '@renderer/hooks/use-messages'
 import { useMessageStream } from '@renderer/hooks/use-message-stream'
 import { appendToSessionDraft, useDraftsStore } from '@renderer/context/drafts-context'
+import { AnalyticsContext } from '@renderer/context/analytics-context'
 import { Button } from '@renderer/components/ui/button'
 import { cn } from '@shared/lib/utils/cn'
 import { focusSessionComposer } from './composer-focus'
-import { STREAM_READY, useStreamingHtmlPreview } from './streaming-html-preview'
+import { PREVIEW_READY, useHtmlPreviewChannel } from './html-preview-channel'
+import { previewPicturePaths } from './html-preview-pictures'
 import { htmlPreviewBodyStyle, htmlPreviewControlStyle, htmlPreviewDocument } from '@shared/lib/html-preview'
 
 const HEIGHT_MESSAGE = 'superagent:html-block-height'
@@ -51,6 +53,8 @@ function themeStyle(): string {
     ':focus-visible{outline:2px solid hsl(var(--ring))!important;outline-offset:2px}' +
     ':focus:not(:focus-visible){outline:none!important}' +
     htmlPreviewControlStyle() +
+    // Network images stay hidden until the frame has a decoded picture to draw.
+    ':where(img:not([src^="data:" i],[src^="blob:" i],:not([src])[srcset^="data:" i])){visibility:hidden}' +
     // A field shows focus on every click, so its ring is Input's: one pixel, on the border.
     ':where(input:not([type=checkbox],[type=radio],[type=range]),select,textarea):focus-visible{outline-width:1px!important;outline-offset:-1px!important}'
   )
@@ -62,6 +66,8 @@ function themeStyle(): string {
 // A report caused by the frame only getting taller means the content follows the frame's height
 // (100vh, innerHeight), so growing for it would loop up to the cap.
 const FRAME_SCRIPT = `
+  const channel = new MessageChannel()
+  parent.postMessage({ type: '${PREVIEW_READY}', nonce: document.currentScript.nonce }, '*', [channel.port2])
   const root = document.documentElement
   let lastWidth = innerWidth
   let followsFrame = false
@@ -87,10 +93,9 @@ const FRAME_SCRIPT = `
   }, { passive: false })
 `
 
-// Only our bridge gets the nonce. This port belongs to the document that opened it,
+// The port belongs to the document that opened it,
 // so navigating the frame cannot deliver later chat text to a different page.
 const STREAMING_SCRIPT = `
-  const channel = new MessageChannel()
   const template = document.createElement('template')
   channel.port1.onmessage = ({ data }) => {
     template.innerHTML = data
@@ -99,7 +104,72 @@ const STREAMING_SCRIPT = `
     // Positioned content can change scrollHeight without resizing the body or root.
     reportHeight()
   }
-  parent.postMessage({ type: '${STREAM_READY}', nonce: document.currentScript.nonce }, '*', [channel.port2])
+`
+
+// The sandbox forbids popups. Keep the frame in place and let the app open real
+// clicks, including Enter and middle-click. Bind before authored scripts run so
+// replacing MessagePort.prototype.postMessage cannot expose the private port.
+const LINK_SCRIPT = `
+  const sendLink = channel.port1.postMessage.bind(channel.port1)
+  const followLink = (event) => {
+    if (event.defaultPrevented || event.button !== (event.type === 'auxclick' ? 1 : 0)) return
+    const link = event.target.closest?.('a[href], area[href]')
+    if (!link) return
+    event.preventDefault()
+    if (!event.isTrusted) return
+    const href = link.getAttribute('href').trim()
+    // Even a bare fragment resolves against the chat URL in a srcdoc frame.
+    if (href.startsWith('#')) {
+      document.getElementById(href.slice(1))?.scrollIntoView({ block: 'nearest' })
+    } else {
+      sendLink(href)
+    }
+  }
+  addEventListener('click', followLink)
+  addEventListener('auxclick', followLink)
+`
+
+// The parent picks the workspace files. A blob URL belongs to the document
+// that creates it, so the sandbox creates its own and gives it to every matching image.
+const PICTURE_SCRIPT = `
+  const imagesReady = new Promise(resolve => {
+    addEventListener('DOMContentLoaded', () => {
+      const imagesBySource = new Map()
+      for (const image of Document.prototype.querySelectorAll.call(document, 'img[src]')) {
+        const src = image.getAttribute('src')
+        const images = imagesBySource.get(src)
+        if (images) images.push(image)
+        else imagesBySource.set(src, [image])
+      }
+      resolve(imagesBySource)
+    }, { once: true })
+  })
+  // Read port events through the original getter before authored scripts can replace it and see the private port.
+  const messageData = Function.call.bind(Object.getOwnPropertyDescriptor(MessageEvent.prototype, 'data').get)
+  channel.port1.onmessage = async (event) => {
+    const { sources, picture } = messageData(event)
+    const imagesBySource = await imagesReady
+    const images = sources.flatMap(src => imagesBySource.get(src) ?? [])
+    if (!images.length) return
+    const url = URL.createObjectURL(picture)
+    const probe = new Image()
+    probe.src = url
+    try {
+      await probe.decode()
+    } catch {
+      URL.revokeObjectURL(url)
+      return
+    }
+    let used = false
+    for (const image of images) {
+      if (!image.isConnected || !sources.includes(image.getAttribute('src'))) continue
+      image.removeAttribute('srcset')
+      for (const candidate of image.closest('picture')?.querySelectorAll('source') ?? []) candidate.remove()
+      image.src = url
+      used = true
+    }
+    if (!used) URL.revokeObjectURL(url)
+  }
 `
 
 const FORM_SCRIPT = `
@@ -247,27 +317,31 @@ function fieldLine(field: unknown): string[] {
 const oneLine = (text: string) => text.replace(/\s+/g, ' ')
 
 /** The document as the chat renders it: policy, theme, and frame script come before authored markup. */
-function renderHtmlBlockDocument(source: string | undefined, scheme: 'light' | 'dark') {
+function renderHtmlBlockDocument(source: string | undefined, scheme: 'light' | 'dark', hasPictures: boolean) {
   const style = `<style>${themeStyle()}</style>`
-  const script = `(() => {${FRAME_SCRIPT}${source === undefined ? STREAMING_SCRIPT : FORM_SCRIPT}})()`
+  const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))))
+  const behavior = source === undefined ? STREAMING_SCRIPT : LINK_SCRIPT + FORM_SCRIPT + (hasPictures ? PICTURE_SCRIPT : '')
+  const script = `<script nonce="${nonce}">(() => {${FRAME_SCRIPT}${behavior}})()</script>`
   if (source === undefined) {
-    const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))))
-    const body = `</head><body inert><script nonce="${nonce}">${script}</script></body>`
-    return { srcDoc: htmlPreviewDocument(body, scheme, style, nonce), nonce }
+    const body = `</head><body inert>${script}</body>`
+    return { srcDoc: htmlPreviewDocument(body, scheme, style, { scriptNonce: nonce }), nonce }
   }
-  return { srcDoc: htmlPreviewDocument(source, scheme, `${style}<script>${script}</script>`) }
+  return { srcDoc: htmlPreviewDocument(source, scheme, style + script, { allowBlobImages: hasPictures }), nonce }
 }
 
-export function HtmlBlock({ source, fallback, streaming = false }: { source: string; fallback: ReactNode; streaming?: boolean }) {
+export function HtmlBlock({
+  source, fallback, streaming = false, agentSlug,
+}: { source: string; fallback: ReactNode; streaming?: boolean; agentSlug?: string }) {
   const scheme = useIsDark() ? 'dark' : 'light'
   const savedSource = streaming ? undefined : source
-  const { srcDoc, nonce } = useMemo(() => renderHtmlBlockDocument(savedSource, scheme), [savedSource, scheme])
+  const pictures = useMemo(() => savedSource && agentSlug ? previewPicturePaths(savedSource, agentSlug) : undefined, [savedSource, agentSlug])
+  const { srcDoc, nonce } = useMemo(() => renderHtmlBlockDocument(savedSource, scheme, Boolean(pictures?.size)), [savedSource, scheme, pictures])
   const frameRef = useRef<HTMLIFrameElement>(null)
-  useStreamingHtmlPreview(frameRef, nonce, source)
   const [height, setHeight] = useState(() => streaming ? 1 : measuredHeights.get(source) ?? INITIAL_HEIGHT)
   const heightRef = useRef(height)
   const loadedDoc = useRef<string | null>(null)
   const [navigatedAway, setNavigatedAway] = useState(false)
+  useHtmlPreviewChannel(frameRef, navigatedAway ? undefined : nonce, { streamingSource: streaming ? source : undefined, pictures })
   const target = useContext(HtmlFormTargetContext)
   const [hasForm, setHasForm] = useState(false)
   // Read from the source too, so a form's card is there from the first paint instead of appearing on load.
@@ -338,6 +412,8 @@ export function HtmlBlock({ source, fallback, streaming = false }: { source: str
 function HtmlFormBar({ frameRef, target }: { frameRef: RefObject<HTMLIFrameElement | null>; target: HtmlFormTarget }) {
   const drafts = useDraftsStore()
   const { mutate: sendMessage, isPending } = useSendMessage()
+  // Read without the throwing hook: a preview also renders where there is no provider.
+  const analytics = useContext(AnalyticsContext)
   const { isActive } = useMessageStream(target.sessionId, target.agentSlug, ['isActive'])
   const [sent, setSent] = useState(false)
   // Only the answer to the app's own request, after a click on these buttons, counts.
@@ -355,7 +431,17 @@ function HtmlFormBar({ frameRef, target }: { frameRef: RefObject<HTMLIFrameEleme
       if (text === null) return
       if (pending.mode === 'send') {
         if (isActive || isPending) return
-        sendMessage({ sessionId: target.sessionId, agentSlug: target.agentSlug, content: text }, { onSuccess: () => setSent(true) })
+        sendMessage({ sessionId: target.sessionId, agentSlug: target.agentSlug, content: text }, {
+          onSuccess: (result) => {
+            setSent(true)
+            // This send skips the composer, which is where typed messages are counted.
+            analytics?.track('message_sent', {
+              origin: 'user', input_mode: 'form',
+              session_id: target.sessionId, credential_source: result.credentialSource ?? 'unknown',
+              notify_only: false,
+            })
+          },
+        })
       } else {
         appendToSessionDraft(drafts, target.sessionId, text, { prepend: false })
         queueMicrotask(() => focusSessionComposer(target.sessionId))
@@ -363,7 +449,7 @@ function HtmlFormBar({ frameRef, target }: { frameRef: RefObject<HTMLIFrameEleme
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [frameRef, target, drafts, sendMessage, isActive, isPending])
+  }, [frameRef, target, drafts, sendMessage, isActive, isPending, analytics])
 
   useEffect(() => {
     if (!sent) return

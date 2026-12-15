@@ -28,6 +28,7 @@ import { getSecretEnvVars } from '@shared/lib/services/secrets-service'
 import { resolveSessionDefaults, type SessionRuntimePick } from '@shared/lib/services/session-defaults'
 import { captureException } from '@shared/lib/error-reporting'
 import { appendAttachedFiles } from '@shared/lib/utils/attached-files'
+import { DEADLINE, raceDeadline } from '@shared/lib/utils/race-deadline'
 import {
   removeTransferredAttachments,
   transferXAgentAttachments,
@@ -42,20 +43,39 @@ import {
   startRead,
   type XAgentCaller,
 } from './caller'
-import {
-  DELIVERY_CUTOFF_MS,
-  SUBSCRIBE_TIMEOUT_MS,
-  deliveryCutoffError,
-  resolveSyncWait,
-  lateDeliveryRevokedError,
-  readLastAssistantMessage,
-  subscribeWithTimeout,
-  syncWaitPromotedNote,
-  waitForTurnWithinBudget,
-} from './sync-wait'
 import { fail, type XAgentResult } from './operations'
+import { calleeBaseline, INVOKE_NO_WAIT_NOTE, INVOKE_WAIT_NOTE, openCalleeWait } from './wait-notices'
 
 const X_AGENT_SENTRY = { area: 'x-agent', op: 'invoke' } as const
+
+// Leave a minute before the container's 300s response-header timeout. A
+// late prompt could start work after the caller has already retried.
+const DELIVERY_CUTOFF_MS = 240_000
+const SUBSCRIBE_TIMEOUT_MS = Number(process.env.X_AGENT_SUBSCRIBE_TIMEOUT_MS) || 30_000
+
+function deliveryCutoffError(): string {
+  return (
+    `Target agent took too long to become ready (over ${Math.round(DELIVERY_CUTOFF_MS / 1000)}s), ` +
+    'so the prompt was NOT delivered. It is safe to retry.'
+  )
+}
+
+function lateDeliveryRevokedError(): string {
+  return (
+    `Target agent took too long to start the session (over ${Math.round(DELIVERY_CUTOFF_MS / 1000)}s total). ` +
+    'The invocation was cancelled and any late-created session is revoked, so nothing is running — ' +
+    'it is safe to retry.'
+  )
+}
+
+async function subscribeWithTimeout(subscribe: Promise<void>): Promise<void> {
+  const result = await raceDeadline(subscribe, Date.now() + SUBSCRIBE_TIMEOUT_MS)
+  if (result === DEADLINE) {
+    // The stalled attach may still settle later. Handle a late rejection.
+    subscribe.catch(() => {})
+    throw new Error(`Timed out attaching to session stream after ${SUBSCRIBE_TIMEOUT_MS}ms`)
+  }
+}
 
 /**
  * Resolve the user who sent the message currently driving an agent session.
@@ -180,7 +200,6 @@ export interface InvokeInput {
   slug?: string
   prompt: string
   sessionId?: string
-  sync?: boolean
   /** Paths in the calling agent's workspace; an agent caller only. */
   attachments?: string[]
   model?: string
@@ -188,29 +207,16 @@ export interface InvokeInput {
   speed?: SpeedLevel
   /** Aborts an attachment transfer when the request goes away. */
   signal?: AbortSignal
-  /**
-   * How long a sync invoke may wait for the turn, in ms. Clamped to
-   * (0, the configured maximum]; absent = the maximum. Not on the agent route.
-   * A value that is not a positive finite number also means the maximum: it is
-   * never "don't wait". The budget runs from entry, so container start and
-   * session creation spend it too, and a short wait can be gone before the
-   * turn is waited on (the call then answers 'running').
-   */
-  syncWaitMs?: number
 }
 
-export type InvokeOutcome =
-  | { sessionId: string; status: 'running'; error?: string }
-  | { sessionId: string; status: 'completed'; lastMessage: string | undefined }
+export type InvokeOutcome = { sessionId: string; status: 'running'; error?: string }
 
 export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Promise<XAgentResult<InvokeOutcome>> {
-  // Stamp both clocks before any slow pre-work (policy review, container
-  // startup, session creation): the sync budget governs how long we wait for
-  // the turn, the delivery cutoff governs whether we deliver the prompt at all
-  // — so the total response time stays under the container fetch's 300s header
-  // timeout, and no prompt is delivered to a caller that already gave up.
-  const syncWait = resolveSyncWait(input.syncWaitMs)
-  const syncDeadline = Date.now() + syncWait.ms
+  // Stamp the clock before any slow pre-work (policy review, container
+  // startup, session creation): the delivery cutoff governs whether we deliver
+  // the prompt at all — so the total response time stays under the container
+  // fetch's 300s header timeout, and no prompt is delivered to a caller that
+  // already gave up.
   const deliveryCutoff = Date.now() + DELIVERY_CUTOFF_MS
   const callerSlug = caller.kind === 'agent' ? caller.agentSlug : undefined
   const callerSessionId = caller.kind === 'agent' ? caller.sessionId : undefined
@@ -219,7 +225,6 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
     slug: rawTargetSlug,
     prompt,
     sessionId: existingSessionId,
-    sync,
     attachments = [],
     model,
     effort,
@@ -274,8 +279,7 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
   }
 
   // A running session takes an invoke into its turn, so a session messaging
-  // itself would read its own prompt as a follow-up, and a sync wait would wait
-  // on the turn that is waiting for it.
+  // itself would read its own prompt as a follow-up.
   if (targetSlug === callerSlug && existingSessionId && existingSessionId === callerSessionId) {
     return fail(400, 'A session cannot send a message to itself. Omit session_id to start a worker session.')
   }
@@ -331,11 +335,13 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
   }
 
   const policy = await checkCallerPolicy(caller, 'invoke', targetSlug, target.name, {
+    toolUseId: input.callerToolUseId,
     preview: prompt.slice(0, 200),
     fileTransfer: attachments.length ? { kind: 'send', paths: attachments } : undefined,
     savedDecision,
     runtime,
     decideAgain,
+    signal,
   })
   if (!policy.allowed) {
     return fail(403, policy.reason ?? 'Forbidden')
@@ -343,7 +349,7 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
   // The person allowing the card picked another model for the new session.
   if (policy.pick) pick = policy.pick
 
-  // Record only accepted deliveries, including continuations, before a synchronous caller starts waiting.
+  // Record only accepted deliveries, including continuations.
   const recordInvocation = async (sessionId: string) => {
     if (!callerAgent || !callerSessionId) return
     try {
@@ -359,6 +365,20 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
       captureException(error, { tags: { area: 'x-agent', op: 'record-invocation' } })
     }
   }
+  // An agent's session waits on the session it handed the prompt to, and hears when it finishes.
+  // The note says which: it rides in `error`, which the container prints as `note:`.
+  const openWait = async (sessionId: string, since: number, baseline: Awaited<ReturnType<typeof calleeBaseline>>): Promise<string | undefined> => {
+    if (!callerSlug || !callerSessionId) return undefined
+    const opened = await openCalleeWait({
+      waiter: { type: 'session', agentSlug: callerSlug, sessionId: callerSessionId },
+      on: { kind: 'agent-session', agentSlug: targetSlug, sessionId, ...(input.callerToolUseId ? { toolUseId: input.callerToolUseId } : {}) },
+      since,
+      ...baseline,
+    })
+    return opened ? INVOKE_WAIT_NOTE : INVOKE_NO_WAIT_NOTE
+  }
+  const running = (sessionId: string, note: string | undefined): XAgentResult<InvokeOutcome> =>
+    ({ ok: true, value: { sessionId, status: 'running', ...(note ? { error: note } : {}) } })
   return runWithOptionalUser(attributedUserId, async (): Promise<XAgentResult<InvokeOutcome>> => {
     // Stages for runtime 500s: ensure_running → create_session / send_message.
     let stage = 'ensure_running'
@@ -390,12 +410,11 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
           stagedTargetDirectory = transferred.targetDirectory
           deliveredPrompt = appendAttachedFiles(prompt, transferred.attachments.map((item) => item.targetPath))
         }
-        // Last reply flushed before THIS prompt goes out — used to make sure a
-        // fast turn's answer isn't confused with the previous turn's while the
-        // new entry is still being written to the JSONL file.
-        const replyBoundary = sync
-          ? await target.messages.findLastEntry(existingSessionId, { kind: 'assistant' })
-          : null
+        // Read before THIS prompt goes out, for a wait the caller's session
+        // opens: the last reply, so a fast turn's answer isn't confused with the
+        // previous turn's while the new entry is still being written to the
+        // JSONL file, and the cards already held, which do not pause it.
+        const baseline = callerSessionId ? await calleeBaseline(target, existingSessionId) : { cardsBefore: [] }
         stage = 'subscribe'
         // Attached here rather than by the delivery, so the attach is bounded
         // and the cutoff below is checked after it.
@@ -439,6 +458,7 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
           }
         }
         promptDeliveryStarted = true
+        const deliveryStartedAt = Date.now()
         try {
           // A session in the middle of a turn takes the prompt into that turn,
           // as a user's message does.
@@ -455,42 +475,9 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
           throw sendError
         }
 
+        const note = await openWait(existingSessionId, deliveryStartedAt, baseline)
         await recordInvocation(existingSessionId)
-        if (sync) {
-          stage = 'wait_for_idle'
-          let outcome: 'completed' | 'timeout'
-          try {
-            outcome = await waitForTurnWithinBudget(target, existingSessionId, syncDeadline)
-          } catch (error) {
-            return { ok: true, value: {
-              sessionId: existingSessionId,
-              status: 'running',
-              error: error instanceof Error ? error.message : String(error),
-            } }
-          }
-          if (outcome === 'timeout') {
-            // Budget exhausted (whether before or during the wait) means the
-            // target is simply still working — promote to the async contract
-            // with explicit guidance so the caller polls instead of re-invoking
-            // (a re-invoke duplicates the whole run).
-            return { ok: true, value: {
-              sessionId: existingSessionId,
-              status: 'running',
-              error: syncWaitPromotedNote(syncWait),
-            } }
-          }
-          const lastMessage = await readLastAssistantMessage(
-            target,
-            existingSessionId,
-            replyBoundary?.uuid,
-          )
-          return { ok: true, value: {
-            sessionId: existingSessionId,
-            status: 'completed',
-            lastMessage: lastMessage?.content,
-          } }
-        }
-        return { ok: true, value: { sessionId: existingSessionId, status: 'running' } }
+        return running(existingSessionId, note)
       }
 
       stage = 'ensure_running'
@@ -551,6 +538,7 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
         ? { invokedByAgentSlug: caller.agentSlug }
         : withoutServiceOwnedMetadata(caller.sessionMetadata)
       promptDeliveryStarted = true
+      const deliveryStartedAt = Date.now()
       let containerSession: ContainerSession
       try {
         containerSession = await target.sessions.start({
@@ -601,6 +589,7 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
         )
       }
       const newSessionId = containerSession.id
+      const note = await openWait(newSessionId, deliveryStartedAt, { cardsBefore: [] })
       await recordInvocation(newSessionId)
       if (initialMessageUuid && createdByUserId) {
         await insertMessageAuthorBestEffort({
@@ -614,37 +603,7 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
       // UI can show the session at once instead of at its next poll.
       globalFeed.publish({ type: 'session_updated', sessionId: newSessionId, agentSlug: targetSlug })
 
-      if (sync) {
-        stage = 'wait_for_idle'
-        let outcome: 'completed' | 'timeout'
-        try {
-          outcome = await waitForTurnWithinBudget(target, newSessionId, syncDeadline)
-        } catch (error) {
-          return { ok: true, value: {
-            sessionId: newSessionId,
-            status: 'running',
-            error: error instanceof Error ? error.message : String(error),
-          } }
-        }
-        if (outcome === 'timeout') {
-          // Budget exhausted (whether before or during the wait) means the
-          // target is simply still working — promote to the async contract
-          // with explicit guidance so the caller polls instead of re-invoking
-          // (a re-invoke duplicates the whole run).
-          return { ok: true, value: {
-            sessionId: newSessionId,
-            status: 'running',
-            error: syncWaitPromotedNote(syncWait),
-          } }
-        }
-        const lastMessage = await readLastAssistantMessage(target, newSessionId)
-        return { ok: true, value: {
-          sessionId: newSessionId,
-          status: 'completed',
-          lastMessage: lastMessage?.content,
-        } }
-      }
-      return { ok: true, value: { sessionId: newSessionId, status: 'running' } }
+      return running(newSessionId, note)
     } catch (err) {
       if (!promptDeliveryStarted && stagedTargetFiles && stagedTargetDirectory) {
         await removeTransferredAttachments(stagedTargetFiles, stagedTargetDirectory).catch(() => {})

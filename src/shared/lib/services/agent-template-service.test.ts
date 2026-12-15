@@ -71,7 +71,8 @@ vi.mock('@shared/lib/config/settings', () => ({
   })),
 }))
 
-vi.mock('@shared/lib/utils/retry', () => ({
+vi.mock('@shared/lib/utils/retry', async (orig) => ({
+  ...(await orig<typeof import('@shared/lib/utils/retry')>()),
   withRetry: async (fn: () => Promise<unknown>) => fn(),
 }))
 

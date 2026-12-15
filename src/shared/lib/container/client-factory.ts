@@ -18,6 +18,7 @@ import { offersRuntime } from '@shared/lib/facts/capabilities'
 import { getServerFacts } from '@shared/lib/facts/server-facts'
 import { BaseContainerClient, execWithPath, spawnWithPath, AGENT_CONTAINER_PATH } from './base-container-client'
 import { findBundledAgentImage, type BundledAgentImageArchive } from './bundled-agent-image'
+import { assertValidImageReference } from './container-settings-validation'
 import { platform, homedir } from 'os'
 import * as fs from 'fs'
 import { statfs } from 'fs/promises'
@@ -454,6 +455,7 @@ export async function getAvailableDiskSpace(): Promise<number> {
  */
 export async function checkImageExists(runner: ContainerRunner, image: string, opts?: { timeoutMs?: number }): Promise<boolean> {
   try {
+    assertValidImageReference(image)
     const cli = getCliCommand(runner)
     await execWithPath(`${cli} image inspect ${image}`, opts)
     return true
@@ -491,6 +493,12 @@ export function pullImage(
   image: string,
   onProgress?: (progress: ImagePullProgress) => void
 ): Promise<void> {
+  // The image reaches spawn() argv, which Windows hands to a shell.
+  try {
+    assertValidImageReference(image)
+  } catch (error) {
+    return Promise.reject(error)
+  }
   const key = `${runner}:${image}`
   const existing = inflightPulls.get(key)
   if (existing) {
@@ -580,6 +588,12 @@ export function classifyImageCheckOutput(output: string): ImageCheckVerdict {
  */
 export function checkImageIntegrity(runner: ContainerRunner, image: string): Promise<{ verdict: ImageCheckVerdict; output: string }> {
   return new Promise((resolve) => {
+    try {
+      assertValidImageReference(image)
+    } catch (error) {
+      resolve({ verdict: 'inconclusive', output: error instanceof Error ? error.message : String(error) })
+      return
+    }
     const cli = getCliPath(runner)
     const encoded = Buffer.from(IMAGE_CHECK_SCRIPT, 'utf8').toString('base64')
     const decodeAndRun = "eval(Buffer.from(process.env.IMAGE_CHECK,'base64').toString())"
@@ -987,6 +1001,12 @@ export function buildImage(
   onProgress?: (progress: ImagePullProgress) => void
 ): Promise<void> {
   return new Promise((resolve, reject) => {
+    try {
+      assertValidImageReference(image)
+    } catch (error) {
+      reject(error)
+      return
+    }
     const cli = getCliPath(runner)
     const proc = spawnWithPath(cli, ['build', '-t', image, AGENT_CONTAINER_PATH])
 

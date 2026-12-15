@@ -6,6 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LocalFileOps, createLocalFileOps } from './local-file-ops'
 import { describeFileOpsContract } from './testing/file-ops-contract'
 import { WorkspaceFileError } from './workspace-path'
+import { stopForcingWorkspaceFilesAfterEachTest, workspaceFilesGoByPathInThisTest } from '@shared/lib/workspace-confinement/testing'
+
+stopForcingWorkspaceFilesAfterEachTest()
 
 async function tempRoot(): Promise<string> {
   return fs.promises.mkdtemp(path.join(os.tmpdir(), 'local-file-ops-'))
@@ -71,6 +74,9 @@ describe('LocalFileOps — links and host files', () => {
   })
 
   it('publishes under the lock after the content is written, and cleans up a refused write under it too', async () => {
+    // Watches Node's own `fs` calls, which is how the path-based write does this. The confined write's
+    // version of the same promise is in local-file-ops.confined-writes.test.ts.
+    workspaceFilesGoByPathInThisTest()
     const body = () => new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new TextEncoder().encode('x')); controller.close() } })
     let held = false
     const lock = async (fn: () => Promise<void>) => { held = true; try { await fn() } finally { held = false } }
@@ -157,7 +163,7 @@ describe('LocalFileOps — links and host files', () => {
   it('resolve reports where a link leads inside the workspace', async () => {
     await fs.promises.mkdir(path.join(root, 'real'))
     await fs.promises.writeFile(path.join(root, 'real', 'x.txt'), 'x')
-    await fs.promises.symlink(path.join(root, 'real'), path.join(root, 'alias'))
+    await fs.promises.symlink('real', path.join(root, 'alias'))
     expect(await files.resolve('alias')).toBe('real')
     expect(await files.resolve('alias/x.txt')).toBe('real/x.txt')
     expect(await files.resolve('real/x.txt')).toBe('real/x.txt')
@@ -171,7 +177,7 @@ describe('LocalFileOps — links and host files', () => {
   })
 
   it('resolve reads a dangling or looping link as absent', async () => {
-    await fs.promises.symlink(path.join(root, 'nowhere'), path.join(root, 'dangling.txt'))
+    await fs.promises.symlink('nowhere', path.join(root, 'dangling.txt'))
     await fs.promises.symlink('loop', path.join(root, 'loop'))
     expect(await files.resolve('dangling.txt')).toBeNull()
     expect(await files.resolve('loop')).toBeNull()
@@ -247,6 +253,9 @@ describe('LocalFileOps — links and host files', () => {
   })
 
   it('creates a write\'s parent directories only when the write finds them missing', async () => {
+    // Watches Node's own `fs` calls, which is how the path-based write does this. The confined write's
+    // version of the same promise is in local-file-ops.confined-writes.test.ts.
+    workspaceFilesGoByPathInThisTest()
     const mkdir = vi.spyOn(fs.promises, 'mkdir')
     try {
       await files.putDoc('top.txt', 'in the root')

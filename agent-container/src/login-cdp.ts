@@ -39,6 +39,12 @@ export function onCdpConnectionClosed(callback: (() => void) | null): void {
 
 const CALL_TIMEOUT_MS = 5_000
 const OPEN_TIMEOUT_MS = 5_000
+/**
+ * Idle time before the kernel sends a TCP keepalive probe. A NAT on the way
+ * out (the cloud agent VM's, about 350 s) drops a silent flow, and with it
+ * the close of a cloud browser that ended: the socket then never closes.
+ */
+const TCP_KEEPALIVE_MS = 30_000
 /** How long an out-of-process frame's target may take to attach. */
 const CHILD_ATTACH_TIMEOUT_MS = 1_500
 /** Name of the isolated world the login functions run in. */
@@ -82,6 +88,7 @@ export class CdpConnection {
 
   private static async connect(wsUrl: string, failure: string): Promise<WebSocket> {
     const ws = new WebSocket(wsUrl)
+    ws.once('upgrade', (response) => response.socket.setKeepAlive(true, TCP_KEEPALIVE_MS))
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         ws.terminate()

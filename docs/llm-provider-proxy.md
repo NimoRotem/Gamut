@@ -12,6 +12,12 @@ For expiring credentials, the proxy calls the existing authenticated app runtime
 
 ## Translation and capabilities
 
+The agent SDK makes background calls on the chat’s connection, including extraction for
+native `WebFetch`. It uses the active provider’s default summarizer when that model can
+run on the connection and falls back to the chat model otherwise. An explicit background-model
+environment override on the connection takes precedence. The app-wide summarizer is a
+separate setting for host-side tasks.
+
 Protocol conversion is owned by the shared library. The container owns HTTP, cancellation, routing, credential callbacks and adapter hooks for provider restrictions. It passes through native Messages when only provider adaptations are needed.
 
 Claude Code's local ToolSearch works with deferred tools: the proxy expands `tool_reference` results using schemas present in that request. It sends ordinary tools plus discovered or previously called deferred tools. It maintains no cross-session tool cache. Native server-side tool-search protocols are not emulated.

@@ -1,6 +1,6 @@
 import type { VoiceProvider } from '../config/settings'
 
-export type SttProtocol = 'deepgram' | 'openai-realtime'
+export type SttProtocol = 'deepgram' | 'openai-realtime' | 'local'
 
 export interface VoiceTokenResponse {
   provider: VoiceProvider

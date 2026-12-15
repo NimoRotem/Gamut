@@ -19,6 +19,10 @@ const mocks = vi.hoisted(() => ({
   runtimeOptions: { model: 'chosen-model', llmProviderId: 'chosen-provider', effort: 'medium', speed: 'fast' },
   upload: vi.fn(),
   fetch: vi.fn(),
+  auto: undefined as { offered: boolean; ready: boolean; fallback: string; selected: boolean; tier: string | null; setTier: ReturnType<typeof vi.fn> } | undefined,
+  toRuntimeOptions: vi.fn(),
+  judge: { tier: null as string | null, deciding: false, decide: vi.fn() },
+  judged: vi.fn(),
 }))
 
 vi.mock('./use-sessions', () => ({
@@ -31,7 +35,13 @@ vi.mock('./use-agent-preferences', () => ({ useAgentPreferences: () => mocks.pre
 vi.mock('@renderer/components/messages/composer-options', () => ({
   useComposerOptions: (options: UseComposerOptionsArgs) => {
     mocks.modelOptions(options)
-    return { toRuntimeOptions: () => mocks.runtimeOptions, markSubmitted: mocks.markSubmitted }
+    return { toRuntimeOptions: mocks.toRuntimeOptions, markSubmitted: mocks.markSubmitted, auto: mocks.auto }
+  },
+}))
+vi.mock('./use-auto-model-tier', () => ({
+  useAutoModelTier: (args: unknown) => {
+    mocks.judged(args)
+    return mocks.judge
   },
 }))
 vi.mock('@renderer/lib/upload', () => ({ uploadFileChunked: mocks.upload, UPLOAD_STALL_MS: 30_000 }))
@@ -76,6 +86,9 @@ describe('useNewSessionComposer', () => {
     mocks.createSession.isPending = false
     mocks.createSession.mutateAsync.mockResolvedValue(created)
     mocks.preferences.isFetched = false
+    mocks.auto = undefined
+    mocks.toRuntimeOptions.mockImplementation(() => mocks.runtimeOptions)
+    mocks.judge = { tier: null, deciding: false, decide: vi.fn() }
     mocks.upload.mockImplementation(async ({ url }: { url: string }) => ({ path: `${url}/notes.txt` }))
     mocks.fetch.mockResolvedValue({ ok: true, json: async () => ({ path: '/workspace/uploads/project' }) })
   })
@@ -209,5 +222,64 @@ describe('useNewSessionComposer', () => {
     expect(mocks.modelOptions).toHaveBeenLastCalledWith(expect.objectContaining({ agentKey: 'planner', agentDefaultsReady: true }))
     rerender({ agentSlug: 'planner', waitForAgentDefaults: false, followDefaults: true })
     expect(mocks.modelOptions).toHaveBeenLastCalledWith(expect.objectContaining({ followDefaults: true, agentDefaultsReady: undefined }))
+  })
+
+  describe('with Auto selected', () => {
+    const setTier = vi.fn()
+    const auto = { offered: true, ready: true, fallback: 'balanced', selected: true, tier: null, setTier }
+    beforeEach(() => { mocks.auto = auto })
+    const mount = (agentPending?: boolean) => renderHook(() => useNewSessionComposer({
+      agentSlug: 'writer', draftKey: 'home:writer', autoModel: true, agentPending, onSessionCreated: vi.fn(),
+    }), { wrapper: withDraft('home:writer', {}) })
+
+    it('hands the picker the tier the text was judged to need, and whether it is being judged', () => {
+      mocks.judge = { tier: 'strongest', deciding: true, decide: vi.fn() }
+      const { result } = mount()
+      act(() => result.current.composer.setMessage('Plan the launch'))
+      expect(mocks.modelOptions).toHaveBeenLastCalledWith(expect.objectContaining({ allowAuto: true }))
+      expect(mocks.judged).toHaveBeenLastCalledWith({ agentSlug: 'writer', message: 'Plan the launch', attachments: [], enabled: true, hold: false })
+      expect(setTier).toHaveBeenLastCalledWith('strongest')
+      expect(result.current.composerOptions.auto).toMatchObject({ selected: true, deciding: true })
+    })
+
+    it('holds its judging while the agent may still change', () => {
+      mount(true)
+      expect(mocks.judged).toHaveBeenLastCalledWith(expect.objectContaining({ hold: true }))
+    })
+
+    it('sends on the tier of the final text, and takes one send while it is judged', async () => {
+      let decided!: (tier: string) => void
+      mocks.judge.decide.mockReturnValue(new Promise((resolve) => { decided = resolve }))
+      const { result } = mount()
+      act(() => result.current.composer.setMessage('Plan the launch'))
+      let sending!: Promise<void>
+      await act(async () => { sending = result.current.composer.handleSubmit({ preventDefault() {} }) })
+      expect(result.current.isDisabled).toBe(true)
+      await act(async () => { await result.current.composer.handleSubmit({ preventDefault() {} }) })
+      expect(mocks.judge.decide).toHaveBeenCalledOnce()
+      expect(mocks.createSession.mutateAsync).not.toHaveBeenCalled()
+
+      await act(async () => { decided('strongest'); await sending })
+      expect(mocks.toRuntimeOptions).toHaveBeenLastCalledWith('strongest')
+      expect(mocks.createSession.mutateAsync).toHaveBeenCalledOnce()
+      expect(result.current.isDisabled).toBe(false)
+    })
+
+    it('does not send text that may hold a password to be judged', () => {
+      const { result } = mount()
+      act(() => result.current.composer.setMessage('my key is sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-AA'))
+      expect(result.current.composer.potentialSecrets).not.toHaveLength(0)
+      expect(mocks.judged).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: false }))
+    })
+
+    it('judges nothing once a model is picked', async () => {
+      mocks.auto = { ...auto, selected: false }
+      const { result } = mount()
+      act(() => result.current.composer.setMessage('Plan the launch'))
+      expect(mocks.judged).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: false }))
+      await act(async () => { await result.current.composer.handleSubmit({ preventDefault() {} }) })
+      expect(mocks.judge.decide).not.toHaveBeenCalled()
+      expect(mocks.toRuntimeOptions).toHaveBeenLastCalledWith(undefined)
+    })
   })
 })

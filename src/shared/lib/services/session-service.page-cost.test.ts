@@ -31,6 +31,10 @@ import * as os from 'os'
 import { getSessionMessagesPage } from './session-service'
 import { createLocalSessionStore } from '@shared/lib/agent-actor/local-session-store'
 import { cursorId } from './testing/page-cursor'
+import { workspaceFilesGoByPath } from '@shared/lib/workspace-confinement/testing'
+
+// This file watches or replaces Node's `fs`, which the native workspace calls do not go through.
+workspaceFilesGoByPath()
 
 const KB = 1024
 const MB = 1024 * KB

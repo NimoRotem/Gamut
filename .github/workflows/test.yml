@@ -7,6 +7,10 @@ on:
   # not only the one at the bottom of the stack that targets main.
   pull_request:
 
+# Read-only token: this runs PR code (npm ci, tests) and never writes to the repo.
+permissions:
+  contents: read
+
 # A new push to a PR makes the run still going on its previous commit moot, so
 # that run is cancelled (about one PR run in five was overtaken this way).
 # Pushes to main are grouped by commit, so every commit on main is tested.
@@ -24,7 +28,9 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install dependencies
         uses: ./.github/actions/install-deps
@@ -39,10 +45,12 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           cache: 'npm'
@@ -64,7 +72,9 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install dependencies
         uses: ./.github/actions/install-deps
@@ -82,9 +92,15 @@ jobs:
   # merging coverage across jobs.
   unit-tests:
     runs-on: blacksmith-32vcpu-ubuntu-2404
+    permissions:
+      contents: read
+      # The coverage report action posts its summary as a PR comment.
+      pull-requests: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install dependencies
         uses: ./.github/actions/install-deps
@@ -102,7 +118,7 @@ jobs:
 
       - name: Coverage summary
         if: always()
-        uses: davelosert/vitest-coverage-report-action@v2
+        uses: davelosert/vitest-coverage-report-action@74c2d9210b4fc44c84d8213f61d7ec99837b7aa0 # v2.13.2
         with:
           json-summary-path: ./coverage/coverage-summary.json
           json-final-path: ./coverage/coverage-final.json
@@ -115,7 +131,9 @@ jobs:
     runs-on: blacksmith-8vcpu-ubuntu-2404
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install dependencies
         uses: ./.github/actions/install-deps
@@ -132,7 +150,9 @@ jobs:
     runs-on: blacksmith-32vcpu-ubuntu-2404
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install dependencies
         uses: ./.github/actions/install-deps
@@ -144,10 +164,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           cache: 'npm'
@@ -189,9 +211,15 @@ jobs:
   # which needs no login to read, and only reads it.
   container-integration:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Lists the PR's changed files (gh api .../pulls/N/files).
+      pull-requests: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # When the file list cannot be read, the tests run.
       - name: Check whether this PR changes the agent container
@@ -212,11 +240,11 @@ jobs:
 
       - name: Set up Docker Buildx
         if: steps.changes.outputs.container != 'false'
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build container image
         if: steps.changes.outputs.container != 'false'
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ./agent-container
           tags: superagent-container
@@ -246,7 +274,9 @@ jobs:
         shard: [1, 2, 3, 4, 5]
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install dependencies
         uses: ./.github/actions/install-deps
@@ -274,7 +304,7 @@ jobs:
 
       - name: Upload Playwright artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-playwright-artifacts-${{ matrix.shard }}
           path: |
@@ -297,7 +327,9 @@ jobs:
         group: [wizard-graph, sidebar-radix, mcp]
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install dependencies
         uses: ./.github/actions/install-deps
@@ -406,7 +438,7 @@ jobs:
 
       - name: Upload Playwright artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-playwright-artifacts-isolated-${{ matrix.group }}
           path: |
@@ -442,7 +474,9 @@ jobs:
     name: e2e-webkit-macos (repeat ${{ matrix.repeat }}/3)
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install dependencies
         uses: ./.github/actions/install-deps
@@ -475,7 +509,7 @@ jobs:
 
       - name: Upload Playwright artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-webkit-artifacts-${{ matrix.repeat }}
           path: |
@@ -500,7 +534,9 @@ jobs:
     name: e2e-webkit-macos (${{ matrix.group }})
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install dependencies
         uses: ./.github/actions/install-deps
@@ -566,7 +602,7 @@ jobs:
 
       - name: Upload Playwright artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-webkit-artifacts-${{ matrix.group }}
           path: |
@@ -585,7 +621,9 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install dependencies
         uses: ./.github/actions/install-deps
@@ -623,7 +661,7 @@ jobs:
 
       - name: Upload auth Playwright artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-auth-playwright-artifacts
           path: |
@@ -654,7 +692,9 @@ jobs:
         group: [navigation, interactions, cloud]
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install dependencies
         uses: ./.github/actions/install-deps
@@ -711,7 +751,7 @@ jobs:
 
       - name: Upload Electron navigation artifacts
         if: ${{ always() && matrix.group == 'navigation' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-electron-router-artifacts
           path: |
@@ -729,7 +769,7 @@ jobs:
 
       - name: Upload Electron interaction artifacts
         if: ${{ always() && matrix.group == 'interactions' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-electron-radix-artifacts
           path: |
@@ -747,7 +787,7 @@ jobs:
 
       - name: Upload Electron graph artifacts
         if: ${{ always() && matrix.group == 'interactions' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-electron-graph-artifacts
           path: |
@@ -765,7 +805,7 @@ jobs:
 
       - name: Upload Electron PDF artifacts
         if: ${{ always() && matrix.group == 'cloud' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-electron-pdf-artifacts
           path: |
@@ -787,7 +827,7 @@ jobs:
 
       - name: Upload Electron form artifacts
         if: ${{ always() && matrix.group == 'cloud' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-electron-forms-artifacts
           path: |
@@ -800,7 +840,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install dependencies
         uses: ./.github/actions/install-deps
@@ -820,7 +862,7 @@ jobs:
 
       - name: Upload a11y Playwright artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-a11y-playwright-artifacts
           path: |

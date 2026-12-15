@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { apiFetch } from '@renderer/lib/api'
 import { useAnalyticsTracking } from '@renderer/context/analytics-context'
 import { acquireMicStream, startAudioCapture, type AudioCaptureHandle, type CaptureKind } from '@renderer/lib/voice/shared/audio-capture'
+import { isMicrophonePermissionRefusal, microphonePermissionDenied, type MicrophonePermissionIssue } from '@renderer/lib/voice/shared/microphone-permission'
 import { createSttAdapter } from '@renderer/lib/voice/registry/stt'
 import { type SttAdapter, type VoiceProvider } from '@renderer/lib/voice/contracts/stt'
 import { resolveSttProtocol, type SttProtocol, type VoiceTokenResponse } from '@shared/lib/voice/stt-protocol'
@@ -80,11 +81,6 @@ interface SttTarget {
   protocol: SttProtocol
 }
 
-/** Denied or missing mic permission is the person's choice, not a defect. */
-function isMicPermissionRefusal(err: unknown): boolean {
-  return err instanceof DOMException && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError' || err.name === 'SecurityError')
-}
-
 function describeTrack(stream: MediaStream): Record<string, unknown> {
   const track = stream.getAudioTracks()[0]
   if (!track) return { present: false }
@@ -115,7 +111,7 @@ function describeSession(session: DictationSession): Record<string, unknown> {
 
 function reportSessionFailure(session: DictationSession | null, provider: VoiceProvider | undefined, stage: string, err: unknown): void {
   if (session) session.failed = true
-  if (isMicPermissionRefusal(err)) {
+  if (stage === 'capture' && isMicrophonePermissionRefusal(err)) {
     addRendererBreadcrumb('dictation', 'microphone permission refused', { stage })
     return
   }
@@ -163,13 +159,16 @@ interface UseVoiceInputOptions {
 
 type SttCredentials = VoiceTokenResponse
 
+/**
+ * `GET /api/voice/configured`. The renderer reads `capabilities`; the flat
+ * `configured`, `conversationEngine` and `supportsTts` beside it are the
+ * shipped iOS and watch apps' (`voice/mobile-compat.ts`).
+ */
 interface VoiceConfiguredStatus {
-  /** The dictation provider and its wire protocol. Absent on an older host. */
+  capabilities: { stt: boolean; tts: boolean; conversation: VoiceConversationEngine | null }
+  /** The dictation provider and its wire protocol, when dictation is ready. */
   sttProvider?: VoiceProvider
   sttProtocol?: SttProtocol
-  conversationEngine?: VoiceConversationEngine | null
-  configured: boolean
-  supportsTts: boolean
   /** Read-aloud voices the configured provider offers; empty when it cannot speak. */
   voices: TtsVoiceInfo[]
   /** The deployment's default among them (for anyone without their own pick). */
@@ -179,7 +178,7 @@ interface VoiceConfiguredStatus {
   liveDefaultVoice?: string
 }
 
-const NOT_CONFIGURED: VoiceConfiguredStatus = { configured: false, supportsTts: false, voices: [] }
+const NOT_CONFIGURED: VoiceConfiguredStatus = { capabilities: { stt: false, tts: false, conversation: null }, voices: [] }
 const NO_VOICES: TtsVoiceInfo[] = []
 
 function useVoiceConfiguredQuery() {
@@ -194,18 +193,19 @@ function useVoiceConfiguredQuery() {
   })
 }
 
-/** Until the status is in, or when it cannot be loaded, voice counts as not configured. */
+/**
+ * Until the status is in, or when it cannot be loaded, voice counts as not
+ * configured; so does a host too old to report `capabilities`.
+ */
 function useVoiceConfiguredStatus(): VoiceConfiguredStatus {
-  return useVoiceConfiguredQuery().data ?? NOT_CONFIGURED
-}
-
-function conversationEngineOf(status: VoiceConfiguredStatus): VoiceConversationEngine | null {
-  return status.conversationEngine ?? (status.configured && status.supportsTts ? 'chained' : null)
+  const { data } = useVoiceConfiguredQuery()
+  return data?.capabilities ? data : NOT_CONFIGURED
 }
 
 /** Hook to check whether voice input is fully configured (provider + API key). */
 export function useIsVoiceConfigured(): boolean {
-  return useVoiceConfiguredStatus().configured
+  const status = useVoiceConfiguredStatus()
+  return status.capabilities.stt
 }
 
 /**
@@ -213,7 +213,8 @@ export function useIsVoiceConfigured(): boolean {
  * Returns false if voice is not configured at all.
  */
 export function useIsTtsConfigured(): boolean {
-  return useVoiceConfiguredStatus().supportsTts
+  const status = useVoiceConfiguredStatus()
+  return status.capabilities.tts
 }
 
 /**
@@ -238,14 +239,14 @@ export function useLiveVoices(): { voices: TtsVoiceInfo[]; defaultVoice: string 
  * browser has a microphone API.
  */
 export function useCanUseVoiceMode(): boolean {
-  const { configured, supportsTts, conversationEngine } = useVoiceConfiguredStatus()
+  const status = useVoiceConfiguredStatus()
   const hasMic = typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getUserMedia
-  return configured && (supportsTts || !!conversationEngine) && hasMic
+  return hasMic && !!status.capabilities.conversation
 }
 
 /** The transport for in-session voice, separate from dictation and read-aloud. */
 export function useVoiceConversationEngine(): VoiceConversationEngine | null {
-  return conversationEngineOf(useVoiceConfiguredStatus())
+  return useVoiceConfiguredStatus().capabilities.conversation
 }
 
 /**
@@ -255,13 +256,13 @@ export function useVoiceConversationEngine(): VoiceConversationEngine | null {
  */
 export function useVoiceConversationProblem(): string | null {
   const { data, error } = useVoiceConfiguredQuery()
-  if (data) return conversationEngineOf(data) ? null : 'Voice is not set up on this host (Settings → Voice).'
+  if (data) return data.capabilities.conversation ? null : 'Voice is not set up on this host (Settings → Voice).'
   return error?.message ?? null
 }
 
 export function useVoiceInput({ onTranscriptUpdate, onDictated }: UseVoiceInputOptions) {
   const [state, setState] = useState<VoiceInputState>('idle')
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<string | MicrophonePermissionIssue | null>(null)
   const { track } = useAnalyticsTracking()
 
   const adapterRef = useRef<SttAdapter | null>(null)
@@ -424,7 +425,7 @@ export function useVoiceInput({ onTranscriptUpdate, onDictated }: UseVoiceInputO
       const message = err instanceof Error ? err.message : 'Failed to start recording'
       console.error('Voice input error:', err)
       reportSessionFailure(session, provider, stage, err)
-      setError(message)
+      setError(stage === 'capture' && isMicrophonePermissionRefusal(err) ? microphonePermissionDenied : message)
       // A stop already under way owns the text and the state; it is waiting on
       // this session's adapter, which closing releases.
       const stopping = stoppingRef.current

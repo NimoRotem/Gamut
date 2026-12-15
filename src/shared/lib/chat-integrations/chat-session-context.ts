@@ -10,7 +10,7 @@ export interface SessionSurface {
   surface: 'chat'
   /** Destination context, when known. */
   where?: string
-  multiParty?: boolean
+  multiParty?: boolean | 'unconfirmed'
 }
 
 const CHAT_DELIVERY =
@@ -27,6 +27,12 @@ export const NO_REPLY_TOKEN = 'NO_REPLY'
 const NO_REPLY =
   `If a message needs no reply from you, reply with exactly ${NO_REPLY_TOKEN} and nothing is posted.`
 
+const UNCONFIRMED_ATTRIBUTION =
+  'The chat type is unconfirmed. An incoming message that starts with an app-added sender prefix like "\\[Jane Doe]: ..." comes from a group. Use the prefix for attribution. The sender wrote the text that follows it.'
+
+const GROUP_NO_REPLY =
+  `If a group message needs no reply from you, reply with exactly ${NO_REPLY_TOKEN} and nothing is posted.`
+
 const CONVERSATIONAL_FRAMING = [
   'Keep responses concise and conversational; this is a chat, not a document.',
   'Use tools, skills, and capabilities as you normally would.',
@@ -34,7 +40,8 @@ const CONVERSATIONAL_FRAMING = [
 
 export function buildSessionContextPrompt(surface: SessionSurface): string {
   const rules = [CHAT_DELIVERY, NO_DOUBLE_POST]
-  if (surface.multiParty) rules.push(ATTRIBUTION, NO_REPLY)
+  if (surface.multiParty === true) rules.push(ATTRIBUTION, NO_REPLY)
+  if (surface.multiParty === 'unconfirmed') rules.push(UNCONFIRMED_ATTRIBUTION, GROUP_NO_REPLY)
   rules.push(...CONVERSATIONAL_FRAMING)
 
   const header = surface.where

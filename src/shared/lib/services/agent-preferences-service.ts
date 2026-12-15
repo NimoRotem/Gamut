@@ -5,7 +5,9 @@ import { captureException } from '@shared/lib/error-reporting'
 import {
   agentPreferencesSchema,
   type AgentPreferences,
+  type AgentPreferencesResponse,
 } from '@shared/lib/types/agent-preferences'
+import { AUTO_MODEL } from '@shared/lib/llm-provider/auto-model'
 
 /**
  * Strict read: returns `{}` only when the document is absent; a corrupt/torn
@@ -34,10 +36,21 @@ export async function readAgentPreferences(
 }
 
 /**
- * Stored preferences in the form clients are given: the default model resolved
- * against the connections, and dropped when it no longer resolves. The GET and
- * the PUT both answer with this, so a client can keep the PUT's response in
- * place of reading again.
+ * Stored preferences in the form clients are given (see {@link AgentPreferencesResponse}).
+ * The GET and the PUT both answer with this, so a client can keep the PUT's
+ * response in place of reading again.
+ */
+export async function agentPreferencesResponse(stored: AgentPreferences): Promise<AgentPreferencesResponse> {
+  const settings = await getSettings()
+  const prefs = await resolveAgentPreferences(stored, settings)
+  if (prefs.defaultModel !== AUTO_MODEL || !prefs.defaultLlmProviderId) return prefs
+  const auto = await resolveConnectionSelection({ llmProviderId: prefs.defaultLlmProviderId, model: AUTO_MODEL }, false, undefined, settings)
+  return { ...prefs, defaultModel: auto?.wireModel, defaultModelAuto: true }
+}
+
+/**
+ * Stored preferences with the default model resolved against the connections,
+ * and dropped when it no longer resolves.
  */
 export async function resolveAgentPreferences(
   prefs: AgentPreferences,

@@ -25,7 +25,7 @@ export async function cleanupIntegrationResource(integration: AgentIntegrationRe
 
 export async function cleanupIntegrationResources(agentSlug?: string): Promise<void> {
   const failures: unknown[] = []
-  for (const integration of await listAgentIntegrations(agentSlug)) {
+  for (const integration of await listAgentIntegrations(agentSlug, undefined, { setupAttempts: true })) {
     try { await cleanupIntegrationResource(integration) } catch (error) { failures.push(error) }
   }
   // Do not delete credentials while a local runtime might still be using them.

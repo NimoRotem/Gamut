@@ -41,6 +41,10 @@ import { appendInformationalEntry } from './session-transcript-append'
 import { createLocalSessionStore } from '@shared/lib/agent-actor/local-session-store'
 import type { SessionStore } from '@shared/lib/agent-actor/session-store'
 import { perTestDatabase } from '@shared/lib/db/testing/per-test-database'
+import { workspaceFilesGoByPath } from '@shared/lib/workspace-confinement/testing'
+
+// This file watches or replaces Node's `fs`, which the native workspace calls do not go through.
+workspaceFilesGoByPath()
 
 const database = perTestDatabase()
 vi.mock('@shared/lib/db', () => ({ get db() { return database.db } }))

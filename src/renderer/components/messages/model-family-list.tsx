@@ -8,6 +8,7 @@ import {
   TooltipTrigger,
 } from '@renderer/components/ui/tooltip'
 import { cn } from '@shared/lib/utils'
+import type { WebFetchMode } from '@shared/lib/config/settings'
 import type { ModelDefinition } from '@shared/lib/llm-provider'
 import { isFamilyAlias } from '@shared/lib/llm-provider/model-catalog-schema'
 import { familyDisplayName } from '@shared/lib/llm-provider/model-family-names'
@@ -181,17 +182,22 @@ export function formatTokenThreshold(tokens: number): string {
   return String(tokens)
 }
 
-// Picker banner for missing native web tools. A host vendor (Exa) covers both; omit/undefined fetch follows search.
+// The SDK can fetch a URL even when the model provider has no native search backend.
 export function webToolsWarning(
   model: ModelDefinition | undefined,
   webVendorSet: boolean,
+  webFetchMode?: WebFetchMode,
 ): string | null {
-  if (!model || webVendorSet) return null
-  if (model.supportsWebSearch === false) {
-    return 'Web search and fetch aren’t available on this model. Set a provider under Settings → Web Search to use them on any model.'
+  const missingSearch = !webVendorSet && model?.supportsWebSearch === false
+  const missingFetch = (!webVendorSet || webFetchMode === 'native') && model?.supportsWebFetch === false
+  if (missingSearch && missingFetch) {
+    return 'Native web search and fetch aren’t available on this model. Set a provider under Settings → Web Search to use them on any model.'
   }
-  if (model.supportsWebFetch === false) {
-    return 'Native web fetch isn’t available on this model. Set a provider under Settings → Web Search to use fetch (search still works).'
+  if (missingSearch) {
+    return 'Native web search isn’t available on this model. Choose a search provider in Settings → Web Search.'
+  }
+  if (missingFetch) {
+    return 'Native web fetch isn’t available on this model. Choose a provider for page reading in Settings → Web Search (search still works).'
   }
   return null
 }
@@ -269,6 +275,13 @@ function LockBadge({ label }: { label: string | undefined }) {
   )
 }
 
+export interface AutoModelRow {
+  selected: boolean
+  /** A decision model can answer. Without one Auto is always its fallback model, so the row says what is missing. */
+  ready: boolean
+  onPick: () => void
+}
+
 interface ModelFamilyListProps {
   catalog: ModelDefinition[]
   /** Raw selection — a concrete id, or (when offerLatest) a bare family alias. */
@@ -281,13 +294,13 @@ interface ModelFamilyListProps {
    * latest-vs-pinned has no meaning — you pick a concrete version to send now.
    */
   offerLatest?: boolean
-  /**
-   * Active host web-provider id. Native gaps come from supportsWebSearch / supportsWebFetch;
-   * a vendor (Exa) clears the warning. Undefined / 'native' = no host vendor.
-   */
+  /** Effective search provider and page-reading mode from settings. */
   webProvider?: string
+  webFetchMode?: WebFetchMode
   /** Models the connection's provider says cannot run; unset = nothing is locked. */
   modelLock?: ModelLock
+  /** Offer Auto above the models. While selected no model is marked: `value` is only what it stands for now. */
+  auto?: AutoModelRow
 }
 
 function Row({
@@ -564,11 +577,15 @@ export function ModelFamilyList({
   onPick,
   offerLatest = false,
   webProvider,
+  webFetchMode,
   modelLock,
+  auto,
 }: ModelFamilyListProps) {
   // Resolve the current selection (exact id, or a bare alias → its latest) for
-  // highlighting and default vendor tab.
+  // the default vendor tab and the notes below the list.
   const resolved = findCatalogModel(value, catalog)
+  // The one to mark as picked: none while Auto is.
+  const marked = auto?.selected ? undefined : resolved
 
   // A model the connection cannot run runs the provider's action instead of
   // being picked. `stored` is what a pick saves: the model's id, or a bare alias resolving to it.
@@ -610,16 +627,23 @@ export function ModelFamilyList({
     [catalog, shownVendors],
   )
   // A bare alias resolves to a latest entry without naming it.
-  const isLatestSelected = offerLatest && !!resolved?.isLatest && value !== resolved.id
-  const selectedFamily = resolved?.family
+  const isLatestSelected = offerLatest && !!marked?.isLatest && value !== marked.id
+  const selectedFamily = marked?.family
 
-  // `native`/undefined means no host vendor — only then surface the model's native gap.
   const webVendorSet = !!webProvider && webProvider !== 'native'
-  const webWarning = webToolsWarning(resolved, webVendorSet)
+  const webWarning = webToolsWarning(resolved, webVendorSet, webFetchMode)
   const dataWarning = dataUseWarning(resolved)
 
   return (
     <div className="flex flex-col gap-0.5">
+      {auto && (
+        <Row
+          testId="model-auto"
+          label={<>Auto<span className="text-muted-foreground"> · {auto.ready ? 'picks by your message' : 'needs a decision model'}</span></>}
+          isSelected={auto.selected}
+          onClick={auto.onPick}
+        />
+      )}
       {allTabs.length > 1 && (
         // Full-width icon-only single-select segmented control, mirroring the
         // Appearance picker in general settings (intentionally not Radix Tabs —
@@ -653,7 +677,9 @@ export function ModelFamilyList({
                       // and any other row is one click away.
                       onClick={() => {
                         setPickedTab(key)
-                        if (resolved && vendorKey(resolved) === key) return
+                        if (marked && vendorKey(marked) === key) return
+                        // Looking through the vendors is not a pick while Auto is on.
+                        if (auto?.selected) return
                         const defaultModel = vendorDefault(catalog, key)
                         // A locked default is left for the user to pick (and
                         // upgrade); the tab switch alone changes nothing.
@@ -730,7 +756,7 @@ export function ModelFamilyList({
                   selected={familyHasSelection}
                   locked={isLocked(latestVersion)}
                   lock={modelLock}
-                  activeId={!isLatestSelected ? resolved?.id : undefined}
+                  activeId={!isLatestSelected ? marked?.id : undefined}
                   chipLabel={(m) => versionChipLabel(m.label, group.displayName)}
                   onPickModel={pickId}
                   // Alias surfaces get an explicit Latest chip so latest-vs-pinned
@@ -781,10 +807,10 @@ export function ModelFamilyList({
                         // No bare alias exists for a sub-line, so both modes pin
                         // the line's newest concrete id.
                         onRowPick={() => pick(lineLatest)}
-                        selected={!isLatestSelected && line.models.some((m) => m.id === resolved?.id)}
+                        selected={!isLatestSelected && line.models.some((m) => m.id === marked?.id)}
                         locked={isLocked(lineLatest)}
                         lock={modelLock}
-                        activeId={!isLatestSelected ? resolved?.id : undefined}
+                        activeId={!isLatestSelected ? marked?.id : undefined}
                         chipLabel={(m) => versionChipLabel(m.label, line.base)}
                         onPickModel={pickId}
                       />
@@ -796,7 +822,7 @@ export function ModelFamilyList({
                       key={version.id}
                       testId={`model-pinned-${version.id}`}
                       label={version.label}
-                      isSelected={!isLatestSelected && resolved?.id === version.id}
+                      isSelected={!isLatestSelected && marked?.id === version.id}
                       locked={isLocked(version)}
                       lockLabel={lockLabel}
                       onClick={() => pick(version)}
@@ -815,7 +841,7 @@ export function ModelFamilyList({
               // same-named custom-provider models apart.
               icon={<ModelIcon icon={m.icon} className="h-3.5 w-3.5 shrink-0" />}
               label={m.label}
-              isSelected={resolved?.id === m.id}
+              isSelected={marked?.id === m.id}
               locked={isLocked(m)}
               lockLabel={lockLabel}
               onClick={() => pick(m)}

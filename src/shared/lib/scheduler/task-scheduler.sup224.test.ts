@@ -23,6 +23,9 @@ vi.mock('@shared/lib/services/scheduled-task-service', () => ({
   syncScheduleWakeup: (...args: unknown[]) => mockSyncScheduleWakeup(...args),
 }))
 
+// The session waits' start sweep reads a table this file has no database for.
+vi.mock('@shared/lib/services/x-agent/wait-notices', () => ({ SESSION_WAITS_SWEEP_TASK: 'agent.session-waits-sweep', sweepWaits: vi.fn(async () => {}), lookAgainSoon: vi.fn(async () => {}), cancelSweep: vi.fn(async () => {}) }))
+
 const mockCaptureException = vi.fn()
 vi.mock('@shared/lib/error-reporting', () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),

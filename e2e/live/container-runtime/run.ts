@@ -34,7 +34,7 @@ const options = optionsSchema.parse({
   output: path.resolve(args.output ?? `/tmp/container-refresh/runtime-proof-${Date.now()}`),
   timeoutMs: args['timeout-ms'] ?? 600_000,
   expected: {
-    node: args.node ?? '22.23.4', python: args.python ?? '3.11.17',
+    node: args.node ?? '22.24.0', python: args.python ?? '3.11.17',
     uv: args.uv ?? '0.13.5', bun: args.bun ?? '1.4.3',
     rclone: args.rclone ?? '1.75.2', typescript: args.typescript ?? '5.9.3',
     'ts-node': args['ts-node'] ?? '10.9.2',

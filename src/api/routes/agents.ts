@@ -8,6 +8,7 @@ import { loadTargetContext } from '@shared/lib/proxy/rules/service'
 import { requiresOneTimeXAgentReview, xAgentPickSchema, xAgentReviewNamesTarget, type XAgentPick, type XAgentReview } from '@shared/lib/proxy/x-agent-review'
 import { resolveSelection } from '@shared/lib/llm-provider/connection-schema'
 import agentMembers, { agentMembersBatch, agentShareStacks, agentShares } from './agent-members'
+import { agentPresenceBatch } from './presence'
 import { notifySessionMentions, readSessionMentions } from './session-mentions'
 import { deleteMessageAuthorBestEffort, insertMessageAuthorBestEffort } from '@shared/lib/services/message-author'
 import { parseMentions } from '@shared/lib/utils/mentions'
@@ -20,7 +21,7 @@ import { getUserSummaries, toUserSender, userExists, type UserSenderSource } fro
 import { searchInviteCandidates } from '@shared/lib/team-directory/invite-candidates'
 import { DirectoryInviteError, inviteDirectoryPerson, notifyInvitedUser } from '@shared/lib/team-directory/invited-users'
 import { directoryRefSchema } from '@shared/lib/team-directory/candidate-schema'
-import { getSessionParticipants } from '@shared/lib/services/session-participants-service'
+import { getAgentsWaitingOnSessions, getSessionRosters } from '@shared/lib/services/session-participants-service'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { streamSSE } from 'hono/streaming'
@@ -35,6 +36,7 @@ import { getPolyfillJs } from '../speech-recognition-polyfill'
 import accountReauth from './account-reauth'
 import mcpReauth from './mcp-reauth'
 import { agentMemoryRoutes } from './agent-memories'
+import { agentAutoModelRoutes } from './agent-auto-model'
 import { agentBrowserAccountRoutes, sharedAgentRefusal } from './browser-accounts'
 import { getLlmPolyfillJs } from '../llm-polyfill'
 import { getDashboardInspectorJs } from '../dashboard-inspector'
@@ -48,6 +50,7 @@ import { streamJsonArrayResponse } from '../stream-json-array'
 import { mediaResponse, messagesListRequest, pagedMessagesResponse } from '../messages-response'
 import { readLimitedJsonBody } from '../lib/read-limited-json-body'
 import { waitForClientGone } from '../lib/wait-for-client-gone'
+import { UploadFormError, readUploadForm, type UploadForm } from '../lib/upload-form'
 import { Authenticated, AgentRead, AgentUser, AgentAdmin, IsAdmin, ResolveAgent, getAgentId, getResolvedAgent, getAuthorizedAgentRole, getMeetingParticipant, getRequestDeviceId, canUseAgent, getReadableAgentIds } from '../middleware/auth'
 import {
   listAgentsToList,
@@ -86,6 +89,7 @@ import {
   type SessionDashboardDispatch,
 } from '@shared/lib/dashboard-dispatch-schema'
 import { getDashboardViewDispatchHostJs } from '../dashboard-view-dispatch-host'
+import { DASHBOARD_KEEP_ALIVE_INTERVAL_MS } from '@shared/lib/dashboard-keep-alive'
 import { isBlockingUserInputToolName } from '@shared/lib/tools/user-input-tools'
 import { listWebhookTriggers, listActiveWebhookTriggers, listCancelledWebhookTriggers } from '@shared/lib/services/webhook-trigger-service'
 import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
@@ -180,6 +184,7 @@ import {
   UploadTooLargeError,
   formatUploadTooLargeMessage,
   storeUploadChunk,
+  type UploadChunkBytes,
 } from '@shared/lib/utils/chunked-upload'
 import { MAX_UPLOAD_CHUNKS, uploadIdSchema } from '@shared/lib/utils/chunked-upload-schema'
 import { getMountsWithHealth, addMount, attachMount, canRemoveMount, removeMount, setMountReadOnly, volumeSummary, resolveMountPath } from '@shared/lib/services/mount-service'
@@ -258,6 +263,8 @@ import { widgetRefreshService, withRefreshingFlags } from '@shared/lib/services/
 import { widgetSchemeSchema, widgetSizeSchema } from '@shared/lib/widgets/widget-schema'
 import { getSessionIdsWithUnreadMentions, getSessionIdsWithUnreadNotifications, getUnreadMentionsByAgents, getUnreadNotificationPreviewsByAgents } from '@shared/lib/services/notification-service'
 import { invokedSessionResult, INVOKE_AGENT_TOOL, type InvokedSession } from '@shared/lib/services/x-agent/invoked-session-schema'
+import { recheckWaiter } from '@shared/lib/services/x-agent/wait-notices'
+import { sessionWaits, type SessionWait } from '@shared/lib/session-waits'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
 import { markSessionUnread, clearSessionUnread, getSessionIdsMarkedUnread, getSessionIdsMarkedUnreadByAgents } from '@shared/lib/services/session-unread-service'
 import { deleteSessionAndRecords } from '@shared/lib/services/session-deletion'
@@ -319,7 +326,7 @@ import { activeLlmProviderFrom, getLlmProvider } from '@shared/lib/llm-provider'
 import { revokeProxyToken } from '@shared/lib/proxy/token-store'
 import { UPLOADS_DIR, resolveUploadDestPath } from '@shared/lib/utils/workspace-upload-path'
 import { AGENT_PACKAGE_EXTENSION, SKILL_PACKAGE_EXTENSION } from '@shared/lib/utils/package-extensions'
-import { readAgentPreferences, resolveAgentPreferences, updateAgentPreferences } from '@shared/lib/services/agent-preferences-service'
+import { agentPreferencesResponse, readAgentPreferences, readStoredAgentPreferences, updateAgentPreferences } from '@shared/lib/services/agent-preferences-service'
 import { resolveSessionDefaults } from '@shared/lib/services/session-defaults'
 import { agentPreferencesUpdateSchema } from '@shared/lib/types/agent-preferences'
 import { cleanupAgentData } from '@shared/lib/services/agent-cleanup-service'
@@ -332,7 +339,7 @@ import * as fs from 'fs'
 import { Readable, pipeline } from 'stream'
 import pLimit from 'p-limit'
 import * as path from 'path'
-import type { ApiAgent } from '@shared/lib/types/api'
+import type { ApiAgent, ApiWaitedOnSession } from '@shared/lib/types/api'
 import type { JsonlEntry, JsonlMessageEntry, SessionInfo, SessionMetadata, SessionMetadataMap } from '@shared/lib/types/agent'
 import { listAgentIntegrationsHandler } from './agent-integration-list'
 import { toPublicWebhookTrigger } from '@shared/lib/webhook-triggers/public'
@@ -1015,6 +1022,7 @@ agents.use('*', Authenticated())
 
 // Collection roster reads must be mounted before /:id/* resolution.
 agents.route('/members/batch', agentMembersBatch)
+agents.route('/presence/batch', agentPresenceBatch)
 agents.route('/member-agents', agentShareStacks)
 
 // ============================================================
@@ -1022,9 +1030,9 @@ agents.route('/member-agents', agentShareStacks)
 // (paths like /import-template would otherwise match as :id)
 // ============================================================
 
-// Per-request body cap for the multipart upload routes (files, templates, skills). formData() buffers the whole
-// multipart body in memory, so without this any client (curl, proxies) could
-// POST a single multi-GB body and the server would hold it all in RAM. The web
+// Per-request body cap for the multipart upload routes (files, templates, skills). A `file` part, and a
+// chunk whose size the form does not say first, is held in memory, so without this any client (curl, proxies)
+// could POST a single multi-GB body and the server would hold it all in RAM. The web
 // client splits files above 50MB into chunks, so no legitimate request body
 // exceeds ~50MB plus multipart framing; 64MB leaves comfortable headroom.
 // Content-Length requests are rejected from the header alone; bodies without a
@@ -1041,17 +1049,17 @@ const uploadRequestBodyLimit = bodyLimit({
 // POST /api/agents/import-template - Import agent from uploaded ZIP
 // Supports both single-request (file field) and chunked upload (chunk field)
 agents.post('/import-template', uploadRequestBodyLimit, async (c) => {
+  let form: UploadForm | undefined
   try {
-    const formData = await c.req.formData()
+    form = await readUploadForm(c.req.raw)
+    const { fields: formData, chunk, file } = form
 
     // Check if this is a chunked upload
-    const chunk = formData.get('chunk') as File | null
     if (chunk) {
       return await handleChunkedImport(c, formData, chunk)
     }
 
     // Legacy single-request upload
-    const file = formData.get('file') as File | null
     if (!file) {
       return c.json({ error: 'No file or chunk provided' }, 400)
     }
@@ -1071,10 +1079,15 @@ agents.post('/import-template', uploadRequestBodyLimit, async (c) => {
     if (error instanceof UploadConflictError) {
       return c.json({ error: error.message }, 409)
     }
+    if (error instanceof UploadFormError) {
+      return c.json({ error: error.message }, 400)
+    }
     const message = error instanceof Error ? error.message : 'Failed to import template'
     console.error('Failed to import template:', error)
     captureException(error, { tags: { component: 'agents', operation: 'import-template' } })
     return c.json({ error: message }, 500)
+  } finally {
+    await form?.end()
   }
 })
 
@@ -1106,7 +1119,7 @@ function parseChunkFields(formData: FormData): ParsedChunkFields {
   return { ok: true, uploadId, chunkIndex, totalChunks }
 }
 
-async function handleChunkedImport(c: Context, formData: FormData, chunk: File) {
+async function handleChunkedImport(c: Context, formData: FormData, chunk: UploadChunkBytes) {
   const parsed = parseChunkFields(formData)
   if (!parsed.ok) return c.json({ error: parsed.error }, 400)
 
@@ -1116,7 +1129,7 @@ async function handleChunkedImport(c: Context, formData: FormData, chunk: File) 
     target: 'template-import',
     chunkIndex: parsed.chunkIndex,
     totalChunks: parsed.totalChunks,
-    chunk: Buffer.from(await chunk.arrayBuffer()),
+    chunk,
     maxTotalBytes: MAX_COMPRESSED_SIZE,
   }, async (assembled) => {
     if (assembled.size > MAX_COMPRESSED_SIZE) {
@@ -1700,8 +1713,7 @@ agents.get('/:id/preferences', AgentRead(), async (c) => {
     if (!(await agentExists(slug))) {
       return c.json({ error: 'Agent not found' }, 404)
     }
-    const prefs = await readAgentPreferences(slug)
-    return c.json(prefs)
+    return c.json(await agentPreferencesResponse(await readStoredAgentPreferences(slug)))
   } catch (error) {
     console.error('Failed to get agent preferences:', error)
     return c.json({ error: 'Failed to get agent preferences' }, 500)
@@ -1726,7 +1738,7 @@ agents.put('/:id/preferences', AgentAdmin(), async (c) => {
     await assertConnectionSelectionAccess(parsed.data.defaultLlmProviderId, parsed.data.defaultLlmProviderId ? (await readAgentPreferences(slug)).defaultLlmProviderId : undefined)
     const merged = await updateAgentPreferences(slug, parsed.data)
     // Answer in the GET's form, so the client keeps this instead of reading again.
-    return c.json(await resolveAgentPreferences(merged))
+    return c.json(await agentPreferencesResponse(merged))
   } catch (error) {
     if (error instanceof LlmProviderNotFoundError) return c.json({ error: error.message }, 404)
     console.error('Failed to update agent preferences:', error)
@@ -2101,6 +2113,11 @@ agents.post('/:id/open-directory', AgentAdmin(), async (c) => {
   }
 })
 
+/** The session a wait is on, as the waiter's views list it: the client names its agent. */
+function waitedOn({ id, on, createdAt }: SessionWait): ApiWaitedOnSession {
+  return { agentSlug: on.agentSlug, sessionId: on.sessionId, toolUseId: on.toolUseId, waitId: id, openedAt: createdAt.toISOString() }
+}
+
 // GET /api/agents/:id/sessions - List sessions for an agent
 // ?notable=true means active/awaiting-input or unread. Its fast path intersects
 // those targeted IDs with server-visible sessions before sort_by and limit,
@@ -2188,19 +2205,25 @@ agents.get('/:id/sessions', AgentRead(), async (c) => {
     ])
     const sessionList = withTotal && resultLimit !== undefined ? listedSessions.slice(0, resultLimit) : listedSessions
     const wakesBySession = new Map(pendingWakes.map((w) => [w.resumeSessionId!, w]))
-    const [live, participants] = await Promise.all([
+    const listedIds = sessionList.map((s) => s.id)
+    const [live, rosters, waiting] = await Promise.all([
       actor.live(),
-      isAuthMode() ? sessionParticipantsBestEffort(slug, sessionList.map((s) => s.id)) : undefined,
+      isAuthMode() ? sessionRostersBestEffort(slug, listedIds) : undefined,
+      isAuthMode() ? agentsWaitingOnSessionsBestEffort(slug, listedIds) : undefined,
     ])
     const sessionsWithStatus = withSessionStatus(sessionList, live).map((session) => {
       const wake = wakesBySession.get(session.id)
-      const people = participants?.get(session.id)
+      const roster = rosters?.get(session.id)
+      const agentsHere = waiting?.get(session.id)
       return {
         ...session,
         hasUnreadNotifications:
           unreadSessionIds.has(session.id) || markedUnreadSessionIds.has(session.id),
         hasUnreadMention: mentionedSessionIds.has(session.id),
-        ...(people ? { participants: people } : {}),
+        // Agent home draws each row's faces from these, with no request per row.
+        ...(roster ? { participants: roster.people, agentParticipants: roster.agents } : {}),
+        // The same waiting agents the session read gives its header, so a row and its header agree.
+        ...(agentsHere ? { agentsHere } : {}),
         ...(wake
           ? {
               pendingWakeAt: wake.nextExecutionAt.toISOString(),
@@ -2467,12 +2490,24 @@ async function attachProviderErrorPresentations(transformed: TransformedItem[], 
 }
 
 /** Rows authored by a person; an integration's rows carry its card instead (see annotateIntegrationMessages). */
-// The faces on a session row are decoration: a lookup failure leaves the list without them.
-async function sessionParticipantsBestEffort(agentSlug: string, sessionIds: string[]) {
+// Who took part is decoration on a session row and in the session header: a
+// lookup failure leaves the list, or the session, without it.
+async function sessionRostersBestEffort(agentSlug: string, sessionIds: string[]) {
   try {
-    return await getSessionParticipants(agentSlug, sessionIds)
+    return await getSessionRosters(agentSlug, sessionIds)
   } catch (error) {
-    captureException(error, { tags: { component: 'agents', operation: 'session-participants' }, level: 'warning' })
+    captureException(error, { tags: { component: 'agents', operation: 'session-rosters' }, level: 'warning' })
+    return undefined
+  }
+}
+
+// The agents waiting on a session are decoration, like who took part: a
+// failed read leaves the session's header, or the list's rows, without them.
+async function agentsWaitingOnSessionsBestEffort(agentSlug: string, sessionIds: string[]) {
+  try {
+    return await getAgentsWaitingOnSessions(agentSlug, sessionIds)
+  } catch (error) {
+    captureException(error, { tags: { component: 'agents', operation: 'session-agents-here' }, level: 'warning' })
     return undefined
   }
 }
@@ -2740,8 +2775,8 @@ agents.get('/:id/sessions/:sessionId/subagent/:agentId/messages', AgentRead(), a
     )
     const transformed = transformMessages(messageEntries)
     await attachProviderErrorPresentations(transformed, actor, sessionId)
-    // Fanned out in parallel across all subagent ids by the activity log, so
-    // stream the serialization instead of building one JSON string per request.
+    // A client that does not page gets the whole transcript here, so stream
+    // the serialization instead of building one JSON string per request.
     return streamJsonArrayResponse(c, transformed, {
       logLabel: 'subagent messages',
       tags: { component: 'agents', operation: 'stream-subagent-messages' },
@@ -2884,7 +2919,9 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
     const requireStoredProvider = shouldQuery !== false && await connectionNeedsAttachment(runtimeOptions.llmProviderId)
 
     const metadataUpdates: Partial<SessionMetadata> = {}
-    if (isAuthMode()) {
+    // Delivery can finish out of order. Give every viewer the same sort key as the roster.
+    const wroteAt = isAuthMode() ? new Date() : undefined
+    if (wroteAt) {
       // Alert claim: the device that spoke last in a session is the one
       // awaiting its outcome, so visible pushes follow it. A send with no
       // device identity (web/desktop) CLEARS the claim — the user moved to a
@@ -2895,7 +2932,7 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
       metadataUpdates.alertDeviceId = getRequestDeviceId(c)
       // The author row goes in before the message reaches anyone; the echo
       // carries the sender to the other members' windows.
-      await db.insert(messageAuthor).values({ id: messageUuid, sessionId, agentSlug, userId: getCurrentUserId(c) })
+      await db.insert(messageAuthor).values({ id: messageUuid, sessionId, agentSlug, userId: getCurrentUserId(c), createdAt: wroteAt })
     }
 
     // A message through this AgentUser route is human-originated: the
@@ -2919,7 +2956,11 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
         // starts a fresh turn.
         cancelAwaiting: true,
         coalesce: true,
-        ...(isAuthMode() ? { echo: { content: text, sender: toUserSender(c.get('user' as never) as UserSenderSource) } } : {}),
+        echo: wroteAt ? {
+          content: text,
+          wroteAt: wroteAt.toISOString(),
+          sender: toUserSender(c.get('user' as never) as UserSenderSource),
+        } : undefined,
       })
     } catch (error) {
       // A message that certainly never went (refused, or the session is
@@ -2967,7 +3008,18 @@ agents.delete('/:id/sessions/:sessionId/queued-messages/:uuid', AgentUser(), asy
       console.error('Failed to withdraw mentions:', error)
     })
     const cancelled = await actor.messages.cancelQueued(sessionId, uuidParam.data)
-    if (cancelled) await withdrawMentions()
+    if (cancelled) {
+      await withdrawMentions()
+      // Nor did its author write in the session: left behind, the row would
+      // list them as having taken part, with a "last wrote" that jumps to a
+      // message the thread does not have.
+      if (isAuthMode()) {
+        const agentSlug = getAgentId(c)
+        await deleteMessageAuthorBestEffort(agentSlug, sessionId, uuidParam.data)
+        // Both session lists and open headers can point at the withdrawn message.
+        globalFeed.publish({ type: 'session_updated', agentSlug, sessionId })
+      }
+    }
     return c.json({ cancelled })
   } catch (error) {
     console.error('Failed to cancel queued message:', error)
@@ -3026,14 +3078,22 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       }
     }
     // None of these reads needs another's answer, so none waits for another.
-    const [live, effective, pendingWake, invokingAgent, forkSource] = await Promise.all([
+    const [live, effective, pendingWake, invokingAgent, forkSource, rosters, heldWaits, agentsHere] = await Promise.all([
       actor.sessions.live(sessionId),
       displayDefaults(),
       getPendingWakeForSession(agentSlug, sessionId),
       // Only its name is used, which the catalog holds: its instructions are not read.
       metadata?.invokedByAgentSlug ? getAgentRecord(metadata.invokedByAgentSlug) : null,
       metadata?.forkedFromSessionId ? actor.sessions.metadata(metadata.forkedFromSessionId) : null,
+      // Authors are recorded in auth mode only.
+      isAuthMode() ? sessionRostersBestEffort(agentSlug, [sessionId]) : undefined,
+      sessionWaits.heldBy({ type: 'session', agentSlug, sessionId }),
+      // Shown in the header's row, which is auth mode's only.
+      isAuthMode() ? agentsWaitingOnSessionsBestEffort(agentSlug, [sessionId]) : undefined,
     ])
+    // A callee this session waits on may have been lost while nobody looked.
+    if (heldWaits.length > 0) background(recheckWaiter(heldWaits), { name: 'agents.recheck-session-waits' })
+    const waitingOn = heldWaits.map(waitedOn)
 
     return c.json({
       id: session.id,
@@ -3065,6 +3125,8 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       speed: metadata?.speed,
       model: effective?.model ?? metadata?.model,
       llmProviderId: effective?.llmProviderId ?? metadata?.llmProviderId,
+      ...(rosters ? { participants: rosters.get(sessionId)?.people ?? [], agentParticipants: rosters.get(sessionId)?.agents ?? [] } : {}),
+      ...(agentsHere ? { agentsHere: agentsHere.get(sessionId) ?? [] } : {}),
       ...(pendingWake
         ? {
             pendingWakeAt: pendingWake.nextExecutionAt.toISOString(),
@@ -3073,6 +3135,7 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
             pendingWakeSummary: pendingWake.name ?? undefined,
           }
         : {}),
+      waitingOn,
     })
   } catch (error) {
     console.error('Failed to fetch session:', error)
@@ -3254,7 +3317,9 @@ agents.get('/:id/sessions/:sessionId/stream', AgentRead(), async (c) => {
 // POST /api/agents/:id/sessions/:sessionId/interrupt - Interrupt an active session.
 // Body `scope`: 'turn' (default) ends the current turn and leaves background
 // tasks (backgrounded Bash, background subagents, workflows) running; 'all' is
-// the full stop that kills them too.
+// the full stop that kills them too. The session's waits on agents it invoked
+// are background tasks here: a turn stop keeps them, 'all' closes them, and
+// the sessions they waited on run on.
 const interruptSessionBodySchema = z.object({
   scope: z.enum(['turn', 'all']).default('turn'),
 })
@@ -3327,7 +3392,9 @@ agents.get('/:id/sessions/:sessionId/context', AgentUser(), async (c) => {
 // background task (backgrounded Bash, background subagent, workflow) by the
 // id the stream reported in background_task_started. The runtime answers on
 // the stream with the task's terminal signal, which retires it from the
-// session's task list — this route only asks.
+// session's task list — this route only asks. A wait the session holds on an
+// agent it invoked is one of its tasks: it closes, whether or not the
+// container runs, and the session it waited on runs on.
 const taskIdParamSchema = z.string().min(1).max(200).regex(/^[A-Za-z0-9_.:-]+$/)
 
 agents.post('/:id/sessions/:sessionId/tasks/:taskId/stop', AgentUser(), async (c) => {
@@ -3341,15 +3408,10 @@ agents.post('/:id/sessions/:sessionId/tasks/:taskId/stop', AgentUser(), async (c
   if (!(await actor.sessions.isKnown(sessionId))) {
     return c.json({ error: 'Session not found' }, 404)
   }
-
-  const info = await actor.container.status()
-  if (info.status !== 'running') {
-    return c.json({ error: 'Agent is not running' }, 409)
-  }
-
   try {
-    const stopped = await actor.sessions.stopTask(sessionId, taskIdParam.data)
-    if (!stopped) {
+    const result = await actor.sessions.stopTask(sessionId, taskIdParam.data)
+    if (result === 'not-running') return c.json({ error: 'Agent is not running' }, 409)
+    if (result === 'not-stopped') {
       return c.json({ error: 'Task could not be stopped' }, 409)
     }
     return c.json({ success: true })
@@ -6452,11 +6514,12 @@ agents.delete('/:id/skills/:dir', AgentAdmin(), async (c) => {
 // POST /api/agents/:id/skills/import-zip - Import a skill from uploaded ZIP
 // Supports both single-request (file field) and chunked upload (chunk field)
 agents.post('/:id/skills/import-zip', AgentAdmin(), uploadRequestBodyLimit, async (c) => {
+  let form: UploadForm | undefined
   try {
     const agentSlug = getAgentId(c)
-    const formData = await c.req.formData()
+    form = await readUploadForm(c.req.raw)
+    const { fields: formData, chunk, file } = form
 
-    const chunk = formData.get('chunk') as File | null
     if (chunk) {
       const parsed = parseChunkFields(formData)
       if (!parsed.ok) return c.json({ error: parsed.error }, 400)
@@ -6466,7 +6529,7 @@ agents.post('/:id/skills/import-zip', AgentAdmin(), uploadRequestBodyLimit, asyn
         target: `skill-import:${agentSlug}`,
         chunkIndex: parsed.chunkIndex,
         totalChunks: parsed.totalChunks,
-        chunk: Buffer.from(await chunk.arrayBuffer()),
+        chunk,
         maxTotalBytes: SKILL_MAX_COMPRESSED_SIZE,
       }, async (assembled) => {
         if (assembled.size > SKILL_MAX_COMPRESSED_SIZE) {
@@ -6480,7 +6543,6 @@ agents.post('/:id/skills/import-zip', AgentAdmin(), uploadRequestBodyLimit, asyn
       return stored.result
     }
 
-    const file = formData.get('file') as File | null
     if (!file) {
       return c.json({ error: 'No file or chunk provided' }, 400)
     }
@@ -6495,9 +6557,14 @@ agents.post('/:id/skills/import-zip', AgentAdmin(), uploadRequestBodyLimit, asyn
     if (error instanceof UploadConflictError) {
       return c.json({ error: error.message }, 409)
     }
+    if (error instanceof UploadFormError) {
+      return c.json({ error: error.message }, 400)
+    }
     const message = error instanceof Error ? error.message : 'Failed to import skill'
     console.error('Failed to import skill:', error)
     return c.json({ error: message }, 500)
+  } finally {
+    await form?.end()
   }
 })
 
@@ -6724,22 +6791,22 @@ type ChunkedFileUploadOutcome = {
   uploadResult?: { success: boolean; path: string; filename: string; size: number }
 }
 
-async function handleChunkedFileUpload(c: Context, agentSlug: string, formData: FormData, chunk: File): Promise<ChunkedFileUploadOutcome> {
+async function handleChunkedFileUpload(c: Context, agentSlug: string, formData: FormData, chunk: UploadChunkBytes): Promise<ChunkedFileUploadOutcome> {
   const parsed = parseChunkFields(formData)
   if (!parsed.ok) return { pending: c.json({ error: parsed.error }, 400) }
 
   const filename = (formData.get('filename') as string | null) || 'upload'
-  const relativePath = formData.get('relativePath') as string | null
-
   const result = await storeUploadChunk({
     ownerId: getCurrentUserId(c),
     uploadId: parsed.uploadId,
     target: `agent:${agentSlug}`,
     chunkIndex: parsed.chunkIndex,
     totalChunks: parsed.totalChunks,
-    chunk: Buffer.from(await chunk.arrayBuffer()),
+    chunk,
     maxTotalBytes: MAX_UPLOAD_TOTAL_SIZE,
   }, async ({ stream }) => {
+    // Read only now: a field after the chunk is there once the chunk is stored.
+    const relativePath = formData.get('relativePath') as string | null
     const uploadPath = resolveUploadDestPath(filename, relativePath || undefined)
     // Straight from the chunks into the workspace. A read that fails fails the
     // write, which leaves nothing behind.
@@ -6758,12 +6825,13 @@ async function handleChunkedFileUpload(c: Context, agentSlug: string, formData: 
 // field) so files above Cloudflare's 100MB request-body limit go through in
 // <100MB slices.
 async function respondUploadFile(c: Context) {
+  let form: UploadForm | undefined
   try {
     const agentSlug = getAgentId(c)
     if (!agentSlug) return c.json({ error: 'Missing agent id' }, 400)
-    const formData = await c.req.formData()
+    form = await readUploadForm(c.req.raw)
+    const { fields: formData, chunk, file } = form
 
-    const chunk = formData.get('chunk') as File | null
     if (chunk) {
       const outcome = await handleChunkedFileUpload(c, agentSlug, formData, chunk)
       if (outcome.pending) return outcome.pending
@@ -6772,7 +6840,6 @@ async function respondUploadFile(c: Context) {
       return c.json(result)
     }
 
-    const file = formData.get('file') as File | null
     const relativePath = formData.get('relativePath') as string | null
     if (!file) {
       return c.json({ error: 'No file provided' }, 400)
@@ -6788,9 +6855,20 @@ async function respondUploadFile(c: Context) {
     if (error instanceof UploadConflictError) {
       return c.json({ error: error.message }, 409)
     }
+    if (error instanceof UploadFormError) {
+      return c.json({ error: error.message }, 400)
+    }
+    // The workspace refused the destination: a link that leads out of it, a file where a folder should
+    // be. That is the state of the agent's own folder, answered as such, not a failure of this server
+    // to report.
+    if (error instanceof WorkspaceFileError) {
+      return c.json({ error: error.message }, error.status)
+    }
     console.error('Failed to upload file:', error)
     captureException(error, { tags: { component: 'agents', operation: 'upload-file' }, extra: { agentSlug: getAgentId(c) } })
     return c.json({ error: 'Failed to upload file' }, 500)
+  } finally {
+    await form?.end()
   }
 }
 
@@ -7433,6 +7511,10 @@ agents.get('/:id/files/*', AgentRead(), async (c) => {
       return c.json({ error: error.status === 400 ? 'Invalid path' : error.message }, error.status)
     }
     console.error('Failed to download file:', error)
+    captureException(error, {
+      tags: { component: 'agents', operation: 'download-file' },
+      extra: { agentSlug: c.req.param('id') },
+    })
     return c.json({ error: 'Failed to download file' }, 500)
   }
 })
@@ -7974,6 +8056,19 @@ agents.get('/:id/artifacts/:artifactSlug/view', AgentRead(), async (c) => {
        script with a first-match regex, and parse order doesn't matter — the
        host is only referenced from showDashboard(), long after both parse. -->
   <script>${getDashboardViewDispatchHostJs()}</script>
+  <script>
+    // Keep the agent awake while this page is visible, as the in-app dashboard page does.
+    (function () {
+      const keepAliveUrl = ${JSON.stringify(basePath + '/keep-alive')};
+      function ping() {
+        if (document.visibilityState === 'hidden') return;
+        fetch(keepAliveUrl, { method: 'POST' }).catch(() => {});
+      }
+      ping();
+      setInterval(ping, ${DASHBOARD_KEEP_ALIVE_INTERVAL_MS});
+      document.addEventListener('visibilitychange', ping);
+    })();
+  </script>
 </body>
 </html>`
 
@@ -8189,6 +8284,7 @@ agents.get('/:id/pending-requests', AgentRead(), async (c) => {
 agents.route('/', accountReauth)
 agents.route('/', mcpReauth)
 agents.route('/', agentMemoryRoutes)
+agents.route('/', agentAutoModelRoutes)
 agents.route('/', agentBrowserAccountRoutes)
 
 // POST /api/agents/:id/reauth-request/:requestId/dismiss - Give up on a parked

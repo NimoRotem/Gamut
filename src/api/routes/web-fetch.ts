@@ -1,7 +1,8 @@
 import { Hono } from 'hono'
 import { IsAgent } from '../middleware/auth'
-import { activeWebProviderFrom } from '@shared/lib/web-provider'
+import { activeWebFetchProviderFrom } from '@shared/lib/web-provider'
 import { isUrlAllowed } from '@shared/lib/web-provider/allowed-sites'
+import { PageUnreadableError } from '@shared/lib/web-provider/page-unreadable-error'
 import { WebFetchRequestSchema } from '@shared/lib/web-provider/web-fetch-request-schema'
 import { getSettings } from '@shared/lib/config/settings'
 import { captureException } from '@shared/lib/error-reporting'
@@ -17,7 +18,8 @@ const webFetch = new Hono()
 webFetch.use('*', IsAgent())
 
 // POST /fetch — allow/deny on the TARGET host before dispatch. Host egress is the fixed vendor
-// host (api.exa.ai / platform proxy), so the internal-range SSRF guard is deferred until a
+// host (api.exa.ai / mcp.exa.ai / platform proxy / search.parallel.ai / api.tavily.com /
+// api.firecrawl.dev / api.keenable.ai), so the internal-range SSRF guard is deferred until a
 // direct/in-container fetch backend lands.
 webFetch.post('/fetch', async (c) => {
   let raw: unknown
@@ -34,7 +36,7 @@ webFetch.post('/fetch', async (c) => {
 
   // One read for the request: the vendor, its credential and the site policy.
   const settings = await getSettings()
-  const provider = activeWebProviderFrom(settings)
+  const provider = activeWebFetchProviderFrom(settings)
   if (!provider?.fetch) {
     return c.json({ error: 'No web fetch vendor configured' }, 400)
   }
@@ -49,6 +51,9 @@ webFetch.post('/fetch', async (c) => {
     // Defense-in-depth re-check: the requested URL was allow-checked pre-dispatch, but a vendor can
     // follow a redirect / canonicalize to a DIFFERENT host. Re-check the returned host so content
     // from a blocked/non-allowed site can't be smuggled past the operator policy via a redirect.
+    // This sees only what the vendor reports: Parallel, Tavily, and Exa without a key follow
+    // redirects and still return the requested URL, so through them a redirect to a blocked host
+    // is not caught.
     if (
       result.url !== url &&
       !isUrlAllowed(result.url, { allowedSites: settings.webAllowedSites, blockedSites: settings.webBlockedSites })
@@ -72,7 +77,9 @@ webFetch.post('/fetch', async (c) => {
     console.log(`[web-fetch] ${provider.id} fetched ${safeUrl} (${result.content.length} chars)`)
     return c.json({ result, ...(warnings.length > 0 ? { warnings } : {}) })
   } catch (err) {
-    captureException(err, { tags: { component: 'web-fetch', operation: 'fetch' } })
+    if (!(err instanceof PageUnreadableError)) {
+      captureException(err, { tags: { component: 'web-fetch', operation: 'fetch' } })
+    }
     return c.json({ error: err instanceof Error ? err.message : 'Web fetch failed' }, 502)
   }
 })

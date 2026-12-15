@@ -35,7 +35,7 @@ describe('model-backed subagents', () => {
     expect(definitions[gptType].description).toContain('exact model ID "openai/gpt-5.5"');
     expect(definitions[gptType].description).toContain('400,000-token context window');
     expect(definitions[gptType].prompt).toContain(models[0].promptHints![0]);
-    expect(definitions[gptType].tools).toEqual(['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash']);
+    expect(definitions[gptType].tools).toEqual(['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash', 'WebFetch']);
     expect(definitions[sonnetType].tools).toContain('WebSearch');
     expect(definitions[sonnetType].tools).toContain('WebFetch');
   });
@@ -68,12 +68,16 @@ describe('model-backed subagents', () => {
   });
 
   it('only swaps the native web capability whose host vendor is active', () => {
-    const definitions = buildModelSubagentDefinitions(models, 'exa');
-    const sonnetTools = definitions[subagentTypeForModel(models[1])].tools;
+    const noFetch = { id: 'no-fetch', label: 'No fetch', supportsWebFetch: false };
+    const definitions = buildModelSubagentDefinitions([...models, noFetch], 'exa');
 
-    expect(sonnetTools).toContain('mcp__web__web_search');
-    expect(sonnetTools).not.toContain('WebSearch');
-    expect(sonnetTools).toContain('WebFetch');
-    expect(sonnetTools).not.toContain('mcp__web__web_fetch');
+    for (const model of models) {
+      const tools = definitions[subagentTypeForModel(model)].tools;
+      expect(tools).toContain('mcp__web__web_search');
+      expect(tools).not.toContain('WebSearch');
+      expect(tools).toContain('WebFetch');
+      expect(tools).not.toContain('mcp__web__web_fetch');
+    }
+    expect(definitions[subagentTypeForModel(noFetch)].tools).not.toContain('WebFetch');
   });
 });

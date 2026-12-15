@@ -1,13 +1,9 @@
 // @vitest-environment jsdom
 //
 // Render counts of the browser drawer's activity log, with the real
-// useMessages, useMessageStream and query client underneath: the fake server
-// answers every fetch with freshly parsed objects, as the network does, so a
-// row that skips a re-render here does so because the query layer kept its
-// tool call's identity, not because a mock handed the same object back.
-import { StrictMode } from 'react'
+// useMessageStream underneath, fed through a fake EventSource.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, act, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 class MockEventSource {
@@ -33,79 +29,26 @@ vi.mock('@renderer/lib/env', () => ({ getApiBaseUrl: () => '' }))
 
 // --- Fake server -----------------------------------------------------------
 
-interface ServerToolCall {
-  id: string
-  name: string
-  input?: Record<string, unknown>
-  result?: unknown
-  isError?: boolean
-  subagent?: { agentId: string; status: string }
-}
-interface ServerMessage {
-  id: string
-  type: 'assistant' | 'user'
-  content: { text: string }
-  toolCalls?: ServerToolCall[]
-}
-
-const server = {
-  messages: [] as ServerMessage[],
-  subagents: {} as Record<string, ServerMessage[]>,
-  /** A subagent's page before its trailing one, served for `?cursor=older`. */
-  olderSubagents: {} as Record<string, ServerMessage[]>,
-  /** Answer `?after=` with a delta window instead of a plain trailing page. */
-  deltas: false,
-}
+// The chat already holds browser calls; the log must not show or read them.
 const fetched: string[] = []
-
-const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T
-
 vi.mock('@renderer/lib/api', () => ({
   apiFetch: (url: string) => {
     fetched.push(url)
-    const subagent = url.match(/subagent\/([^/]+)\/messages/)
-    const params = new URL(url, 'http://test').searchParams
-    const older = subagent ? server.olderSubagents[subagent[1]] : undefined
-    if (older && params.get('cursor') === 'older') {
-      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ messages: clone(older), nextCursor: null }) })
-    }
-    const messages = subagent ? server.subagents[subagent[1]] ?? [] : server.messages
-    const after = params.get('after')
-    const from = after ? messages.findIndex((m) => m.id === after) : -1
-    const body = server.deltas && after && from >= 0
-      ? { messages: clone(messages.slice(from)), anchor: after }
-      : { messages: clone(messages), nextCursor: older ? 'older' : null }
-    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) })
+    const messages = [{ id: 'm-0', type: 'assistant', content: { text: '' }, toolCalls: [{ id: 'old', name: 'mcp__browser__click', input: {} }] }]
+    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ messages, nextCursor: null }) })
   },
 }))
 
 // --- Render probes ---------------------------------------------------------
 
-// A row asks its renderer for a summary once per render, so the marker each
-// input carries says which row rendered. The streaming row does the same with
-// its parsed partial input.
+// A row looks up its renderer once per render, so this says which rows rendered.
 const rowRenders: string[] = []
 vi.mock('@shared/lib/tools/renderers', () => ({
-  getToolRenderer: () => ({
-    displayName: 'tool',
-    getSummary: (input: { marker?: string } | undefined) => {
-      rowRenders.push(input?.marker ?? '?')
-      return input?.marker ?? null
-    },
-  }),
+  getToolRenderer: (name: string) => {
+    rowRenders.push(name)
+    return { getSummary: (input: { marker?: string }) => input.marker ?? null }
+  },
 }))
-
-const parseCalls: unknown[] = []
-vi.mock('@renderer/lib/parse-tool-result', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@renderer/lib/parse-tool-result')>()
-  return {
-    ...actual,
-    parseToolResult: (result: unknown, ...rest: []) => {
-      parseCalls.push(result)
-      return actual.parseToolResult(result, ...rest)
-    },
-  }
-})
 
 // The log renders its ScrollArea every time it renders with anything to show.
 let logRenders = 0
@@ -114,12 +57,6 @@ vi.mock('@renderer/components/ui/scroll-area', () => ({
     logRenders++
     return <div className={className}>{children}</div>
   },
-}))
-
-vi.mock('lucide-react', () => ({
-  Loader2: (props: any) => <span data-testid="icon-loader" {...props} />,
-  ChevronRight: (props: any) => <span {...props} />,
-  ChevronDown: (props: any) => <span {...props} />,
 }))
 
 const scrollIntoView = vi.fn()
@@ -134,18 +71,6 @@ let sessionCounter = 0
 let sessionId = ''
 let queryClient: QueryClient
 
-function browserCall(id: string, extra: Partial<ServerToolCall> = {}): ServerToolCall {
-  return { id, name: 'mcp__browser__click', input: { marker: id }, result: `result of ${id}`, ...extra }
-}
-
-function assistant(id: string, toolCalls: ServerToolCall[]): ServerMessage {
-  return { id, type: 'assistant', content: { text: '' }, toolCalls }
-}
-
-function task(id: string, agentId: string): ServerMessage {
-  return assistant(id, [{ id: `task-${id}`, name: 'Task', input: {}, subagent: { agentId, status: 'running' } }])
-}
-
 function send(data: Record<string, unknown>) {
   const source = MockEventSource.instances.find((es) => es.url.includes(sessionId) && es.readyState === MockEventSource.OPEN)
   if (!source) throw new Error('no open stream for the session')
@@ -154,53 +79,40 @@ function send(data: Record<string, unknown>) {
 
 function resetProbes() {
   rowRenders.length = 0
-  parseCalls.length = 0
   logRenders = 0
   scrollIntoView.mockClear()
 }
 
-// Every <button> in the log is a row. Read from the DOM rather than with
-// getAllByRole: a role query leaves out hidden elements, and to do that jsdom
-// computes the style of every match, about 1.5 ms a row, again after each
-// change to the DOM. Inside a waitFor that is paid on the way to the awaited
-// state too: on a loaded CI runner the check of the 60 rows that show before
-// the subagent's transcript lands took longer than the wait's whole second, so
-// the wait timed out with the transcript fetched and not yet delivered.
-const rows = () => Array.from(document.querySelectorAll('button'))
-const rowLabels = () => rows().map((button) => button.textContent)
+const rowLabels = () => screen.queryAllByRole('listitem').map((row) => row.textContent)
 
-async function mount() {
-  const view = render(
+/** The stream shows the nth call of the subagent's run under parentToolId, to the named tool. */
+function sendSubagentCall(toolName: string, toolUses: number, parentToolId = 'task-1') {
+  send({
+    type: 'subagent_progress', parentToolId, agentId: 'sub-1', lastToolName: toolName,
+    usage: { total_tokens: 100, tool_uses: toolUses, duration_ms: 10 },
+  })
+}
+
+/** Mounts the log while a subagent is at work and has made two browser calls. */
+async function mountWithSubagentCalls() {
+  render(
     <QueryClientProvider client={queryClient}>
       <BrowserActivityLog sessionId={sessionId} agentSlug={AGENT} />
     </QueryClientProvider>,
   )
-  return view
+  send({ type: 'session_active' })
+  send({ type: 'subagent_started', parentToolId: 'task-1', agentId: 'sub-1', subagentType: 'web-browser' })
+  sendSubagentCall('mcp__browser__browser_open', 1)
+  sendSubagentCall('mcp__browser__browser_click', 2)
+  expect(rowLabels()).toEqual(['browser_open', 'browser_click'])
+  resetProbes()
 }
-
-// The query layer tells its observers on a later macrotask, so the refetch is
-// given one to land before anything is counted.
-async function refetch(queryKey: unknown[]) {
-  const before = fetched.length
-  await act(async () => {
-    await queryClient.invalidateQueries({ queryKey })
-    await new Promise((resolve) => setTimeout(resolve, 20))
-  })
-  expect(fetched.length).toBeGreaterThan(before)
-}
-
-const refetchMessages = () => refetch(['messages', sessionId])
-const refetchSubagent = (agentId: string) => refetch(['subagent-messages', sessionId, AGENT, agentId])
 
 const originalEventSource = globalThis.EventSource
 const originalFetch = globalThis.fetch
 
 beforeEach(() => {
   sessionId = `session-${++sessionCounter}`
-  server.messages = []
-  server.subagents = {}
-  server.olderSubagents = {}
-  server.deltas = false
   fetched.length = 0
   MockEventSource.instances = []
   ;(globalThis as any).EventSource = MockEventSource
@@ -215,299 +127,67 @@ afterEach(() => {
   globalThis.fetch = originalFetch
 })
 
-/** A long session: 60 browser calls by the main agent, 60 by a subagent. */
-function seedLongSession() {
-  server.messages = [
-    { id: 'u-0', type: 'user', content: { text: 'go' } },
-    ...Array.from({ length: 60 }, (_, i) => assistant(`m-${i}`, [browserCall(`main-${i}`)])),
-    task('m-task', 'sub-1'),
-  ]
-  server.subagents['sub-1'] = Array.from({ length: 60 }, (_, i) => assistant(`s-${i}`, [browserCall(`sub-${i}`)]))
-}
-
-async function mountLongSession() {
-  seedLongSession()
-  const view = await mount()
-  await waitFor(() => expect(rows()).toHaveLength(80))
-  // A subagent is at work, as it is whenever the drawer is open.
-  send({ type: 'session_active' })
-  send({ type: 'subagent_started', parentToolId: 'task-m-task', agentId: 'sub-1', subagentType: 'web-browser' })
-  send({ type: 'subagent_stream_start', parentToolId: 'task-m-task', agentId: 'sub-1' })
-  resetProbes()
-  return view
-}
-
 // --- Tests -----------------------------------------------------------------
 
 describe('BrowserActivityLog renders', () => {
-  it('does not render the log or any row for streamed tokens', async () => {
-    await mountLongSession()
+  it('does not render the log or any row for streamed tokens or other tools', async () => {
+    await mountWithSubagentCalls()
 
     send({ type: 'stream_start' })
     for (let i = 0; i < 50; i++) {
       send({ type: 'stream_delta', text: `main ${i} ` })
-      send({ type: 'subagent_stream_delta', parentToolId: 'task-m-task', agentId: 'sub-1', text: `sub ${i} ` })
+      send({ type: 'subagent_stream_delta', parentToolId: 'task-1', agentId: 'sub-1', text: `sub ${i} ` })
     }
-    send({ type: 'subagent_progress', parentToolId: 'task-m-task', agentId: 'sub-1', summary: 'Reading the page', lastToolName: 'Read' })
+    sendSubagentCall('Read', 3)
     send({ type: 'tool_use_start', toolId: 'bash-1', toolName: 'Bash', partialInput: '' })
     send({ type: 'tool_use_streaming', toolId: 'bash-1', toolName: 'Bash', partialInput: '{"command":"ls"}' })
-    send({ type: 'subagent_tool_use_start', parentToolId: 'task-m-task', agentId: 'sub-1', toolId: 'read-1', toolName: 'Read', partialInput: '' })
     send({ type: 'stream_end' })
 
     expect(logRenders).toBe(0)
     expect(rowRenders).toEqual([])
-    expect(parseCalls).toEqual([])
     expect(scrollIntoView).not.toHaveBeenCalled()
-    expect(rows()).toHaveLength(80)
+    expect(rowLabels()).toHaveLength(2)
   })
 
-  it('does not render rows or parse results when a refetch brings nothing new', async () => {
-    await mountLongSession()
+  it('renders only the streaming row per input delta, scrolls once, and keeps the row after the turn', async () => {
+    await mountWithSubagentCalls()
 
-    await refetchMessages()
-    await refetchSubagent('sub-1')
-
-    // The log itself may render (useMessages reports the fetch starting and
-    // ending); what it must not do is reach a row.
-    expect(rowRenders).toEqual([])
-    expect(parseCalls).toEqual([])
-  })
-
-  it('does not render the log when only a subagent transcript refetches unchanged', async () => {
-    await mountLongSession()
-
-    await refetchSubagent('sub-1')
-
-    expect(logRenders).toBe(0)
-    expect(rowRenders).toEqual([])
-  })
-
-  it('parses no result for a closed row, and parses on open', async () => {
-    server.messages = [assistant('m-0', [browserCall('a', { result: JSON.stringify([{ type: 'text', text: 'snapshot text' }]) })])]
-    await mount()
-    await waitFor(() => expect(rows()).toHaveLength(1))
-    expect(parseCalls).toEqual([])
-
-    fireEvent.click(screen.getByRole('button'))
-    expect(screen.getByText('snapshot text')).toBeInTheDocument()
-    expect(parseCalls).toHaveLength(1)
-
-    fireEvent.click(screen.getByRole('button'))
-    expect(screen.queryByText('snapshot text')).not.toBeInTheDocument()
-  })
-
-  it('still opens a row that has a result but no input', async () => {
-    server.messages = [assistant('m-0', [{ id: 'a', name: 'mcp__browser__snapshot', result: 'only a result' }])]
-    await mount()
-    await waitFor(() => expect(rows()).toHaveLength(1))
-
-    fireEvent.click(screen.getByRole('button'))
-    expect(screen.getByText('only a result')).toBeInTheDocument()
-  })
-
-  it.each([false, true])('renders only the new row when a browser tool call arrives (delta refetch: %s)', async (deltas) => {
-    server.deltas = deltas
-    await mountLongSession()
-
-    server.messages.push(assistant('m-new', [browserCall('main-new', { result: undefined })]))
-    await refetchMessages()
-
-    expect(rowRenders).toEqual(['main-new'])
-    expect(parseCalls).toEqual([])
-    // Still capped, and the new call is in main-agent order, ahead of the subagent's.
-    const labels = rowLabels()
-    expect(labels).toHaveLength(80)
-    expect(labels[19]).toContain('main-new')
-    expect(labels[20]).toContain('sub-0')
-  })
-
-  it.each([false, true])('renders only its own row when a tool result arrives (delta refetch: %s)', async (deltas) => {
-    server.deltas = deltas
-    server.messages = [
-      { id: 'u-0', type: 'user', content: { text: 'go' } },
-      assistant('m-0', [browserCall('a')]),
-      assistant('m-1', [browserCall('b')]),
-      assistant('m-2', [browserCall('c', { result: undefined })]),
-    ]
-    await mount()
-    await waitFor(() => expect(rows()).toHaveLength(3))
-    // Open the pending row: it has no result to show yet.
-    fireEvent.click(rows()[2])
-    resetProbes()
-
-    server.messages[3].toolCalls![0].result = 'page loaded'
-    server.messages[3].toolCalls![0].isError = false
-    await refetchMessages()
-
-    expect(rowRenders).toEqual(['c'])
-    expect(screen.getByText('page loaded')).toBeInTheDocument()
-  })
-
-  it('renders only its own row when a subagent tool result arrives', async () => {
-    await mountLongSession()
-    const call = server.subagents['sub-1'][59].toolCalls![0]
-    call.result = 'changed'
-    await refetchSubagent('sub-1')
-
-    expect(rowRenders).toEqual(['sub-59'])
-  })
-
-  it('shows subagent browser activity after the main agent\'s, each in order, capped at 80', async () => {
-    seedLongSession()
-    server.subagents['sub-2'] = [assistant('t-0', [browserCall('other-0'), { id: 'x', name: 'Read', input: { marker: 'x' } }])]
-    server.messages.push(task('m-task-2', 'sub-2'))
-    await mount()
-    await waitFor(() => expect(rows()).toHaveLength(80))
-    await waitFor(() => expect(rowLabels()[79]).toContain('other-0'))
-
-    // 121 calls in all: the last 80 are main 41..59, sub 0..59, other 0.
-    const expected = [
-      ...Array.from({ length: 19 }, (_, i) => `main-${i + 41}`),
-      ...Array.from({ length: 60 }, (_, i) => `sub-${i}`),
-      'other-0',
-    ]
-    expect(rowLabels().map((label) => label?.replace('tool', ''))).toEqual(expected)
-    expect(fetched.filter((url) => url.includes('/subagent/')).sort()).toEqual([
-      `/api/agents/${AGENT}/sessions/${sessionId}/subagent/sub-1/messages?limit=300&media=ref`,
-      `/api/agents/${AGENT}/sessions/${sessionId}/subagent/sub-2/messages?limit=300&media=ref`,
-    ])
-  })
-
-  it('offers a subagent\'s earlier browser activity when its trailing page has none', async () => {
-    server.messages = [task('m-task', 'sub-1')]
-    server.olderSubagents['sub-1'] = [assistant('s-0', [browserCall('sub-early')])]
-    server.subagents['sub-1'] = [assistant('s-1', [{ id: 'r', name: 'Read', input: { marker: 'r' } }])]
-    await mount()
-
-    const showEarlier = await screen.findByText('Show earlier activity')
-    expect(screen.queryByText('No browser activity yet')).toBeNull()
-    await act(async () => {
-      fireEvent.click(showEarlier)
-    })
-
-    await waitFor(() => expect(rowLabels().some((label) => label?.includes('sub-early'))).toBe(true))
-    expect(screen.queryByText('Show earlier activity')).toBeNull()
-  })
-
-  it('leaves the reader at the top when earlier activity loads above the newest row', async () => {
-    server.messages = [task('m-task', 'sub-1')]
-    server.olderSubagents['sub-1'] = [assistant('s-0', [browserCall('sub-early')])]
-    server.subagents['sub-1'] = [assistant('s-1', [browserCall('sub-late')])]
-    await mount()
-    await waitFor(() => expect(rowLabels().some((label) => label?.includes('sub-late'))).toBe(true))
-    const showEarlier = await screen.findByText('Show earlier activity')
-    resetProbes()
-
-    await act(async () => {
-      fireEvent.click(showEarlier)
-    })
-
-    await waitFor(() => expect(rowLabels().some((label) => label?.includes('sub-early'))).toBe(true))
-    expect(rowLabels().at(-1)).toContain('sub-late')
-    expect(scrollIntoView).not.toHaveBeenCalled()
-  })
-
-  it('offers a subagent\'s earlier call that displaces the oldest of 80 main-agent calls', async () => {
-    server.messages = [
-      ...Array.from({ length: 80 }, (_, i) => assistant(`m-${i}`, [browserCall(`main-${i}`)])),
-      task('m-task', 'sub-1'),
-    ]
-    server.olderSubagents['sub-1'] = [assistant('s-0', [browserCall('sub-early')])]
-    server.subagents['sub-1'] = [assistant('s-1', [{ id: 'r', name: 'Read', input: { marker: 'r' } }])]
-    await mount()
-    await waitFor(() => expect(rows()).toHaveLength(80))
-
-    const showEarlier = await screen.findByText('Show earlier activity')
-    await act(async () => {
-      fireEvent.click(showEarlier)
-    })
-
-    await waitFor(() => expect(rowLabels().at(-1)).toContain('sub-early'))
-    expect(rowLabels()[0]).toContain('main-1')
-    expect(screen.queryByText('Show earlier activity')).toBeNull()
-  })
-
-  it('shows cached subagent activity again when the drawer reopens under Strict Mode', async () => {
-    server.messages = [task('m-task', 'sub-1')]
-    server.subagents['sub-1'] = [assistant('s-0', [browserCall('sub-0')])]
-    const tree = () => (
-      <StrictMode>
-        <QueryClientProvider client={queryClient}>
-          <BrowserActivityLog sessionId={sessionId} agentSlug={AGENT} />
-        </QueryClientProvider>
-      </StrictMode>
-    )
-    const first = render(tree())
-    await waitFor(() => expect(rows()).toHaveLength(1))
-    first.unmount()
-
-    render(tree())
-    await waitFor(() => expect(rows()).toHaveLength(1))
-    expect(screen.queryByText('No browser activity yet')).toBeNull()
-  })
-
-  it('shows a subagent\'s streaming browser tool, renders only that row per input delta, and scrolls once', async () => {
-    await mountLongSession()
-
-    const frame = (partialInput: string) => ({
-      type: 'subagent_tool_use_streaming', parentToolId: 'task-m-task', agentId: 'sub-1',
-      toolId: 'live-1', toolName: 'mcp__browser__navigate', partialInput,
-    })
-    send({ ...frame(''), type: 'subagent_tool_use_start' })
-    expect(screen.getByTestId('icon-loader')).toBeInTheDocument()
+    const frame = (partialInput: string) => ({ type: 'tool_use_streaming', toolId: 'live-1', toolName: 'mcp__browser__browser_navigate', partialInput })
+    send({ ...frame(''), type: 'tool_use_start' })
     send(frame('{"marker":"li'))
-    send(frame('{"marker":"live"'))
     send(frame('{"marker":"live"}'))
-    // Tokens between the deltas change nothing.
-    send({ type: 'subagent_stream_delta', parentToolId: 'task-m-task', agentId: 'sub-1', text: 'thinking' })
 
-    expect(rowRenders).toEqual(['live'])
-    expect(logRenders).toBe(4)
+    expect(rowRenders).toEqual(Array(3).fill('mcp__browser__browser_navigate'))
+    expect(logRenders).toBe(3)
     expect(scrollIntoView).toHaveBeenCalledTimes(1)
-    expect(rows()).toHaveLength(80)
-
-    // Once the call is in the transcript, its row replaces the streaming one.
-    resetProbes()
-    server.subagents['sub-1'].push(assistant('s-live', [browserCall('live-1', { name: 'mcp__browser__navigate' })]))
-    await refetchSubagent('sub-1')
-    expect(screen.queryByTestId('icon-loader')).not.toBeInTheDocument()
-    expect(rowRenders).toEqual(['live-1'])
-    expect(rowLabels()[79]).toContain('live-1')
-  })
-
-  it('shows the main agent\'s streaming browser tool before any call is persisted, and drops it when the turn ends', async () => {
-    await mount()
-    await waitFor(() => expect(fetched.length).toBeGreaterThan(0))
-    expect(screen.getByText('No browser activity yet')).toBeInTheDocument()
-
-    send({ type: 'session_active' })
-    send({ type: 'tool_use_start', toolId: 'live-1', toolName: 'mcp__browser__open', partialInput: '' })
-    expect(screen.queryByText('No browser activity yet')).not.toBeInTheDocument()
-    expect(screen.getByTestId('icon-loader')).toBeInTheDocument()
-
-    send({ type: 'tool_use_streaming', toolId: 'live-1', toolName: 'mcp__browser__open', partialInput: '{"marker":"opening"}' })
-    expect(screen.getByText('opening')).toBeInTheDocument()
 
     send({ type: 'session_idle' })
-    await waitFor(() => expect(screen.getByText('No browser activity yet')).toBeInTheDocument())
-    expect(screen.queryByTestId('icon-loader')).not.toBeInTheDocument()
+    expect(rowLabels()).toEqual(['browser_open', 'browser_click', 'browser_navigatelive'])
   })
 
-  it('skips a streaming tool that is already persisted and shows the next one', async () => {
-    server.messages = [assistant('m-0', [browserCall('done-1')]), task('m-task', 'sub-1')]
-    await mount()
-    await waitFor(() => expect(rows()).toHaveLength(1))
-    send({ type: 'session_active' })
-
-    send({ type: 'tool_use_start', toolId: 'done-1', toolName: 'mcp__browser__click', partialInput: '{"marker":"stale"}' })
-    expect(screen.queryByTestId('icon-loader')).not.toBeInTheDocument()
-
-    send({
-      type: 'subagent_tool_use_start', parentToolId: 'task-m-task', agentId: 'sub-1',
-      toolId: 'live-2', toolName: 'mcp__browser__fill', partialInput: '{"marker":"next"}',
+  it('shows none of the chat\'s earlier browser calls and reads no transcript', async () => {
+    await mountWithSubagentCalls()
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
     })
-    expect(screen.getByTestId('icon-loader')).toBeInTheDocument()
-    expect(screen.getByText('next')).toBeInTheDocument()
-    expect(screen.queryByText('stale')).not.toBeInTheDocument()
+
+    expect(rowLabels()).not.toContain('click')
+    expect(fetched.filter((url) => url.includes('/messages'))).toEqual([])
+  })
+
+  it('adds the calls of a subagent resumed by SendMessage after the earlier ones', async () => {
+    await mountWithSubagentCalls()
+    send({ type: 'subagent_completed', parentToolId: 'task-1', agentId: 'sub-1' })
+    send({ type: 'session_idle' })
+
+    // A later turn resumes the same agent under the SendMessage call, and its
+    // run counts from 1 again (the sendmessage-resumed-subagent capture).
+    send({ type: 'session_active' })
+    send({ type: 'subagent_started', parentToolId: 'send-1', agentId: 'sub-1', subagentType: 'web-browser' })
+    sendSubagentCall('mcp__browser__browser_snapshot', 1, 'send-1')
+    sendSubagentCall('mcp__browser__browser_type', 2, 'send-1')
+
+    expect(rowLabels()).toEqual(['browser_open', 'browser_click', 'browser_snapshot', 'browser_type'])
+    expect(scrollIntoView).toHaveBeenCalledTimes(2)
   })
 })

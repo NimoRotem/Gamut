@@ -4,6 +4,7 @@ import { changesOf } from '../db/batch'
 import { db } from '../db'
 import { llmConnections } from '../db/schema'
 import { announceConnectionChange } from './announce-connection-change'
+import { AUTO_MODEL_TIERS, storedAutoModelsSchema } from './auto-model'
 import { connectionConfigSchema, connectionModelOverridesSchema, parseConnectionJson } from './connection-schema'
 import { connectionModelOverrides, getConnection, mutateConnections } from './connections'
 import { mergeInstalledModels } from './ollama-catalog'
@@ -31,12 +32,14 @@ async function applyInstalledModels(id: string, installed: readonly InstalledMod
     const row = await getConnection(id)
     if (row?.provider !== 'ollama') return
     const settings = await getSettings()
+    const auto = row.autoModels ? parseConnectionJson(storedAutoModelsSchema, row.autoModels) : null
     // A model something is set to use stays listed after an `ollama rm`, so the
     // choice survives a re-pull and a run's own error names the missing model.
     const keep = new Set([
       ...[settings.llmDefault, settings.llmSummarizer].filter(selection => selection?.llmProviderId === id).map(selection => selection!.model),
       row.browserModel,
       row.dashboardModel,
+      ...AUTO_MODEL_TIERS.map(tier => auto?.[tier]),
     ].filter((model): model is string => !!model))
     const overrides = connectionModelOverrides(row)
     const next = mergeInstalledModels(overrides, installed, { remove: true, keep })

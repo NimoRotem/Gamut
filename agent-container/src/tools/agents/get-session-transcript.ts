@@ -1,7 +1,26 @@
 import { tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { callHost, textResult, XAgentError } from './host-client'
-import { transcriptResultSchema } from './host-response-schemas'
+import { transcriptResultSchema, type TranscriptResult } from './host-response-schemas'
+import { oneLine } from '../web/format-results'
+
+type TranscriptLine = TranscriptResult['messages'][number]
+
+
+function senderLabel(sender: NonNullable<TranscriptLine['sender']>): string {
+  if (sender.kind === 'person') return sender.name.trim() ? `${JSON.stringify(sender.name)} (${sender.id})` : sender.id
+  if (sender.kind === 'agent') return `agent ${sender.slug}`
+  return `via ${oneLine(sender.provider)}`
+}
+
+function lineFacts(m: TranscriptLine): string {
+  return [
+    m.at,
+    m.kind,
+    m.forked ? 'forked' : undefined,
+    m.sender ? senderLabel(m.sender) : undefined,
+  ].filter(Boolean).join(' · ')
+}
 
 export const makeGetSessionTranscriptTool = (getCallerSessionId: () => string) => tool(
   'get_agent_session_transcript',
@@ -11,11 +30,12 @@ Pass limit to get only the most recent N messages (limit: 1 = the agent's final 
 
 By default the view is spoken turns only. Tool calls, tool results, and thinking are collapsed into a stub. Pass full_transcript: true to see today's compact view (tool names and tool results).
 
-If sync=true and the session is currently running, the tool waits up to ~2 minutes for the target agent's turn to complete before returning. If the turn is still in progress after that, it returns the transcript so far with status 'running' — call again with sync=true to keep waiting. Otherwise it returns the current transcript immediately.`,
+Each message header shows when it was written, what a user-role line is when no person wrote it (tool_result, task_notification, compact_summary, injected, system, interrupt, command_output), "forked" for a line copied from the session this one was forked from, and who the app recorded as sending it (a person's name and id, "agent <slug>", or "via <integration>"). A user message with no sender shown has no recorded sender. A line can carry both: its kind says no person wrote the text, its sender says whom the app recorded it under.
+
+Returns the transcript available at the time of the read, including when the session is still running.`,
   {
     slug: z.string().describe('Slug of the target agent (from list_agents)'),
     session_id: z.string().describe('Session ID (from get_agent_sessions)'),
-    sync: z.boolean().optional().describe('If true, wait for the session to idle before reading. Default false.'),
     limit: z.number().int().min(1).max(500).optional().describe('Return only the most recent N messages. Omit for the whole view.'),
     full_transcript: z.boolean().optional().describe('If true, include tool calls, tool results, and thinking. Default false.'),
   },
@@ -24,7 +44,6 @@ If sync=true and the session is currently running, the tool waits up to ~2 minut
       const data = await callHost('get-transcript', {
         slug: args.slug,
         sessionId: args.session_id,
-        sync: args.sync ?? false,
         ...(args.limit ? { limit: args.limit } : {}),
         ...(args.full_transcript ? { fullTranscript: true } : {}),
       }, transcriptResultSchema, { callerSessionId: getCallerSessionId() })
@@ -38,7 +57,9 @@ If sync=true and the session is currently running, the tool waits up to ~2 minut
         : data.messages
         .map((m, i) => {
           const tool = m.toolName ? ` [${m.toolName}]` : ''
-          return `--- #${offset + i + 1} ${m.role}${tool} ---\n${m.content}`
+          const facts = lineFacts(m)
+          // Indented so message text cannot pose as another line's header.
+          return `--- #${offset + i + 1}${facts ? ` [${facts}]` : ''} ${m.role}${tool} ---\n${m.content.replace(/^--- #/gm, '  --- #')}`
         })
         .join('\n\n')
       const deliveredFiles = data.deliveredFiles.map((file) => {

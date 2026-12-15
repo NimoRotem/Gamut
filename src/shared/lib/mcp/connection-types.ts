@@ -37,6 +37,18 @@ export type McpAuthorization =
   | { ok: true; accessToken: string | null }
   // Credentials could not be refreshed; the connection now requires recovery.
   | { ok: false }
+  // The token endpoint did not answer; the connection stays active and the next request refreshes again.
+  | { ok: false; reason: 'refresh_unavailable' }
+
+/**
+ * After a 401: a credential to retry with once, or why there is none. `reconnect`: no
+ * refresh path, or the grant was refused. `refresh_unavailable`: the token endpoint did
+ * not answer and the grant may still work. `superseded`: the connection was deleted or
+ * its credentials replaced while refreshing, so nothing from the old grant may be sent.
+ */
+export type McpUnauthorizedRefresh =
+  | { ok: true; accessToken: string | null }
+  | { ok: false; reason: 'reconnect' | 'refresh_unavailable' | 'superseded' }
 
 export type McpRecoveryResult =
   | { ok: true }
@@ -53,6 +65,10 @@ export interface McpConnection {
    * handshake or recovery; ordinary requests obtain credentials once. */
   authorization(): Promise<McpAuthorization>
   markAuthRequired(message: string): Promise<void>
+  /** After the upstream rejected `rejectedToken`: a refreshed credential to retry with once, or why there is none. */
+  refreshAfterUnauthorized(rejectedToken: string | null): Promise<McpUnauthorizedRefresh>
+  /** Records a scope the upstream challenged for (step-up). True when it adds scope a reconnect should request. */
+  requireScope(scope: string): Promise<boolean>
   recoverAuthorization(signal: AbortSignal, callerSessionId?: string): Promise<McpRecoveryResult>
   /** Only upstream outcomes reach this hook, never local rejection/cancellation. */
   reportHealth(available: boolean): Promise<void>

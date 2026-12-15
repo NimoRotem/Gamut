@@ -21,12 +21,14 @@ export const MODEL_CATALOG_STALE_TIME = 5 * 60 * 1000
 /** The settings the models response is built from. */
 const MODEL_CATALOG_SETTINGS = [
   'apiKeys',
+  'decision',
   'enableToolSearch',
   'llmProvider',
   'modelCatalog',
   'modelPricing',
   'models',
   'webProvider',
+  'webFetchMode',
 ] as const satisfies readonly (keyof SettingsPatch)[]
 
 /** Whether a settings save touched anything the models response carries. */

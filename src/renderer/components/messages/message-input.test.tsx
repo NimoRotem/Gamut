@@ -16,11 +16,13 @@ import type { BackgroundTaskRef } from '@renderer/lib/background-task-label'
 
 const mockCreateSession = { mutateAsync: vi.fn(), isPending: false, error: null }
 let mockSessions: Array<{ id: string }> = []
+let mockSession: { waitingOn?: Array<{ agentSlug: string; sessionId: string; waitId: string; openedAt: string }> } | undefined
 let mockAgentName = 'Test Agent'
 const mockRenameUntitled = vi.fn()
 vi.mock('@renderer/hooks/use-sessions', () => ({
   useCreateSession: () => mockCreateSession,
   useSessions: () => ({ data: mockSessions }),
+  useSession: () => ({ data: mockSession }),
 }))
 vi.mock('@renderer/hooks/use-rename-untitled-agent', () => ({
   useRenameUntitledAgent: () => ({ mutate: mockRenameUntitled }),
@@ -195,6 +197,7 @@ vi.mock('@renderer/hooks/use-agents', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@renderer/hooks/use-agents')>()),
   useStartAgent: () => ({ mutate: mockStartAgent }),
   useAgent: () => ({ data: { slug: 'agent-1', name: mockAgentName } }),
+  useAgents: () => ({ data: [{ slug: 'helper-b', name: 'Helper B' }] }),
 }))
 
 describe('MessageInput', () => {
@@ -203,6 +206,7 @@ describe('MessageInput', () => {
     mockCreateSession.mutateAsync.mockReset().mockResolvedValue({ id: 'new-123', initialMessageUuid: 'initial-uuid' })
     mockCreateSession.isPending = false
     mockSessions = []
+    mockSession = undefined
     mockAgentName = 'Test Agent'
     mockStreamState.isActive = false
     mockStreamState.isWaitingBackground = false
@@ -1115,6 +1119,40 @@ describe('MessageInput', () => {
         agentSlug: 'agent-1',
         scope: 'all',
       })
+    })
+  })
+
+  describe('stopping while waiting on agents it invoked', () => {
+    // The composer reads the waits from the session itself, as the activity card does.
+    beforeEach(() => {
+      mockSession = { waitingOn: [{ agentSlug: 'helper-b', sessionId: 's9', waitId: 'w1', openedAt: '2026-01-01T00:00:00Z' }] }
+    })
+
+    it('lists a wait as a background task and, idle, offers only to stop it', async () => {
+      const user = userEvent.setup()
+      renderWithProviders(<MessageInput sessionId="s-1" agentSlug="agent-1" />)
+
+      await user.click(screen.getByTestId('stop-button'))
+      expect(await screen.findByTestId('stop-session-dialog')).toHaveTextContent('Stop the background task?')
+      expect(screen.getByTestId('stop-session-dialog-tasks')).toHaveTextContent('Helper B')
+      // Stop closes the wait; the agent it called works on.
+      expect(screen.getByTestId('stop-session-dialog')).toHaveTextContent('An agent it called keeps working, and stopping only stops waiting for it.')
+      expect(screen.getByTestId('stop-session-dialog')).not.toHaveTextContent('Stopping ends')
+      expect(screen.queryByTestId('stop-session-keep-tasks')).not.toBeInTheDocument()
+      expect(screen.getByTestId('stop-session-everything')).toHaveTextContent('Stop waiting')
+      await user.click(screen.getByTestId('stop-session-everything'))
+      expect(mockInterruptSession.mutateAsync).toHaveBeenCalledWith({ sessionId: 's-1', agentSlug: 'agent-1', scope: 'all' })
+    })
+
+    it('lists the wait beside a running response, and a plain stop keeps it', async () => {
+      mockStreamState.isActive = true
+      const user = userEvent.setup()
+      renderWithProviders(<MessageInput sessionId="s-1" agentSlug="agent-1" />)
+
+      await user.click(screen.getByTestId('stop-button'))
+      expect(await screen.findByTestId('stop-session-dialog-tasks')).toHaveTextContent('Helper B')
+      await user.click(screen.getByTestId('stop-session-keep-tasks'))
+      expect(mockInterruptSession.mutateAsync).toHaveBeenCalledWith({ sessionId: 's-1', agentSlug: 'agent-1', scope: 'turn' })
     })
   })
 

@@ -18,10 +18,10 @@ function mapRemoteStatusToLocal(remoteStatus: ProviderConnectionListItem['status
   switch (remoteStatus) {
     case 'ACTIVE': return 'active'
     case 'EXPIRED': return 'expired'
-    case 'FAILED':
-    case 'INACTIVE': return 'revoked'
     case 'INITIATED':
     case 'INITIALIZING': return null
+    // Any other status counts as unusable.
+    default: return 'revoked'
   }
 }
 

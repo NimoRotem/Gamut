@@ -1,10 +1,11 @@
-"""Calls from the session helpers to the app that runs this agent.
+"""Calls from the helpers in /opt/gamut/bin to the app that runs this agent.
 
 The names people give sessions in the Gamut UI are kept by the app, not in the
 workspace, so the helpers ask the app for them, and ask it to rename or delete
-a session. The container already holds what that takes: the app's address and
-this agent's own token, which lets it act on this agent's sessions and no
-other's.
+a session. The decision model's key is the app's too, so the decide helper asks
+the app for its answers. The container already holds what that takes: the
+app's address and this agent's own token, which lets it act on this agent's
+sessions and no other's.
 """
 
 import json
@@ -71,3 +72,11 @@ def rename_session(session_id, name):
 
 def delete_session(session_id):
     _request("DELETE", _session_path(session_id))
+
+
+def decide(request, timeout=45):
+    """The app's answers to a decision request ({"state", "questions"}): {"source", "answers"}.
+
+    The timeout covers the decision model and, when it fails, the summarizer model.
+    """
+    return _request("POST", "/x-agent/decide", request, timeout=timeout)

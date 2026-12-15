@@ -1,6 +1,12 @@
 import { apiFetch } from '@renderer/lib/api'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import type { AgentPreferences } from '@shared/lib/types/agent-preferences'
+import type { AgentPreferences, AgentPreferencesResponse } from '@shared/lib/types/agent-preferences'
+import { AUTO_MODEL } from '@shared/lib/llm-provider/auto-model'
+
+/** The preferences as they are saved, from a response. */
+function savedPreferences({ defaultModelAuto, ...prefs }: AgentPreferencesResponse): AgentPreferences {
+  return defaultModelAuto ? { ...prefs, defaultModel: AUTO_MODEL } : prefs
+}
 
 export function useAgentPreferences(agentSlug: string) {
   return useQuery<AgentPreferences>({
@@ -8,7 +14,7 @@ export function useAgentPreferences(agentSlug: string) {
     queryFn: async () => {
       const res = await apiFetch(`/api/agents/${agentSlug}/preferences`)
       if (!res.ok) throw new Error('Failed to fetch agent preferences')
-      return res.json()
+      return savedPreferences(await res.json())
     },
     enabled: !!agentSlug,
   })
@@ -33,7 +39,7 @@ export function useUpdateAgentPreferences(agentSlug: string) {
         const payload = await res.json().catch(() => null) as { error?: string } | null
         throw new Error(payload?.error || 'Failed to update agent preferences')
       }
-      return res.json()
+      return savedPreferences(await res.json())
     },
     // The PUT answers with the preferences as the GET would (default model
     // resolved against the connections), so the response is the refresh: the

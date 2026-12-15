@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { SubAgentBlock, SubagentTranscript } from './subagent-block'
 import { createToolCall, createAssistantMessage } from '@renderer/test/factories'
@@ -302,7 +302,7 @@ describe('SubagentTranscript', () => {
     expect(screen.getByTestId('sub-tool-Read')).toBeInTheDocument()
   })
 
-  it('stops "Show earlier messages" after a failed older page and retries on the next click', async () => {
+  it('pauses following when loading earlier messages and lets the reader retry a failed page', async () => {
     const user = userEvent.setup()
     const tc = createToolCall({
       name: 'Task',
@@ -314,8 +314,10 @@ describe('SubagentTranscript', () => {
     olderPagesFail = true
 
     render(<SubagentTranscript toolCall={tc} sessionId="s-1" agentSlug="agent-1" />)
+    expect(screen.queryByText('Scroll to bottom')).not.toBeInTheDocument()
 
     await user.click(screen.getByText('Show earlier messages'))
+    expect(screen.getByText('Scroll to bottom')).toBeInTheDocument()
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50))
     })
@@ -617,6 +619,48 @@ describe('SubagentTranscript', () => {
     render(<SubagentTranscript toolCall={tc} sessionId="s-1" agentSlug="agent-1" />)
     await user.click(screen.getByText('Explore'))
     expect(await screen.findByTestId('mermaid-diagram')).toBeInTheDocument()
+  })
+
+  describe('scrolling', () => {
+    // jsdom has no layout: give the transcript scroller a 5000px transcript in a 500px box.
+    const scrollTops = new WeakMap<Element, number>()
+    const isScroller = (el: Element) => (el as HTMLElement).dataset?.testid === 'subagent-transcript-scroller'
+    const saved = {
+      ch: Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight'),
+      sh: Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight'),
+      st: Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop'),
+    }
+    beforeEach(() => {
+      Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get(this: Element) { return isScroller(this) ? 500 : 0 } })
+      Object.defineProperty(Element.prototype, 'scrollHeight', { configurable: true, get(this: Element) { return isScroller(this) ? 5000 : 0 } })
+      Object.defineProperty(Element.prototype, 'scrollTop', { configurable: true, get(this: Element) { return scrollTops.get(this) ?? 0 }, set(this: Element, v: number) { scrollTops.set(this, v) } })
+      return () => {
+        if (saved.ch) Object.defineProperty(HTMLElement.prototype, 'clientHeight', saved.ch)
+        if (saved.sh) Object.defineProperty(Element.prototype, 'scrollHeight', saved.sh)
+        if (saved.st) Object.defineProperty(Element.prototype, 'scrollTop', saved.st)
+      }
+    })
+
+    const renderLongTranscript = () => {
+      const tc = createToolCall({ name: 'Task', input: { subagent_type: 'Explore', description: 'Search' }, subagent: { agentId: 'sub-1', status: 'running' } })
+      mockSubMessages = [createAssistantMessage({ content: { text: 'I read every config file.' } })]
+      render(<SubagentTranscript toolCall={tc} sessionId="s-1" agentSlug="agent-1" isSessionActive />)
+      return screen.getByTestId('subagent-transcript-scroller')
+    }
+
+    it('opens at the newest output', () => {
+      const scroller = renderLongTranscript()
+      expect(scroller.scrollTop).toBe(5000 - 1 - 500)
+      expect(screen.queryByText('Scroll to bottom')).not.toBeInTheDocument()
+    })
+
+    it('stops following when the reader scrolls up and offers Scroll to bottom to return', () => {
+      const scroller = renderLongTranscript()
+      fireEvent.wheel(scroller, { deltaY: -120 })
+      const button = screen.getByText('Scroll to bottom')
+      fireEvent.click(button)
+      expect(screen.queryByText('Scroll to bottom')).not.toBeInTheDocument()
+    })
   })
 })
 

@@ -35,6 +35,11 @@
  *   - `import { stat } from 'fs/promises'` — the ESM namespace of a builtin
  *     snapshots its exports, so after patching we call `syncBuiltinESMExports`
  *     to push the wrapped functions into every namespace import as well.
+ *   - Workspace file operations, which on macOS and Linux do not go through
+ *     `fs` at all (`src/shared/lib/workspace-confinement`): they report each
+ *     storage call before making it, and are counted AND delayed under the
+ *     same names. A folder listing is one `readdir` and a whole-file read one
+ *     `handle.readFile`, as their `fs` counterparts are.
  *   - Not covered: the callback API (`fs.stat(path, cb)`), `readline` over a
  *     path. Nothing in `src/` uses them on a request path.
  *
@@ -43,6 +48,7 @@
  */
 import type * as FsModule from 'fs'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
+import { observeBytesRead, observeStorageCalls } from '@shared/lib/workspace-confinement'
 
 // The CJS module object: its properties are writable, unlike an ESM
 // namespace's. Everything we patch here is pushed into the ESM namespaces by
@@ -66,6 +72,8 @@ const PROMISE_OPS = [
   'copyFile',
   'opendir',
   'appendFile',
+  // Not wrapped on `fs.promises`: only the confined workspace calls report it (see below).
+  'readlink',
 ] as const
 
 const HANDLE_OPS = ['handle.read', 'handle.stat', 'handle.readFile', 'handle.write', 'handle.sync'] as const
@@ -183,7 +191,19 @@ export async function installNfsShim(): Promise<void> {
   if (state.installed) return
   state.installed = true
 
-  for (const op of PROMISE_OPS) wrapAsync(fs.promises, op, op)
+  for (const op of PROMISE_OPS) if (op !== 'readlink') wrapAsync(fs.promises, op, op)
+
+  // Workspace file operations on macOS and Linux are native calls on held folders and reads of bare
+  // descriptors, which nothing above can wrap. They report here, under the name of the `fs` call that
+  // does the same job, and are counted and delayed the same way.
+  observeStorageCalls((op) => {
+    if (!state.enabled) return
+    record(op)
+    if (state.latencyMs > 0) return sleep(state.latencyMs)
+  })
+  observeBytesRead((bytes) => {
+    if (state.enabled) state.bytesRead += bytes
+  })
   for (const op of SYNC_OPS) wrapSync(fs, op.slice('sync.'.length), op)
 
   // `open` is wrapped above (counted + delayed); disable around this probe so

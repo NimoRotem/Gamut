@@ -33,7 +33,9 @@ interface RuleView {
   description: string
   restatement: string
   patterns: string[]
-  code: string
+  /** The rule has code, a prompt, or both (the code picks which requests the model judges). */
+  code?: string
+  prompt?: string
   tests: RuleTestCase[]
   warnings: string[]
 }
@@ -205,7 +207,7 @@ function RuleRow({ rule, agentName, onDelete, deleting }: {
           <div className="px-3 pb-3 pl-8">
             {rule.restatement && <p className="text-xs leading-5 text-foreground/85"><InlineCode text={rule.restatement} /></p>}
             <p className="mt-1 text-xs text-muted-foreground">{origin} · v{rule.version}</p>
-            <RuleDetails description={rule.description} patterns={rule.patterns} code={rule.code} warnings={rule.warnings} />
+            <RuleDetails rule={rule} />
           </div>
         </CollapsibleContent>
       </Collapsible>
@@ -213,7 +215,14 @@ function RuleRow({ rule, agentName, onDelete, deleting }: {
   )
 }
 
-function RuleDetails({ description, patterns, code, warnings }: { description: string; patterns: string[]; code: string; warnings: string[] }) {
+function promptLabel(effect: RuleEffectView, hasCode: boolean): string {
+  const verb = effect === 'require' ? 'holds' : 'lets through'
+  return hasCode
+    ? `Of the requests the code returns true for, a model ${verb} those covered by:`
+    : `A model ${verb} requests covered by:`
+}
+
+function RuleDetails({ rule: { description, patterns, effect, code, prompt, warnings } }: { rule: RuleView }) {
   return (
     <div className="mt-2 space-y-2 text-xs">
       <p className="text-muted-foreground">Requested as: <span className="text-foreground/85"><InlineCode text={description} /></span></p>
@@ -221,7 +230,15 @@ function RuleDetails({ description, patterns, code, warnings }: { description: s
         {patterns.map((p) => <span key={p} className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]">{p}</span>)}
       </div>
       {warnings.length > 0 && <Warnings warnings={warnings} />}
-      <pre className="max-h-64 overflow-auto rounded-item border bg-muted/50 p-2 font-mono text-[11px] leading-5">{code}</pre>
+      {code !== undefined && (
+        <pre className="max-h-64 overflow-auto rounded-item border bg-muted/50 p-2 font-mono text-[11px] leading-5" data-testid="proxy-rule-code">{code}</pre>
+      )}
+      {prompt !== undefined && (
+        <div data-testid="proxy-rule-prompt">
+          <p className="text-muted-foreground">{promptLabel(effect, code !== undefined)}</p>
+          <p className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-item border bg-muted/50 p-2 leading-5">{prompt}</p>
+        </div>
+      )}
     </div>
   )
 }
@@ -281,8 +298,8 @@ function RuleRequestForm({ kind, targetId, targetName, contextAgentSlug, onCance
         value={description}
         onChange={(e) => setDescription(e.target.value)}
         placeholder={kind === 'api'
-          ? 'e.g. Let it send email when every recipient is at our company domain'
-          : 'e.g. Let it request payments up to $5,000'}
+          ? 'e.g. Let it send email when every recipient is at our company domain, or ask me before it emails financial information'
+          : 'e.g. Let it request payments up to $5,000, or ask me before it posts anything that names a person'}
         rows={2}
         disabled={createSession.isPending}
         data-testid="proxy-rule-description"

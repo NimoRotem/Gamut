@@ -8,6 +8,7 @@ vi.mock('@shared/lib/error-reporting', () => ({ captureException: vi.fn(), captu
 import { getSettings, mutateSettings } from '@shared/lib/config/settings'
 import { createTestDatabase, type TestDatabase } from '@shared/lib/db/testing/create-test-database'
 import { getActiveWebProvider, resolveEffectiveWebVendor } from '@shared/lib/web-provider'
+import webFetch from './web-fetch'
 import webSearch from './web-search'
 
 let handle: TestDatabase
@@ -28,12 +29,12 @@ afterEach(async () => {
 it('serves a saved keyless choice through the authenticated host route with the operator policy applied', async () => {
   await mutateSettings((s) => {
     s.webProvider = 'parallel'
+    s.webFetchMode = 'native'
     s.apiKeys = {}
     s.webBlockedSites = ['blocked.test']
   })
   expect((await getSettings()).webProvider).toBe('parallel')
   expect(await resolveEffectiveWebVendor()).toBe('parallel')
-  expect((await getActiveWebProvider())?.fetch).toBeUndefined()
   const app = new Hono().route('/api/x-agent/web-search', webSearch)
   const observed: string[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
@@ -68,4 +69,55 @@ it('serves a saved keyless choice through the authenticated host route with the 
   })
   expect(await resolveEffectiveWebVendor()).toBe('native')
   expect(await getActiveWebProvider()).toBeNull()
+})
+
+it('reads pages through the authenticated host route with the operator policy applied', async () => {
+  await mutateSettings((s) => {
+    s.webProvider = 'parallel'
+    s.apiKeys = {}
+    s.webBlockedSites = ['blocked.test']
+  })
+  const app = new Hono().route('/api/x-agent/web-fetch', webFetch)
+  const asked: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+    expect(url).toBe('https://search.parallel.ai/mcp')
+    expect(new Headers(init.headers).has('Authorization')).toBe(false)
+    const rpc = JSON.parse(String(init.body))
+    if (rpc.method === 'notifications/initialized') return new Response(null, { status: 202 })
+    let result: unknown = rpc.method === 'initialize' ? { protocolVersion: '2025-03-26' } : { tools: [{ name: 'web_fetch' }] }
+    if (rpc.method === 'tools/call') {
+      const [page] = rpc.params.arguments.urls as string[]
+      asked.push(page)
+      const found = { url: page.replace('moved.test', 'blocked.test'), title: 'Guide', full_content: 'The whole page.' }
+      result = { content: [], structuredContent: page.endsWith('/missing')
+        ? { results: [], errors: [{ url: page, error_type: 'http_error', http_status_code: 404 }] }
+        : { results: [found], errors: [] } }
+    }
+    return Response.json({ jsonrpc: '2.0', id: rpc.id, result })
+  }))
+  const read = async (url: string) => {
+    const res = await app.request('http://localhost/api/x-agent/web-fetch/fetch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer isolated-test-token' },
+      body: JSON.stringify({ url }),
+    })
+    return { status: res.status, body: await res.json() }
+  }
+
+  expect(await read('https://example.com/guide')).toMatchObject({
+    status: 200, body: { result: { url: 'https://example.com/guide', title: 'Guide', content: 'The whole page.' } },
+  })
+  expect(await read('https://example.com/missing')).toEqual({
+    status: 502, body: { error: 'Parallel could not read this page (http_error, HTTP 404)' },
+  })
+  // A page reported under a blocked host is withheld; a blocked URL is never sent to Parallel.
+  expect((await read('https://moved.test/guide')).status).toBe(403)
+  expect((await read('https://blocked.test/page')).status).toBe(403)
+  expect(asked).toEqual(['https://example.com/guide', 'https://example.com/missing', 'https://moved.test/guide'])
+
+  // A session with a stale vendor tool cannot send URLs to Parallel after opting into native fetch.
+  await mutateSettings(s => { s.webFetchMode = 'native' })
+  vi.mocked(globalThis.fetch).mockClear()
+  expect(await read('https://example.com/guide')).toEqual({ status: 400, body: { error: 'No web fetch vendor configured' } })
+  expect(globalThis.fetch).not.toHaveBeenCalled()
 })

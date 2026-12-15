@@ -2,6 +2,7 @@ import { useModelSettings } from '@renderer/hooks/use-settings'
 import { useAgentPreferences, useUpdateAgentPreferences } from '@renderer/hooks/use-agent-preferences'
 import { SettingsModelSelect } from '@renderer/components/settings/settings-model-select'
 import type { EffortLevel, SpeedLevel } from '@shared/lib/container/types'
+import { useExperiment } from '@renderer/hooks/use-experiment'
 import { useHomeCardLook } from './home-collapsible'
 
 interface HomeDefaultModelProps {
@@ -22,6 +23,7 @@ export function HomeDefaultModel({ agentSlug }: HomeDefaultModelProps) {
   const { data: settings } = useModelSettings(agentSlug)
   const { data: prefs } = useAgentPreferences(agentSlug)
   const updatePreferences = useUpdateAgentPreferences(agentSlug)
+  const autoModelEnabled = useExperiment('auto-model')
 
   const hasCustom = Boolean(prefs?.defaultModel || prefs?.defaultEffort || prefs?.defaultSpeed)
   const displayModel = prefs?.defaultModel ?? settings?.models?.agentModel
@@ -39,6 +41,7 @@ export function HomeDefaultModel({ agentSlug }: HomeDefaultModelProps) {
         variant={look.grouped ? 'row' : undefined}
         triggerClassName={look.grouped ? look.value : undefined}
         agentSlug={agentSlug}
+        offerAuto={autoModelEnabled}
         model={displayModel}
         llmProviderId={prefs?.defaultLlmProviderId}
         onSelectionChange={s => updatePreferences.mutate({ defaultModel: s.model, defaultLlmProviderId: s.llmProviderId })}

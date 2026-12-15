@@ -13,25 +13,30 @@
  * imessage-webhooks.ts and imessage-gateway-client.ts.
  */
 
-import type { AgentIntegrationRecord, IntegrationInputEvent, IntegrationInputResult } from '../agent-integrations/types'
+import type { AgentIntegrationRecord, IntegrationInputContext, IntegrationInputEvent, IntegrationInputResult, IntegrationSessionContext, IntegrationTool, PreparedIntegrationInput } from '../agent-integrations/types'
 import type { IntegrationRelayAttachment, IntegrationRelayHost } from '../agent-integrations/transport'
 import { relayAcceptResult } from '../agent-integrations/relay-transport'
 import { IntegrationSetupError } from '../agent-integrations/setup-types'
 import type { RelayAcceptResult, RelayEvent } from '../webhook-relay'
-import type { IMessageConfig } from './config-schema'
+import { IMESSAGE_GATEWAY_URL, type IMessageConfig } from './config-schema'
 import { IMESSAGE_WEBHOOK_EVENTS, checkIMessageWebhook, ensureIMessageWebhook } from './imessage-webhooks'
 import { incomingMessageSchema } from './message-schema'
+import { getIMessageSetupDestination, saveIMessageSetupDestination } from './imessage-setup-destination'
 import {
   markGatewayChatRead, registerGatewayWebhook, requestGatewayUpload, sendGatewayMessage, sendGatewayReaction, startGatewayTyping,
-  GatewayRequestError, type GatewayMessagePart, type GatewayTextDecoration, type GatewayUpload,
+  GatewayRequestError, type GatewayMessagePart, type GatewaySentMessage, type GatewayTextDecoration, type GatewayUpload,
 } from './imessage-gateway-client'
 import { getAgentRecord } from '../services/agent-service'
 import { buildAgentContactCard, resolveAgentWebUrl } from './contact-card'
 import { displaySlug } from '../utils/file-storage'
 import { sanitizeUploadFilename } from '../utils/path-safety'
+import { markdownToPlainText } from '../markdown-render'
+import { formatSenderPrefix, parseSenderPrefix } from '../utils/sender-prefix'
+import { tryParseUrl, type DiscoveryHostPolicy } from '../utils/url-safety'
+import { mcpSafeFetch } from '../mcp/mcp-safe-fetch'
+import { isAuthMode } from '../auth/mode'
 
 import WebSocket from 'ws'
-import { Marked, type Token, type Tokens } from 'marked'
 import type { UserRequestEvent } from '@shared/lib/tools/types'
 import type { SessionActivity } from '@shared/lib/types/agent'
 import {
@@ -75,7 +80,7 @@ const MAX_HANDLED_EVENTS = 1000
 // ── Reaction tag parsing ────────────────────────────────────────────────
 
 const REACTION_TAG_RE = /\[\[reaction:([^\]\s]+)\]\]/g
-const EMOJI_START_RE = /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}{2}|[0-9#*]\uFE0F?\u20E3)/u
+const EMOJI_START_RE = /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}{2}|[0-9#*]\u{FE0F}?\u{20E3})/u
 const GRAPHEMES = new Intl.Segmenter()
 
 /** Whether a reaction tag holds exactly one emoji, which goes out as a custom tapback. */
@@ -97,117 +102,6 @@ const REACTION_NAME_TO_TYPE: Record<string, string> = {
   question: 'question',
   '!!': 'emphasize',
   '?': 'question',
-}
-
-// ── Markdown → iMessage text ────────────────────────────────────────────
-
-const imessageMarked = new Marked({ async: false, gfm: true })
-const isList = (token: Token): token is Tokens.List => token.type === 'list'
-const isTable = (token: Token): token is Tokens.Table => token.type === 'table'
-/** Past about one phone line, an item wraps to the bubble's left edge, so its list needs a blank line between items to read. */
-const LONG_LIST_ITEM = 50
-
-/**
- * Markdown as iMessage shows it: plain text, with bold, italic and
- * strikethrough as decorations over ranges of that text. Linq sends text
- * as-is, so markdown syntax would otherwise arrive as literal characters.
- * With `previews`, https links leave the text for `links`, each to be sent
- * as its own message so iMessage draws a preview card.
- */
-export function markdownToIMessage(md: string, { previews = false } = {}): { text: string; decorations: GatewayTextDecoration[]; links: string[] } {
-  let text = ''
-  const decorations: GatewayTextDecoration[] = []
-  const links: string[] = []
-
-  const styled = (type: GatewayTextDecoration['type'], tokens: Token[]) => {
-    const start = text.length
-    inline(tokens)
-    if (text.slice(start).trim()) decorations.push({ type, range: { start, length: text.length - start } })
-  }
-
-  const inline = (tokens: Token[]) => {
-    for (const token of tokens) {
-      switch (token.type) {
-        case 'strong': styled('bold', token.tokens ?? []); break
-        case 'em': styled('italic', token.tokens ?? []); break
-        case 'del': styled('strikethrough', token.tokens ?? []); break
-        case 'link': {
-          const bare = token.autolink || token.href === token.text
-          if (previews && /^https:\/\//i.test(token.href)) {
-            if (!links.includes(token.href)) links.push(token.href)
-            if (!bare) inline(token.tokens ?? [])
-            break
-          }
-          inline(token.tokens ?? [])
-          if (!bare) text += ` (${token.href})`
-          break
-        }
-        case 'image': text += token.text ? `${token.text} (${token.href})` : token.href; break
-        case 'checkbox': text += token.checked ? '☑ ' : '☐ '; break
-        case 'br': text += '\n'; break
-        case 'text': if (token.tokens) inline(token.tokens); else text += token.text; break
-        case 'codespan':
-        case 'escape':
-        case 'html': text += token.text; break
-        default: text += token.raw
-      }
-    }
-  }
-
-  const blocks = (tokens: Token[], indent: string) => {
-    let first = true
-    const startBlock = () => { if (!first) text += '\n\n'; first = false }
-    for (const token of tokens) {
-      const before = text.length
-      const wasFirst: boolean = first
-      switch (token.type) {
-        case 'space':
-        case 'hr':
-        case 'def': break
-        case 'paragraph':
-        case 'text': startBlock(); inline(token.tokens ?? [token]); break
-        case 'heading': startBlock(); styled('bold', token.tokens ?? []); break
-        case 'code': startBlock(); text += token.text; break
-        case 'blockquote': startBlock(); blocks(token.tokens ?? [], indent); break
-        default:
-          startBlock()
-          if (isList(token)) list(token, indent)
-          else if (isTable(token)) {
-            for (const [i, row] of [token.header, ...token.rows].entries()) {
-              if (i > 0) text += '\n'
-              row.forEach((cell, j) => { if (j > 0) text += ' · '; inline(cell.tokens) })
-            }
-          } else text += token.raw.trim()
-      }
-      // A block that was only a moved-out link leaves no empty paragraph behind.
-      if (previews && !text.slice(before).trim()) { text = text.slice(0, before); first = wasFirst }
-    }
-  }
-
-  const list = (token: Tokens.List, indent: string) => {
-    // An item's own line as shown: nested lists below it and link addresses inside it don't count.
-    const shownLength = (item: Tokens.ListItem) => item.text.split('\n')[0].replace(/\]\([^)]*\)/g, ']').length
-    const gap = token.items.some(item => shownLength(item) > LONG_LIST_ITEM) ? '\n\n' : '\n'
-    let shown = 0
-    for (const item of token.items) {
-      const before = text.length
-      if (shown > 0) text += gap
-      text += indent + (token.ordered ? `${Number(token.start) + shown}. ` : '• ')
-      const content = text.length
-      item.tokens.forEach((child, j) => {
-        if (isList(child)) { text += '\n'; list(child, indent + '  ') }
-        else if (child.type === 'checkbox') inline([child])
-        else { if (j > 0 && item.tokens[j - 1].type !== 'checkbox') text += '\n'; blocks([child], indent) }
-      })
-      // A nested list or paragraph left empty by moved-out links leaves no blank line in the item.
-      if (previews) text = text.slice(0, content) + text.slice(content).replace(/\n+$/, '')
-      if (!previews || text.slice(content).trim()) shown++
-      else text = text.slice(0, before)
-    }
-  }
-
-  blocks(imessageMarked.lexer(md), '')
-  return { text, decorations, links }
 }
 
 // Map incoming gateway reaction types to approval decisions
@@ -246,13 +140,17 @@ const IMESSAGE_PROVIDER_RULES = `- Prefer asking questions directly in natural l
 - Each https link in your reply arrives as its own message after your text, where iMessage shows it as a preview card. Give a link a label, like [the menu](https://example.com), so your sentence keeps its words. A bare address is taken out of the sentence.`
 
 export function buildIMessageSystemPrompt(message: SystemPromptContext): string {
-  const kind = classifyIMessageChat(message)
+  return iMessageSessionPrompt(classifyIMessageChat(message))
+}
+
+function iMessageSessionPrompt(kind: ChatConversationType | 'unconfirmed' | undefined): string {
   const shared = buildSessionContextPrompt({
     surface: 'chat',
     where: kind === 'group'
       ? 'a live iMessage group conversation'
+      : kind === 'dm' ? 'a live iMessage direct message conversation'
       : 'a live iMessage conversation',
-    multiParty: isMultiPartyChatType(kind),
+    multiParty: kind === 'unconfirmed' ? kind : isMultiPartyChatType(kind),
   })
   return `${shared}\n${IMESSAGE_PROVIDER_RULES}`
 }
@@ -269,12 +167,53 @@ export class IMessageConnector extends ChatAgentIntegration {
       appUrl: await resolveAgentWebUrl(displaySlug(agent.name, integration.agentSlug)) })
     const filename = `${sanitizeUploadFilename(name)}.vcf`
     const caption = "Save me as a contact so I'm not just a number. Text me anytime."
+    // The HTTP response identifies this exact send. A socket event may be a replay
+    // or confirmation of a different message, so it cannot establish the default chat.
+    const confirmsDestination = this.mode === 'webhooks' || this.config.gatewayUrl.replace(/\/+$/, '') === IMESSAGE_GATEWAY_URL
+    let sent: GatewaySentMessage | undefined
     try {
-      await this.sendFile('', card, filename, caption)
+      if (confirmsDestination) {
+        const { parts, decorations } = await this.uploadFileParts(card, filename, caption, true)
+        sent = await sendGatewayMessage(this.config, { parts, ...(decorations.length > 0 && { textDecorations: decorations }) })
+      } else {
+        await this.sendFile('', card, filename, caption)
+      }
     } catch (err) {
       captureException(err, { tags: { component: 'chat-integration', operation: 'imessage-send-file' } })
-      await this.sendMessage('', { text: `[File: ${filename}] — ${caption}` })
+      const text = `[File: ${filename}] — ${caption}`
+      if (confirmsDestination) sent = await sendGatewayMessage(this.config, { parts: [{ type: 'text', value: text }] })
+      else await this.sendMessage('', { text })
     }
+    if (sent?.chatId) await saveIMessageSetupDestination(integration.id, this.config, sent.chatId)
+  }
+
+  override getTools(context: IntegrationSessionContext): readonly IntegrationTool[] {
+    return [...super.getTools(context), {
+      name: 'default_destination',
+      description: 'Resolve the direct conversation established during iMessage setup.',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      execute: async () => getIMessageSetupDestination(context.integration, this.config),
+    }]
+  }
+
+  override outboundSessionPrompt(context: IntegrationSessionContext): string {
+    const direct = getIMessageSetupDestination(context.integration, this.config) === context.externalId
+    return iMessageSessionPrompt(direct ? 'dm' : 'unconfirmed')
+  }
+
+  override async prepareInput(event: IntegrationInputEvent, context: IntegrationInputContext): Promise<PreparedIntegrationInput> {
+    const input = await super.prepareInput(event, context)
+    if (input.skip) return input
+    const message = incomingMessageSchema.parse(event.payload)
+    if (classifyIMessageChat(message) === 'group') {
+      if (!formatSenderPrefix(message.userName || message.userId)) {
+        return { ...input, text: formatSenderPrefix('Unknown sender') + input.text }
+      }
+    } else if (parseSenderPrefix(input.text).sender !== null) {
+      // Keep a user-typed lookalike from occupying the host's attribution position.
+      return { ...input, text: `iMessage text:\n${input.text}` }
+    }
+    return input
   }
 
   readonly provider = 'imessage' as const
@@ -337,6 +276,25 @@ export class IMessageConnector extends ChatAgentIntegration {
     private integration?: Pick<AgentIntegrationRecord, 'id' | 'agentSlug' | 'createdByUserId'>,
   ) {
     super()
+  }
+
+  /**
+   * Media parts carry the URL Linq gave the gateway, which passes it through
+   * unchanged (today `https://cdn.linqapp.com/...`), so it is usually not on the
+   * gateway's origin. Every download goes through mcpSafeFetch: the socket is
+   * pinned to the vetted address and every redirect hop is checked again.
+   * Private, loopback and link-local addresses are refused, except on the
+   * desktop app or a single-user server for a URL on the configured gateway
+   * itself, which the owner may run on their own machine or LAN.
+   */
+  protected fetchAttachment(url: string): Promise<Response> {
+    const target = tryParseUrl(url)
+    if (!target || (target.protocol !== 'https:' && target.protocol !== 'http:')) {
+      return Promise.reject(new Error('iMessage attachment URL is not an http(s) URL'))
+    }
+    const onGateway = target.origin === tryParseUrl(this.config.gatewayUrl)?.origin
+    const policy: DiscoveryHostPolicy = !isAuthMode() && onGateway ? { allowPrivateNetwork: true } : { allowLocalhost: false }
+    return mcpSafeFetch(target.href, undefined, policy)
   }
 
   // ── Lifecycle ───────────────────────────────────────────────────────
@@ -580,13 +538,18 @@ export class IMessageConnector extends ChatAgentIntegration {
 
   async sendFile(chatId: string, fileData: Buffer, filename: string, caption?: string): Promise<string> {
     const targetChatId = chatId || this.lastChatId || undefined
+    const { parts, decorations } = await this.uploadFileParts(fileData, filename, caption)
+    await this.postMessage(targetChatId, parts, decorations)
+    return `file-${Date.now()}`
+  }
+
+  private async uploadFileParts(fileData: Buffer, filename: string, caption?: string, useGatewayHttp = false): Promise<{ parts: GatewayMessagePart[]; decorations: GatewayTextDecoration[] }> {
     const mimeType = guessMimeType(filename)
-    const { text: captionText, decorations } = markdownToIMessage(caption ?? '')
+    const { text: captionText, decorations } = markdownToPlainText(caption ?? '')
 
-    // 1. Request upload URL
-    const uploadInfo = await this.requestUpload({ filename, contentType: mimeType, sizeBytes: fileData.length })
+    const file = { filename, contentType: mimeType, sizeBytes: fileData.length }
+    const uploadInfo = useGatewayHttp ? await requestGatewayUpload(this.config, file) : await this.requestUpload(file)
 
-    // 2. Upload the file
     const uploadHeaders = new Headers(uploadInfo.requiredHeaders)
     // Fetch computes the byte body's length; forwarding it duplicates the header with Undici's dispatcher.
     uploadHeaders.delete('content-length')
@@ -599,7 +562,6 @@ export class IMessageConnector extends ChatAgentIntegration {
       throw new Error(`File upload failed: ${uploadRes.status}`)
     }
 
-    // 3. Send message with attachment
     const parts: GatewayMessagePart[] = [
       { type: 'media', attachmentId: uploadInfo.attachmentId },
     ]
@@ -607,8 +569,7 @@ export class IMessageConnector extends ChatAgentIntegration {
       parts.push({ type: 'text', value: captionText })
     }
 
-    await this.postMessage(targetChatId, parts, decorations)
-    return `file-${Date.now()}`
+    return { parts, decorations }
   }
 
   // ── User request cards ──────────────────────────────────────────────
@@ -803,7 +764,7 @@ export class IMessageConnector extends ChatAgentIntegration {
     const messageId = data.messageId as string
     const chatId = data.chatId as string || this.config.phoneNumber
     const chatName = data.chatName as string | undefined
-    const from = data.from as string
+    const from = typeof data.from === 'string' ? data.from : ''
     const parts = data.parts as Array<{ type: string; value?: string; url?: string; mimeType?: string; filename?: string; sizeBytes?: number }> || []
     const sentAt = data.sentAt ? new Date(data.sentAt) : new Date()
 
@@ -850,7 +811,7 @@ export class IMessageConnector extends ChatAgentIntegration {
       chatId,
       chatName,
       userId: from,
-      userName: from,
+      userName: from || undefined,
       files: files.length > 0 ? files : undefined,
       timestamp: sentAt,
     })
@@ -984,7 +945,7 @@ export class IMessageConnector extends ChatAgentIntegration {
     // Previews need an existing chat (a chat's first message can't be a link) and sends that
     // complete in order, which only the HTTP path awaits.
     const previews = !!chatId && this.mode === 'webhooks'
-    const { text: converted, decorations, links } = markdownToIMessage(cleanText, { previews })
+    const { text: converted, decorations, links } = markdownToPlainText(cleanText, { previews })
     // Text that converts to nothing (a lone rule or link definition) still goes out as written.
     const body = converted.trim() ? converted : links.length > 0 ? '' : cleanText.trim()
     return { body, decorations, links }

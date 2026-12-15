@@ -47,8 +47,7 @@ export const createAgentResultSchema = z.object({
 
 export const invokeResultSchema = z.object({
   sessionId: z.string(),
-  status: z.enum(['running', 'completed']),
-  lastMessage: z.string().optional(),
+  status: z.literal('running'),
   error: z.string().optional(),
 })
 
@@ -59,6 +58,8 @@ export const getSessionsResultSchema = z.object({
     createdAt: z.string(),
     lastActivityAt: z.string(),
     isRunning: z.boolean(),
+    origin: z.string().optional(),
+    invokedBy: z.string().optional(),
   })),
   total: z.number().int().nonnegative(),
   offset: z.number().int().nonnegative(),
@@ -78,6 +79,14 @@ export const transcriptResultSchema = z.object({
     role: z.string(),
     content: z.string(),
     toolName: z.string().optional(),
+    at: z.string().optional(),
+    kind: z.string().optional(),
+    forked: z.literal(true).optional(),
+    sender: z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('person'), id: z.string(), name: z.string() }),
+      z.object({ kind: z.literal('agent'), slug: z.string() }),
+      z.object({ kind: z.literal('integration'), provider: z.string() }),
+    ]).optional(),
   })),
   total: z.number().int().nonnegative(),
   deliveredFiles: z.array(deliveredFileSchema).default([]),

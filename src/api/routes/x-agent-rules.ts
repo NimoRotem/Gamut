@@ -5,10 +5,11 @@
  * on accounts and MCP servers mapped to it.
  *
  * Creating a rule waits on a person's confirmation: the draft (the agent's
- * own patterns, code and tests) is validated here, restated from its code by a
- * separate model call the agent cannot see or steer, and shown on a review
- * card. Deleting a rule waits on a person's confirmation too. Listing does
- * not, but it shows the agent the code of only the rules it wrote.
+ * own patterns, code or prompt, and tests) is validated here, restated from its
+ * code or prompt by a separate model call the agent cannot see or steer, and
+ * shown on a review card. Deleting a rule waits on a person's confirmation too.
+ * Listing does not, but it shows the agent the code or prompt of only the rules
+ * it wrote.
  *
  * Create and delete answer at once with a proposal id (202); the agent then
  * polls /wait, each call held at most PROPOSAL_WAIT_MS, until the proposal
@@ -25,8 +26,8 @@ import { requireAgentCaller } from '../middleware/agent-caller'
 import { agents } from '@shared/lib/agent-actor'
 import { auditRuleChange, auditRuleDecision } from '@shared/lib/proxy/rules/audit-events'
 import { createRule, addRuleVersion, deleteRule, getRule, listRules, toRuleView, type RuleTarget } from '@shared/lib/proxy/rules/store'
-import { agentCanUseTarget, coverageLabels, loadTargetContext, prepareDraft, type TargetContext } from '@shared/lib/proxy/rules/service'
-import { MAX_RULES_PER_TARGET } from '@shared/lib/proxy/rules/engine'
+import { agentCanUseTarget, coverageLabels, loadTargetContext, prepareDraft, promptJudgeName, type TargetContext } from '@shared/lib/proxy/rules/service'
+import { MAX_RULES_PER_TARGET, ruleLogic } from '@shared/lib/proxy/rules/engine'
 import { RuleJobs, TooManyJobsError } from '@shared/lib/proxy/rules/jobs'
 import type { RuleProposalReview } from '@shared/lib/proxy/rules/proposal-schema'
 import { RULE_HELPERS_DOC } from '@shared/lib/proxy/rules/helpers-source'
@@ -71,13 +72,14 @@ const createSchema = targetSchema.extend({
   effect: z.enum(['allow', 'require']).default('allow'),
   description: z.string().min(1).max(2000),
   patterns: z.array(z.string()).min(1).max(50),
-  code: z.string().min(1).max(20_000),
+  code: z.string().min(1).max(20_000).optional(),
+  prompt: z.string().min(1).max(20_000).optional(),
   tests: z.array(testCaseSchema).min(1).max(100),
   appliesTo: z.enum(['agent', 'all_agents']).default('agent'),
   replacesRuleId: z.string().optional(),
   // The calling Claude session, so the approval card shows in that session and its chat.
   _callerSessionId: z.string().optional(),
-})
+}).refine((rule) => rule.code !== undefined || rule.prompt !== undefined, { error: 'Give the rule code, a prompt, or both.' })
 
 const proposalSchema = z.object({ proposalId: z.string().min(1) })
 
@@ -101,7 +103,7 @@ xAgentRules.post('/list', zValidator('json', targetSchema), async (c) => {
   if (!await agentCanUseTarget(callerSlug, target)) {
     return c.json({ error: 'That account or MCP server is not available to this agent.' }, 404)
   }
-  // The agent sees the code of the rules it wrote (so it can replace them);
+  // The agent sees the code or prompt of the rules it wrote (so it can replace them);
   // of any other rule only what it is and what it does in a sentence.
   const rules = (await listRules(target, callerSlug)).map(toRuleView).map((rule) => (
     rule.createdBy === 'agent' && rule.createdByAgentSlug === callerSlug
@@ -164,6 +166,7 @@ xAgentRules.post('/delete', zValidator('json', z.object({ ruleId: z.string().min
       restatement: rule.restatement,
       patterns: rule.patterns,
       code: rule.code,
+      prompt: rule.prompt,
       tests: [],
       coverage: [],
       warnings: [consequence],
@@ -234,12 +237,14 @@ async function proposeRule({ callerSlug, body, target, context, replaces, signal
   replaces: Awaited<ReturnType<typeof getRule>>
   signal: AbortSignal
 }): Promise<Outcome> {
+  const logic = ruleLogic(body.code, body.prompt)
+  if (!logic) return { status: 400, body: { error: 'Give the rule code, a prompt, or both.' } }
   const prepared = await prepareDraft(context, {
     kind: body.kind,
     effect: body.effect,
     description: body.description,
     patterns: body.patterns,
-    code: body.code,
+    ...logic,
     tests: body.tests,
   })
   if (!prepared.report.ok) {
@@ -267,7 +272,8 @@ async function proposeRule({ callerSlug, body, target, context, replaces, signal
     name: prepared.name,
     restatement: prepared.restatement,
     patterns: body.patterns,
-    code: body.code,
+    ...logic,
+    ...(logic.prompt === undefined ? {} : { judgedBy: await promptJudgeName() }),
     tests: prepared.report.testResults.map((r) => ({
       name: r.name,
       expect: r.expect,
@@ -310,7 +316,7 @@ async function proposeRule({ callerSlug, body, target, context, replaces, signal
     description: body.description,
     restatement: prepared.restatement,
     patterns: body.patterns,
-    code: body.code,
+    ...logic,
     tests: body.tests,
     warnings: prepared.report.warnings,
     toolSchemaHash: prepared.report.toolSchemaHash,

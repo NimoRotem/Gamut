@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { apiFetch } from '@renderer/lib/api'
 import type { AgentPreferences } from '@shared/lib/types/agent-preferences'
+import { AUTO_MODEL } from '@shared/lib/llm-provider/auto-model'
 import { useAgentPreferences, useUpdateAgentPreferences } from './use-agent-preferences'
 
 vi.mock('@renderer/lib/api', () => ({ apiFetch: vi.fn() }))
@@ -72,4 +73,16 @@ it('leaves the cached preferences alone when the save fails', async () => {
   } finally {
     client.clear()
   }
+})
+
+it('reads an Auto default back from the model and flag a response gives, after a read and after a save', async () => {
+  const client = newClient()
+  vi.mocked(apiFetch).mockImplementation(async (_url, init) => new Response(JSON.stringify({
+    defaultModel: 'claude-sonnet-5-5', defaultModelAuto: true, defaultLlmProviderId: 'work', ...(init?.method === 'PUT' ? { defaultEffort: 'high' } : {}),
+  })))
+  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  const { result } = renderHook(() => ({ preferences: useAgentPreferences('agent'), update: useUpdateAgentPreferences('agent') }), { wrapper })
+  await waitFor(() => expect(result.current.preferences.data).toEqual({ defaultModel: AUTO_MODEL, defaultLlmProviderId: 'work' }))
+  act(() => result.current.update.mutate({ defaultEffort: 'high' }))
+  await waitFor(() => expect(result.current.preferences.data).toEqual({ defaultModel: AUTO_MODEL, defaultLlmProviderId: 'work', defaultEffort: 'high' }))
 })

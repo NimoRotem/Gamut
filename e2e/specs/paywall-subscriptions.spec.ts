@@ -40,6 +40,13 @@ async function createSavedClaudeConnection(request: APIRequestContext, name: str
   return (await response.json() as { id: string }).id
 }
 
+// Not `behavior: 'wait'`: with two intercepted requests in flight, Playwright
+// 1.58 stops intercepting as soon as the first finishes, so the second one's
+// fulfill throws "Route is already handled!" and fails a test that had passed.
+async function stopRouting(page: Page) {
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+}
+
 // Billing and the exhausted response are mocked. Connection creation, message
 // sending, and the session's saved provider all go through the real app API.
 async function openPaywall(page: Page, request: APIRequestContext, subscribed = false) {
@@ -193,8 +200,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await expect(page.getByTestId('message-input')).toBeVisible()
       await expect(page.getByTestId('paywall-card')).not.toBeVisible()
     } finally {
-      // Drain intercepted requests before deleting fixtures or closing the page.
-      await page.unrouteAll({ behavior: 'wait' })
+      await stopRouting(page)
       await request.delete(`/api/agents/${agent.slug}`)
       await restoreDefaults(request, baseline)
       if (connectionId) expect((await request.delete(`/api/llm-connections/${connectionId}`)).ok()).toBe(true)
@@ -226,7 +232,7 @@ test('switches to an active saved subscription for only the blocked session', as
     expect(event.properties).toMatchObject({ provider: 'claude-subscription', scope: 'session', paywallId: expect.any(String) })
     expect(JSON.stringify(event)).not.toMatch(new RegExp(`${connectionId}|${name}`))
   } finally {
-    await page.unrouteAll({ behavior: 'wait' })
+    await stopRouting(page)
     if (agentSlug) await request.delete(`/api/agents/${agentSlug}`)
     if (connectionId) await request.delete(`/api/llm-connections/${connectionId}`)
   }
@@ -257,7 +263,7 @@ test('switches to an active saved subscription and saves both defaults', async (
     const switched = (await trackedEvents(page)).find(item => item.event === 'paywall_subscription_switched')!
     expect(switched.properties).toMatchObject({ provider: 'claude-subscription', scope: 'always', paywallId: expect.any(String) })
   } finally {
-    await page.unrouteAll({ behavior: 'wait' })
+    await stopRouting(page)
     if (agentSlug) await request.delete(`/api/agents/${agentSlug}`)
     await restoreDefaults(request, baseline)
     if (connectionId) expect((await request.delete(`/api/llm-connections/${connectionId}`)).ok()).toBe(true)
@@ -273,7 +279,7 @@ test('does not offer subscription connections on a top-up paywall', async ({ pag
     expect(events.some(item => item.event.startsWith('paywall_subscription_'))).toBe(false)
     expect(events.find(item => item.event === 'paywall_shown')?.properties.paywallType).toBe('topup')
   } finally {
-    await page.unrouteAll({ behavior: 'wait' })
+    await stopRouting(page)
     await request.delete(`/api/agents/${agent.slug}`)
   }
 })

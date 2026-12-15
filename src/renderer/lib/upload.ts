@@ -164,16 +164,17 @@ export async function uploadFileChunked<T>({ url, file, fields = {}, onProgress,
     const end = Math.min(start + UPLOAD_CHUNK_SIZE, file.size)
 
     const formData = new FormData()
-    if (uploadId === null) {
-      formData.append('file', file)
-    } else {
-      formData.append('chunk', file.slice(start, end))
+    if (uploadId !== null) {
       formData.append('uploadId', uploadId)
       formData.append('chunkIndex', String(i))
       formData.append('totalChunks', String(totalChunks))
+      formData.append('chunkSize', String(end - start))
       formData.append('filename', file.name)
     }
     for (const [k, v] of Object.entries(fields)) formData.append(k, v)
+    // The bytes go last: the server stores a chunk as it arrives, and needs the fields first.
+    if (uploadId === null) formData.append('file', file)
+    else formData.append('chunk', file.slice(start, end))
 
     // Framing overhead is in the XHR ratio, so map it onto this chunk's byte
     // span; a tiny file would otherwise report >100% of itself.

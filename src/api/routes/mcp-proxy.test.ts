@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { Hono } from 'hono'
 import * as dnsPromises from 'node:dns/promises'
+import { gzipSync } from 'node:zlib'
+import { ListToolsResultSchema } from '@modelcontextprotocol/sdk/types.js'
 
 // ---------------------------------------------------------------------------
 // Mock dependencies
@@ -54,6 +56,8 @@ vi.mock('@shared/lib/proxy/rules/store', () => ({ listActiveRules: async () => [
 vi.mock('drizzle-orm', () => ({
   eq: (col: string, val: string) => ({ col, val }),
   and: (...args: unknown[]) => args,
+  exists: (query: unknown) => query,
+  isNull: (col: string) => ({ col, val: null }),
 }))
 
 // Mock policy enforcement
@@ -125,6 +129,7 @@ function buildMcp(overrides: Record<string, unknown> = {}) {
     accessToken: 'access-tok-123',
     refreshToken: 'refresh-tok-456',
     tokenExpiresAt: new Date(Date.now() + 3_600_000), // 1h from now
+    updatedAt: new Date(),
     oauthTokenEndpoint: 'https://auth.example.com/token',
     oauthClientId: 'client-id-abc',
     oauthClientSecret: 'client-secret-xyz',
@@ -144,12 +149,12 @@ function buildMcp(overrides: Record<string, unknown> = {}) {
 
 /** Wire up all DB mocks so the handler reaches the proxy step */
 function setupDbMocks(mcp: ReturnType<typeof buildMcp>) {
-  mockDbFrom.mockReturnValue({ innerJoin: mockInnerJoin })
+  mockDbFrom.mockReturnValue({ innerJoin: mockInnerJoin, where: () => ({ limit: async () => [mcp] }) })
   mockInnerJoin.mockReturnValue({ where: mockWhere })
   mockWhere.mockReturnValue({ limit: mockLimit })
   mockLimit.mockResolvedValue([{ mcp }])
   mockUpdateSet.mockReturnValue({ where: mockUpdateWhere })
-  mockUpdateWhere.mockReturnValue({ catch: () => Promise.resolve() })
+  mockUpdateWhere.mockReturnValue({ catch: () => Promise.resolve(), run: async () => ({ changes: 1 }) })
 }
 
 /** Full success‐path wiring: valid token, DB lookup, upstream OK */
@@ -193,7 +198,7 @@ describe('mcp-proxy route', () => {
     // Default: DB writes succeed
     mockInsertValues.mockResolvedValue(undefined)
     mockUpdateSet.mockReturnValue({ where: mockUpdateWhere })
-    mockUpdateWhere.mockReturnValue({ catch: () => Promise.resolve() })
+    mockUpdateWhere.mockReturnValue({ catch: () => Promise.resolve(), run: async () => ({ changes: 1 }) })
     // Default: policy allows everything (non-breaking for existing tests)
     mockResolveMcpPolicy.mockResolvedValue({
       decision: 'allow',
@@ -460,6 +465,46 @@ describe('mcp-proxy route', () => {
       })
       expect(mockRequestMcpReauth).not.toHaveBeenCalled()
       expect(mockFetch).not.toHaveBeenCalled()
+    })
+
+    it('serves cached 2026-07-28 tool metadata in a form the classic SDK accepts', async () => {
+      mockValidateProxyToken.mockResolvedValue('my-agent')
+      const cached = [
+        {
+          name: 'list_rows',
+          title: 'List rows',
+          inputSchema: { type: 'object', properties: { table: { type: 'string' } } },
+          outputSchema: { type: 'array', items: { type: 'object' } },
+          annotations: { readOnlyHint: true, destructiveHint: 'no', vendorHint: 1 },
+        },
+        { name: 'report', inputSchema: { type: 'string' }, outputSchema: { type: 'object', properties: { total: { type: 'number' } } } },
+      ]
+      setupDbMocks(buildMcp({ status: 'auth_required', toolsJson: JSON.stringify(cached) }))
+
+      const res = await makeRequest('/api/mcp-proxy/my-agent/mcp-1', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer synth_valid', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 'tools-1', method: 'tools/list' }),
+      })
+
+      expect(res.status).toBe(200)
+      const { result } = await res.json() as { result: unknown }
+      expect(ListToolsResultSchema.safeParse(result).success).toBe(true)
+      expect(result).toEqual({
+        tools: [
+          {
+            name: 'list_rows',
+            title: 'List rows',
+            inputSchema: { type: 'object', properties: { table: { type: 'string' } } },
+            annotations: { readOnlyHint: true },
+          },
+          {
+            name: 'report',
+            inputSchema: { type: 'object', additionalProperties: true },
+            outputSchema: { type: 'object', properties: { total: { type: 'number' } } },
+          },
+        ],
+      })
     })
 
     it('rejects the optional SSE GET without parking session startup', async () => {
@@ -923,7 +968,7 @@ describe('mcp-proxy route', () => {
       expect(res.status).toBe(408)
     })
 
-    it('handles fetch error during token refresh gracefully', async () => {
+    it('fails only this call, without a reconnect, when the token endpoint does not answer', async () => {
       mockValidateProxyToken.mockResolvedValue('my-agent')
       const mcp = buildMcp({
         tokenExpiresAt: new Date(Date.now() - 1000),
@@ -932,14 +977,16 @@ describe('mcp-proxy route', () => {
 
       // Refresh fetch throws a network error
       mockFetch.mockRejectedValueOnce(new Error('ECONNREFUSED'))
-      mockRequestMcpReauth.mockResolvedValueOnce({ outcome: 'timeout' })
 
       const res = await makeRequest('/api/mcp-proxy/my-agent/mcp-1/path', {
         headers: { Authorization: 'Bearer synth_valid' },
       })
-      expect(res.status).toBe(408)
+      expect(res.status).toBe(503)
       const body = await res.json()
-      expect(body.error).toBe('mcp_reauth_timeout')
+      expect(body.error).toBe('mcp_token_refresh_unavailable')
+      expect(mockFetch).toHaveBeenCalledOnce()
+      expect(mockRequestMcpReauth).not.toHaveBeenCalled()
+      expect(mockUpdateSet).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'auth_required' }))
     })
 
     it('skips token check entirely when authType is none', async () => {
@@ -1333,17 +1380,8 @@ describe('mcp-proxy route', () => {
       expect(entry.requestPath).toBe('tools/call')
     })
 
-    it('does not crash on non-JSON body', async () => {
+    it('refuses a non-JSON body', async () => {
       setupSuccessPath()
-
-      await makeRequest('/api/mcp-proxy/my-agent/mcp-1/upload', {
-        method: 'POST',
-        headers: {
-          Authorization: 'Bearer synth_valid',
-          'Content-Type': 'text/plain',
-        },
-        body: 'this is not json',
-      })
 
       const res = await makeRequest('/api/mcp-proxy/my-agent/mcp-1/upload', {
         method: 'POST',
@@ -1354,8 +1392,9 @@ describe('mcp-proxy route', () => {
         body: 'this is not json',
       })
 
-      // Should still succeed (the proxy request itself goes through)
-      expect(res.status).toBe(200)
+      expect(res.status).toBe(400)
+      expect(await res.json()).toMatchObject({ error: 'invalid_message' })
+      expect(mockFetch).not.toHaveBeenCalled()
     })
 
     it('does not crash on empty body', async () => {
@@ -1373,7 +1412,7 @@ describe('mcp-proxy route', () => {
       expect(res.status).toBe(200)
     })
 
-    it('does not crash on malformed JSON body', async () => {
+    it('refuses a malformed JSON body', async () => {
       setupSuccessPath()
 
       const res = await makeRequest('/api/mcp-proxy/my-agent/mcp-1/rpc', {
@@ -1385,7 +1424,9 @@ describe('mcp-proxy route', () => {
         body: '{"method": "incomplete...',
       })
 
-      expect(res.status).toBe(200)
+      expect(res.status).toBe(400)
+      expect(await res.json()).toMatchObject({ error: 'invalid_message' })
+      expect(mockFetch).not.toHaveBeenCalled()
     })
 
     it('uses HTTP path as mcpMethodInfo for GET requests (no body parsing)', async () => {
@@ -1461,7 +1502,8 @@ describe('mcp-proxy route', () => {
     it('uses the reconnected account endpoint and credentials for its single retry', async () => {
       setupSuccessPath()
       const reconnected = buildMcp({ url: 'https://reconnected.example.com/mcp', accessToken: 'new-token' })
-      mockLimit.mockResolvedValueOnce([{ mcp: buildMcp() }]).mockResolvedValue([{ mcp: reconnected }])
+      // No refresh token, so the 401 can only be recovered by a reconnect.
+      mockLimit.mockResolvedValueOnce([{ mcp: buildMcp({ refreshToken: null }) }]).mockResolvedValue([{ mcp: reconnected }])
       mockFetch.mockResolvedValueOnce(new Response(null, { status: 401 }))
         .mockResolvedValueOnce(Response.json({ result: {} }))
 
@@ -1474,6 +1516,109 @@ describe('mcp-proxy route', () => {
       expect(mockFetch.mock.calls[1][0]).toBe('https://reconnected.example.com/mcp')
       expect(new Headers(mockFetch.mock.calls[1][1].headers).get('Authorization')).toBe('Bearer new-token')
       expect(mockRequestMcpReauth).toHaveBeenCalledTimes(1)
+    })
+
+    it('refreshes and retries once, without a reconnect, when a token is rejected before its stored expiry', async () => {
+      setupSuccessPath()
+      mockFetch.mockResolvedValueOnce(new Response(null, { status: 401 }))
+        .mockResolvedValueOnce(Response.json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: '3600' }))
+        .mockResolvedValueOnce(Response.json({ result: {} }))
+
+      const response = await makeRequest('/api/mcp-proxy/my-agent/mcp-1', {
+        method: 'POST', headers: { Authorization: 'Bearer synth_valid', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search' } }),
+      })
+      expect(response.status).toBe(200)
+      expect(mockFetch).toHaveBeenCalledTimes(3)
+      expect(mockFetch.mock.calls[1][0]).toBe('https://auth.example.com/token')
+      expect(mockFetch.mock.calls[1][1].body.get('refresh_token')).toBe('refresh-tok-456')
+      expect(new Headers(mockFetch.mock.calls[2][1].headers).get('Authorization')).toBe('Bearer access-2')
+      expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ accessToken: 'access-2', refreshToken: 'refresh-2' }))
+      expect(mockUpdateSet).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'auth_required' }))
+      expect(mockRequestMcpReauth).not.toHaveBeenCalled()
+    })
+
+    const toolCall = () => makeRequest('/api/mcp-proxy/my-agent/mcp-1', {
+      method: 'POST', headers: { Authorization: 'Bearer synth_valid', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search' } }),
+    })
+
+    it.each([429, 503])('keeps the row active and opens no reconnect card when the token endpoint answers %s after a 401', async (status) => {
+      setupSuccessPath()
+      mockFetch.mockResolvedValueOnce(new Response(null, { status: 401 }))
+        .mockResolvedValueOnce(Response.json({ error: 'temporarily_unavailable' }, { status }))
+
+      const response = await toolCall()
+      expect(response.status).toBe(503)
+      expect(await response.json()).toMatchObject({ error: 'mcp_token_refresh_unavailable' })
+      expect(mockFetch).toHaveBeenCalledTimes(2)
+      expect(mockUpdateSet).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'auth_required' }))
+      expect(mockRequestMcpReauth).not.toHaveBeenCalled()
+    })
+
+    it('never refreshes the former OAuth grant of a row switched to a bearer token', async () => {
+      setupSuccessPath({ mcpOverrides: { authType: 'bearer', accessToken: 'manual-token' } })
+      mockRequestMcpReauth.mockResolvedValue({ outcome: 'dismissed' })
+      mockFetch.mockResolvedValueOnce(new Response(null, { status: 401 }))
+
+      await toolCall()
+      expect(mockFetch.mock.calls.map(([url]) => url)).not.toContain('https://auth.example.com/token')
+      expect(mockUpdateSet).not.toHaveBeenCalledWith(expect.objectContaining({ accessToken: expect.anything() }))
+      expect(mockRequestMcpReauth).toHaveBeenCalledOnce()
+    })
+
+    it('does not retry with a refreshed pair whose write matched no row', async () => {
+      setupSuccessPath()
+      mockUpdateWhere.mockReturnValue({ catch: () => Promise.resolve(), run: async () => ({ changes: 0 }) })
+      mockFetch.mockResolvedValueOnce(new Response(null, { status: 401 }))
+        .mockResolvedValueOnce(Response.json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 }))
+
+      const response = await toolCall()
+      expect(response.status).toBe(409)
+      expect(await response.json()).toMatchObject({ error: 'mcp_credentials_changed' })
+      expect(mockFetch).toHaveBeenCalledTimes(2)
+      expect(mockRequestMcpReauth).not.toHaveBeenCalled()
+    })
+
+    it('steps up on 403 insufficient_scope: records the scope, reconnects and retries once (SUP-2028)', async () => {
+      setupSuccessPath()
+      mockUpdateWhere.mockReturnValue({ changes: 1, catch: () => Promise.resolve() })
+      const reconnected = buildMcp({ accessToken: 'wider-token', oauthStepUpScope: 'files:write' })
+      mockLimit.mockResolvedValueOnce([{ mcp: buildMcp() }])
+        .mockResolvedValue([{ mcp: reconnected }])
+      mockFetch.mockResolvedValueOnce(new Response(null, {
+        status: 403,
+        headers: { 'WWW-Authenticate': 'Bearer error="insufficient_scope", scope="files:write"' },
+      })).mockResolvedValueOnce(Response.json({ result: {} }))
+
+      const response = await makeRequest('/api/mcp-proxy/my-agent/mcp-1', {
+        method: 'POST', headers: { Authorization: 'Bearer synth_valid', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search' } }),
+      })
+      expect(response.status).toBe(200)
+      expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ oauthStepUpScope: 'files:write' }))
+      expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({
+        status: 'auth_required', errorMessage: 'Remote server requires additional permissions (files:write)',
+      }))
+      expect(mockRequestMcpReauth).toHaveBeenCalledTimes(1)
+      expect(mockFetch).toHaveBeenCalledTimes(2)
+      expect(new Headers(mockFetch.mock.calls[1][1].headers).get('Authorization')).toBe('Bearer wider-token')
+    })
+
+    it('passes a 403 insufficient_scope through when the grant already covers that scope (SUP-2028)', async () => {
+      setupSuccessPath({
+        mcpOverrides: { oauthRequestedScope: 'files:read files:write', oauthGrantedScope: 'files:read files:write' },
+        upstreamStatus: 403,
+        upstreamHeaders: { 'WWW-Authenticate': 'Bearer error="insufficient_scope", scope="files:write"', 'content-type': 'application/json' },
+      })
+
+      const response = await makeRequest('/api/mcp-proxy/my-agent/mcp-1', {
+        method: 'POST', headers: { Authorization: 'Bearer synth_valid', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search' } }),
+      })
+      expect(response.status).toBe(403)
+      expect(mockRequestMcpReauth).not.toHaveBeenCalled()
+      expect(mockUpdateSet).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'auth_required' }))
     })
 
     it('does not mark auth_required when upstream returns 200', async () => {
@@ -2248,6 +2393,132 @@ describe('mcp-proxy route', () => {
       expect(res.status).toBe(200)
       // The key assertion: reviewManager was called because fallback is 'review'
       expect(mockRequestReview).toHaveBeenCalledOnce()
+    })
+
+    describe('one readable JSON-RPC message per request', () => {
+      const toolCall = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'delete_issue', arguments: {} } }
+      const clientResponse = { jsonrpc: '2.0', id: 1, result: {} }
+
+      /** `delete_issue` is blocked; `otherwise` decides everything else. */
+      function setupPolicy(otherwise: 'allow' | 'review' | 'block', mcpOverrides: Record<string, unknown> = {}) {
+        setupSuccessPath({ mcpOverrides })
+        mockRequestReview.mockResolvedValue('allow')
+        mockResolveMcpPolicy.mockImplementation(async (_mcpId: string, tool: string | null) => ({
+          decision: tool === 'delete_issue' ? 'block' : otherwise,
+          matchedScopes: tool ? [tool] : [],
+          scopeDescriptions: {},
+          resolvedFrom: 'scope_policy',
+        }))
+      }
+
+      function send(path: string, body?: BodyInit, headers: Record<string, string> = {}, method = 'POST') {
+        return makeRequest(`/api/mcp-proxy/my-agent/mcp-1${path}`, {
+          method,
+          headers: { Authorization: 'Bearer synth_valid', 'Content-Type': 'application/json', ...headers },
+          body,
+        })
+      }
+
+      function expectNothingRaisedOrForwarded() {
+        expect(mockFetch).not.toHaveBeenCalled()
+        expect(mockRequestReview).not.toHaveBeenCalled()
+        expect(mockRequestMcpReauth).not.toHaveBeenCalled()
+      }
+
+      async function expectRefused(res: Response, error: string, message: RegExp) {
+        expect(res.status).toBe(400)
+        expect(await res.json()).toEqual({ error, message: expect.stringMatching(message) })
+        expectNothingRaisedOrForwarded()
+        expect(mockInsertValues).toHaveBeenCalledOnce()
+        expect(mockInsertValues).toHaveBeenCalledWith(expect.objectContaining({
+          remoteMcpId: 'mcp-1', method: 'POST', statusCode: 400, errorMessage: expect.stringMatching(message),
+        }))
+      }
+
+      it.each([
+        { server: 'allowed by default', otherwise: 'allow' as const, status: 'active' },
+        { server: 'reviewed by default', otherwise: 'review' as const, status: 'active' },
+        { server: 'waiting for re-authentication', otherwise: 'allow' as const, status: 'auth_required' },
+      ])('refuses a batch to a server $server', async ({ otherwise, status }) => {
+        setupPolicy(otherwise, { status })
+        await expectRefused(await send('', JSON.stringify([toolCall])), 'batch_not_supported', /one at a time/)
+      })
+
+      it.each([
+        ['an encoded slash', '/notifications%2F..'],
+        ['a segment in the middle', '/a%2F..%2Fb'],
+        ['a double-encoded segment', '/a/%252e%252e'],
+        ['a backslash', '/a%5C..'],
+      ])('refuses a path with dot segments: %s', async (_label, path) => {
+        setupPolicy('allow')
+        await expectRefused(
+          await send(path, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })),
+          'invalid_target_path', /proxy URL as it was given/,
+        )
+      })
+
+      it('refuses dot segments on GET too', async () => {
+        setupPolicy('allow')
+        const res = await send('/a%2F..', undefined, {}, 'GET')
+        expect(res.status).toBe(400)
+        expect(await res.json()).toMatchObject({ error: 'invalid_target_path' })
+        expectNothingRaisedOrForwarded()
+      })
+
+      it.each([
+        ['compressed', { 'Content-Encoding': 'gzip' }, () => gzipSync(JSON.stringify(toolCall))],
+        ['in another charset', { 'Content-Type': 'application/json; charset=utf-16le' }, () => Buffer.from(JSON.stringify(toolCall), 'utf16le')],
+        ['in another encoding without a charset', {}, () => Buffer.from(JSON.stringify(toolCall), 'utf16le')],
+        ['not standard JSON', {}, () => JSON.stringify(toolCall).replace('"arguments":{}', '"arguments":{"count":NaN}')],
+        ['a JSON string', {}, () => JSON.stringify(JSON.stringify(toolCall))],
+        ['null', {}, () => 'null'],
+        ['a message whose method is not a string', {}, () => JSON.stringify({ ...toolCall, method: ['tools/call'] })],
+        ['a tools/call whose name is not a string', {}, () => JSON.stringify({ ...toolCall, params: { name: ['delete_issue'] } })],
+      ])('refuses a body that is %s', async (_label, headers, body) => {
+        setupPolicy('allow')
+        await expectRefused(await send('', body(), headers as Record<string, string>), 'invalid_message', /Send one JSON-RPC message per request/)
+      })
+
+      // The path only labels the request; the body says what it is.
+      it.each(['/ping', '/tools/list', '/notifications/initialized'])('applies policy to a message without a method sent to %s', async (path) => {
+        setupPolicy('block')
+        const res = await send(path, JSON.stringify(clientResponse))
+        expect(res.status).toBe(403)
+        expect(await res.json()).toMatchObject({ error: 'blocked_by_policy' })
+        expectNothingRaisedOrForwarded()
+        expect(mockInsertValues).toHaveBeenCalledWith(expect.objectContaining({ requestPath: path.slice(1), policyDecision: 'block' }))
+      })
+
+      it('does not answer from cached discovery because of the path', async () => {
+        setupPolicy('block', { status: 'auth_required' })
+        const res = await send('/tools/list', JSON.stringify(clientResponse))
+        expect(res.status).toBe(403)
+        expectNothingRaisedOrForwarded()
+      })
+
+      it.each(['/ping', '/notifications/initialized'])('applies tool policy to a tools/call sent to %s', async (path) => {
+        setupPolicy('allow')
+        const res = await send(path, JSON.stringify(toolCall))
+        expect(res.status).toBe(403)
+        expect(await res.json()).toMatchObject({ error: 'blocked_by_policy', tool: 'delete_issue' })
+        expectNothingRaisedOrForwarded()
+      })
+
+      it.each([
+        ['a client result', JSON.stringify(clientResponse), {}],
+        ['a client error', JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32601, message: 'Method not found' } }), {}],
+        ['a declared UTF-8 body', JSON.stringify(clientResponse), { 'Content-Type': 'application/json; charset="UTF-8"', 'Content-Encoding': 'identity' }],
+        // Re-serializing the parsed message would round this integer.
+        ['an integer above 2^53', '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{"id":9007199254740993}}}', {}],
+      ])('forwards %s unchanged', async (_label, body, headers) => {
+        setupPolicy('allow')
+        const res = await send('', body, headers as Record<string, string>)
+        expect(res.status).toBe(200)
+        expect(mockFetch).toHaveBeenCalledOnce()
+        const [url, init] = mockFetch.mock.calls[0]
+        expect(url).toBe('https://mcp.example.com')
+        expect(new TextDecoder().decode(init.body)).toBe(body)
+      })
     })
   })
 

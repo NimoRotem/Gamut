@@ -37,8 +37,9 @@ import { agentExists } from '@shared/lib/services/agent-service'
 import { captureException } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
 import { PassTask, Task, taskManager, type Service, type TaskContext, type TaskResult } from '@shared/lib/background-work'
-import { AGENT_CRON_TASK_TYPE, agentCronPayloadSchema, type AgentCronPayload } from './agent-cron-schema'
+import { AGENT_CRON_TASK_TYPE, WAKE_RETRY_WINDOW_MS, agentCronPayloadSchema, type AgentCronPayload } from './agent-cron-schema'
 import { deliverSessionWake } from './wake-delivery'
+import { cancelSweep, lookAgainSoon, SESSION_WAITS_SWEEP_TASK, sweepWaits } from '@shared/lib/services/x-agent/wait-notices'
 
 /**
  * How soon a task that is still due is looked at again: one held by its previous
@@ -50,14 +51,6 @@ const RECHECK_MS = 60_000
 
 /** How far short of a minute a recurring fire can be and still keep its cron time: the time its wakeup took to run. */
 const FIRE_SPACING_TOLERANCE_MS = 5_000
-
-/**
- * How long an overdue session wake keeps retrying (via its wakeup)
- * before being marked failed. Unlike regular one-shot tasks, a wake may be
- * days in the making — a transient failure at fire time (runtime restarting,
- * machine waking from sleep) must not permanently kill it.
- */
-const WAKE_RETRY_WINDOW_MS = 6 * 60 * 60 * 1000
 
 /**
  * Whether a recurring task's previous run still occupies its slot: busy and not
@@ -103,7 +96,8 @@ class TaskScheduler implements Service {
   private readonly oneAtATime = pLimit(1)
   private readonly cronTask = new AgentCronTask((payload, ctx) => this.onWakeup(payload, ctx))
   private readonly rebuildTask = new PassTask('agent.cron-rebuild', () => this.rebuildWakeups())
-  readonly tasks = [this.cronTask, this.rebuildTask]
+  private readonly waitsSweepTask = new PassTask(SESSION_WAITS_SWEEP_TASK, () => this.sweepSessionWaits())
+  readonly tasks = [this.cronTask, this.rebuildTask, this.waitsSweepTask]
 
   /**
    * Start the scheduler: every pending schedule gets its wakeup. One already due
@@ -119,6 +113,8 @@ class TaskScheduler implements Service {
     this.isRunning = true
     console.log('[TaskScheduler] Starting scheduler...')
     await this.rebuildWakeups()
+    // Once after start: a callee the host no longer follows is attached on its first look, and judged on the next.
+    await lookAgainSoon()
     console.log('[TaskScheduler] Scheduler started')
   }
 
@@ -128,6 +124,7 @@ class TaskScheduler implements Service {
    */
   stop(): void {
     background(taskManager().cancel(this.rebuildTask.type), { name: 'task-scheduler.cancel-rebuild' })
+    background(cancelSweep(), { name: 'task-scheduler.cancel-waits-sweep' })
     this.isRunning = false
     console.log('[TaskScheduler] Scheduler stopped')
   }
@@ -152,6 +149,22 @@ class TaskScheduler implements Service {
       console.error('[TaskScheduler] Could not set the schedule wakeups; trying again:', error)
       captureException(error, { tags: { component: 'task-scheduler', phase: 'initial-scan' } })
       await taskManager().at(Date.now() + RECHECK_MS, this.rebuildTask.type, this.rebuildTask.spec)
+    }
+  }
+
+  /**
+   * Answer the sessions whose callee was lost while the host was down, or
+   * whose notice could not go, as `rebuildWakeups` sets wakeups: a failure is
+   * reported and tried again.
+   */
+  private async sweepSessionWaits(): Promise<void> {
+    if (!this.isRunning) return
+    try {
+      await sweepWaits()
+    } catch (error) {
+      console.error('[TaskScheduler] Could not look at the session waits; trying again:', error)
+      captureException(error, { tags: { component: 'task-scheduler', phase: 'session-waits-sweep' } })
+      await lookAgainSoon()
     }
   }
 

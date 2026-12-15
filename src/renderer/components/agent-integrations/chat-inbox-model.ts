@@ -116,3 +116,10 @@ export function isBrowsable(row: ChatRow): boolean {
 export function activeWindow(row: ChatRow): AgentIntegrationSession | null {
   return row.windows.find((w) => w.archivedAt == null) ?? null
 }
+
+/** Live state across the chat's windows; needing input wins over working. */
+export function chatActivity(row: ChatRow): 'awaiting' | 'working' | null {
+  if (row.windows.some((w) => w.isAwaitingInput)) return 'awaiting'
+  if (row.windows.some((w) => w.isActive)) return 'working'
+  return null
+}

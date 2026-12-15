@@ -13,7 +13,7 @@ vi.mock('@shared/lib/services/platform-auth-service', () => ({
   platformAccessTokenFrom: () => state.connected ? 'platform-test-token' : null,
 }))
 vi.mock('@shared/lib/platform-attribution', () => ({ attribution: { requiresActingMember: () => false, fromUserId: async () => ({ bearerToken: () => 'platform-test-token' }) } }))
-vi.mock('@shared/lib/agent-integrations/agent-integration-manager', () => ({ agentIntegrationManager: { addIntegration: vi.fn(), removeIntegration: vi.fn(), pauseIntegration: vi.fn(), resumeIntegration: vi.fn(), reconcileAccess: vi.fn(), integrationCreated: vi.fn(), getConnector: () => ({ getTools: () => [{ name: 'send_email', execute: state.send }] }), ensureSession: vi.fn(async () => { throw new Error('No active session') }) } }))
+vi.mock('@shared/lib/agent-integrations/agent-integration-manager', () => ({ agentIntegrationManager: { addIntegration: vi.fn(), removeIntegration: vi.fn(), pauseIntegration: vi.fn(), resumeIntegration: vi.fn(), reconcileAccess: vi.fn(), integrationCreated: vi.fn(), getConnector: () => ({ getTools: () => [{ name: 'send_email', execute: state.send }] }), recordOutboundMessage: vi.fn(async () => { throw new Error('Receipt recording unavailable') }) } }))
 vi.mock('@shared/lib/auth/config', () => ({ getCurrentUserId: () => 'owner-1' }))
 vi.mock('@shared/lib/services/audit-log-service', () => ({ logAuditEvent: vi.fn() }))
 vi.mock('@shared/lib/error-reporting', () => ({ captureException: vi.fn() }))

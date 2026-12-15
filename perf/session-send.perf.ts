@@ -149,10 +149,12 @@ describe('session create + send — small profile', () => {
     )
     expect(result.status).toBe(201)
     expect(delivered).not.toBeNull()
-    // One realpath for "is this the agent's session" (and one more for the
-    // workspace root, the first time this actor resolves a path), and no
-    // read or write of a file: the session's metadata is in its index.
-    const unchanged = { totalOps: 5, ops: { readFile: 0, rename: 0, 'handle.sync': 0 }, wallMs: 80 }
+    // One realpath for "is this the agent's session", and no read or write
+    // of a file: the session's metadata is in its index. (Was 5: one more
+    // realpath for the workspace root, the first time an actor resolved a
+    // path. The root is held open now, and where it is comes from the kernel
+    // without a visit to the storage.)
+    const unchanged = { totalOps: 4, ops: { realpath: 1, readFile: 0, rename: 0, 'handle.sync': 0 }, wallMs: 80 }
     expectWithinBudget('small: send, unchanged session (delivered)', delivered!, unchanged)
     expectWithinBudget('small: send, unchanged session (response)', measurement, unchanged)
     await endTurn()

@@ -1,12 +1,14 @@
 import { apiFetch } from '@renderer/lib/api'
 import { useMemo, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { GitBranch, Bot } from 'lucide-react'
 import { cn } from '@shared/lib/utils/cn'
 import { parseWorkflowScript } from '@shared/lib/workflows/workflow-script-parser'
 import type { ParsedScript } from '@shared/lib/workflows/workflow-schemas'
 import { RequestItemShell } from '../requests/request-item-shell'
 import { RequestItemActions } from '../requests/request-item-actions'
-import { ApprovalActions } from '../requests/approval-actions'
+import { ApprovalActions, type ExpandedGrant } from '../requests/approval-actions'
+import { useUser } from '@renderer/context/user-context'
 
 interface CapabilityReviewRequestItemProps {
   toolUseId: string
@@ -52,6 +54,8 @@ export function CapabilityReviewRequestItem({
 }: CapabilityReviewRequestItemProps) {
   const [status, setStatus] = useState<RequestStatus>('pending')
   const [error, setError] = useState<string | null>(null)
+  const { canAdminAgent } = useUser()
+  const queryClient = useQueryClient()
 
   const isWorkflow = capability === 'workflows'
   const parsed = useParsedWorkflow(capability, input)
@@ -86,6 +90,29 @@ export function CapabilityReviewRequestItem({
   }
 
   const handleRun = (scope: 'once' | 'session') => submit({ scope }, 'approved')
+  // Saves the agent's override, then approves for the session: the running
+  // turn keeps the policy it started with, so the grant covers its next launches.
+  const handleAlwaysForAgent = async () => {
+    setStatus('submitting')
+    setError(null)
+    try {
+      const response = await apiFetch(`/api/agents/${agentSlug}/capabilities`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ [capability]: 'allow' }),
+      })
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}))
+        throw new Error(data.error || `Request failed (${response.status})`)
+      }
+      void queryClient.invalidateQueries({ queryKey: ['agent-capabilities', agentSlug] })
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to save the agent policy')
+      setStatus('pending')
+      return
+    }
+    await submit({ scope: 'session' }, 'approved')
+  }
   const handleBlock = (reason?: string) => submit({ decline: true, declineReason: reason }, 'blocked')
 
   const isCompleted = status === 'approved' || status === 'blocked'
@@ -102,6 +129,24 @@ export function CapabilityReviewRequestItem({
   const subtitle = isWorkflow
     ? 'Workflows can fan out into many agents. Review the plan before it runs — once launched, its internal agents run without further approval.'
     : 'Subagents run autonomously and use additional tokens.'
+
+  const sessionHint = isWorkflow ? 'Run workflows in this session without asking again' : 'Launch subagents in this session without asking again'
+  const expanded: ExpandedGrant = canAdminAgent(agentSlug)
+    ? {
+        label: 'Allow More',
+        options: [
+          { label: 'Allow for this session', hint: sessionHint, onSelect: () => handleRun('session'), testId: 'capability-review-allow-session' },
+          {
+            label: 'Always allow for this agent',
+            hint: isWorkflow
+              ? 'This agent runs workflows without asking, in every session. Change it under Workflows on the agent home.'
+              : 'This agent launches subagents without asking, in every session. Change it under Subagents on the agent home.',
+            onSelect: () => { void handleAlwaysForAgent() },
+            testId: 'capability-review-always-allow-agent',
+          },
+        ],
+      }
+    : { label: 'Allow for this session', hint: sessionHint, onSelect: () => handleRun('session') }
 
   const detailBlock = (
     <div className="pt-4 space-y-2">
@@ -183,7 +228,7 @@ export function CapabilityReviewRequestItem({
           onDeny={handleBlock}
           allowLabel="Run"
           onAllow={() => handleRun('once')}
-          expanded={{ label: 'Allow for this session', hint: isWorkflow ? 'Run workflows in this session without asking again' : 'Launch subagents in this session without asking again', onSelect: () => handleRun('session') }}
+          expanded={expanded}
         />
       </RequestItemActions>
     </RequestItemShell>

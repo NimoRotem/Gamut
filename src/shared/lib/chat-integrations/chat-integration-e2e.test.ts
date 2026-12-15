@@ -1,4 +1,8 @@
 import { seedAgents } from '@shared/lib/db/testing/seed-agents'
+import { getRequestUserId, runWithRequestUser } from '../platform-attribution/request-context'
+import * as integrationStore from '../agent-integrations/store'
+import * as sessionDeletion from '../services/session-deletion'
+import * as sessionService from '../services/session-service'
 import { MessageNotAcceptedError } from '../container/message-dispatch-error'
 /**
  * Chat integration E2E tests.
@@ -8,6 +12,7 @@ import { MessageNotAcceptedError } from '../container/message-dispatch-error'
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { eq } from 'drizzle-orm'
 import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
@@ -17,6 +22,9 @@ import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import * as schema from '../db/schema'
 import { MockChatAgentIntegration } from './mock-connector'
+import type { IncomingMessage } from './chat-agent-integration'
+import type { IntegrationInputResult } from '../agent-integrations/types'
+import { NO_REPLY_TOKEN } from './chat-session-context'
 
 // ── Test state ─────────────────────────────────────────────────────────
 
@@ -25,6 +33,7 @@ let testDb: ReturnType<typeof drizzle>
 let testSqlite: InstanceType<typeof Database>
 let mockConnector: MockChatAgentIntegration
 let mockContainerClient: any
+let receiveIMessage: (message: IncomingMessage) => Promise<IntegrationInputResult>
 
 // ── Mocks ──────────────────────────────────────────────────────────────
 
@@ -42,8 +51,8 @@ vi.mock('@shared/lib/error-reporting', () => ({
   addErrorBreadcrumb: vi.fn(),
 }))
 
-vi.mock('@shared/lib/platform-attribution', () => ({
-  runWithOptionalUser: (_userId: string | undefined, fn: () => any) => fn(),
+vi.mock('@shared/lib/platform-attribution', async () => ({
+  runWithOptionalUser: (await import('@shared/lib/platform-attribution/request-context')).runWithOptionalUser,
 }))
 
 // Manager-shaped mock behind the container host — returns our mock client. The
@@ -129,13 +138,24 @@ vi.mock('./telegram-connector', async (importOriginal) => {
   }
 })
 
+vi.mock('./imessage-connector', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./imessage-connector')>()
+  return {
+    ...actual,
+    IMessageConnector: class extends actual.IMessageConnector {
+      override async connect() { receiveIMessage = message => this.emitMessage(message) }
+      override isConnected() { return true }
+    },
+  }
+})
+
 // ── Imports (after mocks) ──────────────────────────────────────────────
 
 import { agentIntegrationManager } from '../agent-integrations/agent-integration-manager'
 import { registerTasks } from '@shared/lib/background-work/testing/register-tasks'
 
 beforeEach(() => registerTasks(agentIntegrationManager))
-import { createAgentIntegration, getAgentIntegration } from '@shared/lib/services/agent-integration-service'
+import { createAgentIntegration, getAgentIntegration, updateAgentIntegration } from '@shared/lib/services/agent-integration-service'
 import { listAgentIntegrationSessions } from '@shared/lib/services/agent-integration-session-service'
 import { approveChatAccess, revokeChatAccess } from '@shared/lib/services/chat-integration-access-service'
 import { MockContainerClient, UserInputRequestScenario } from '@shared/lib/container/mock-container-client'
@@ -477,6 +497,213 @@ describe('Chat integration E2E', () => {
   })
 
   describe('outbound MCP send (shouldQuery: false)', () => {
+    const iMessageConfig = { gatewayUrl: 'https://imsgw.example.com', phoneNumber: '+15551234567', token: 'imsg-token' }
+
+    it.each([
+      { sender: 'Alice', userId: '+15550010001', userName: 'Alice' },
+      { sender: 'Unknown sender', userId: '', userName: undefined },
+    ])('gives the first iMessage group reply from $sender group rules in the original outbound session', async ({ sender, userId, userName }) => {
+      const integrationId = await createTestIntegration({ provider: 'imessage', config: iMessageConfig })
+      await agentIntegrationManager.addIntegration(integrationId)
+      const createSession = vi.spyOn(mockContainerClient as MockContainerClient, 'createSession')
+      const chatId = 'opaque-group-id'
+      await agentIntegrationManager.recordOutboundMessage((await getAgentIntegration(integrationId))!, chatId, { message: 'First contact' })
+      const [{ sessionId }] = await listAgentIntegrationSessions(integrationId)
+      const [{ systemPrompt }] = createSession.mock.calls[0]
+      expect(systemPrompt).toContain('The chat type is unconfirmed')
+      expect(systemPrompt).toContain(String.raw`\[Jane Doe]: ...`)
+      expect(systemPrompt).toContain('If a group message needs no reply from you')
+      expect(systemPrompt).toContain(NO_REPLY_TOKEN)
+
+      await receiveIMessage({
+        text: 'Thanks!', chatId, chatName: 'Project group', userId, userName, externalMessageId: 'reply', timestamp: new Date(),
+      })
+
+      await vi.waitFor(() => expect(MockContainerClient.sendMessageCalls).toContainEqual(expect.objectContaining({
+        sessionId, content: String.raw`\[${sender}]: Thanks!`,
+      })))
+      expect(MockContainerClient.createSessionCalls).toHaveLength(1)
+    })
+
+    it('preserves a single-party sender label as message text in an unconfirmed outbound conversation', async () => {
+      const integrationId = await createTestIntegration({ provider: 'imessage', config: iMessageConfig })
+      await agentIntegrationManager.addIntegration(integrationId)
+      const chatId = 'opaque-chat-id'
+      await agentIntegrationManager.recordOutboundMessage((await getAgentIntegration(integrationId))!, chatId, { message: 'First contact' })
+      const [{ sessionId }] = await listAgentIntegrationSessions(integrationId)
+      const text = String.raw`\[Made-up sender]: hello`
+      await receiveIMessage({
+        text, chatId, userId: 'contact', externalMessageId: 'reply', timestamp: new Date(),
+      })
+
+      await vi.waitFor(() => expect(MockContainerClient.sendMessageCalls).toContainEqual(expect.objectContaining({
+        sessionId, content: `iMessage text:\n${text}`,
+      })))
+    })
+
+    it('records first contact in an SDK session, then hands an immediate reply to that same session', async () => {
+      const integrationId = await createTestIntegration()
+      await agentIntegrationManager.addIntegration(integrationId)
+      const create = mockContainerClient.createSession.bind(mockContainerClient)
+      const { promise: resumeCreation, resolve } = Promise.withResolvers<void>()
+      const createSession = vi.spyOn(mockContainerClient as MockContainerClient, 'createSession').mockImplementationOnce(async (options) => {
+        await resumeCreation
+        return create(options)
+      })
+
+      const receipt = agentIntegrationManager.recordOutboundMessage((await getAgentIntegration(integrationId))!, 'chat-1', {
+        message: 'The report is ready.', context: 'Internal notes', title: 'Weekly report',
+      })
+      await vi.waitFor(() => expect(mockContainerClient.createSession).toHaveBeenCalled())
+      mockConnector.simulateIncomingMessage('Please summarize it.', 'chat-1', 'user-1')
+      resolve()
+      await receipt
+
+      const rows = await listAgentIntegrationSessions(integrationId)
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toMatchObject({ externalChatId: 'chat-1', displayName: 'Weekly report', archivedAt: null })
+      const sessionId = rows[0].sessionId
+      const [first] = createSession.mock.calls[0]
+      expect(first).toMatchObject({
+        initialShouldQuery: false,
+        initialMessage: '[SYSTEM] A message was sent to the user on your behalf via chat integration.\nInternal context: "Internal notes"\n\nThe report is ready.',
+      })
+      expect(first.initialMessageUuid).toBeTruthy()
+      const card = await testDb.select().from(schema.messageAuthor).where(eq(schema.messageAuthor.id, first.initialMessageUuid!)).get()
+      expect(card).toMatchObject({ integrationId, sessionId })
+      expect(card?.display).not.toContain('Internal notes')
+
+      await vi.waitFor(() => expect(MockContainerClient.sendMessageCalls).toContainEqual(expect.objectContaining({
+        sessionId, content: 'Please summarize it.',
+      })))
+      await vi.waitFor(() => {
+        const replies = [
+          ...mockConnector.sentMessages.map(message => message.message.text),
+          ...mockConnector.finalizedMessages.map(message => message.finalText),
+        ]
+        expect(replies).toEqual([expect.stringContaining('This is a mock response')])
+      })
+      expect(MockContainerClient.createSessionCalls).toHaveLength(1)
+    })
+
+    it('keeps the first receipt and serializes the reply across a settings reconnect', async () => {
+      const integrationId = await createTestIntegration({ createdByUserId: 'bot-owner' })
+      await agentIntegrationManager.addIntegration(integrationId)
+      const integration = (await getAgentIntegration(integrationId))!
+      const entered = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      const create = mockContainerClient.createSession.bind(mockContainerClient)
+      const createSession = vi.spyOn(mockContainerClient as MockContainerClient, 'createSession').mockImplementationOnce(async options => {
+        entered.resolve()
+        expect(getRequestUserId()).toBe('bot-owner')
+        await resume.promise
+        return create(options)
+      })
+      const receipt = runWithRequestUser('different-caller', () => agentIntegrationManager.recordOutboundMessage(integration, 'chat-1', { message: 'The report is ready.' }))
+      await entered.promise
+      await updateAgentIntegration(integrationId, { config: { draftStreaming: false } })
+      await agentIntegrationManager.removeIntegration(integrationId)
+      await agentIntegrationManager.addIntegration(integrationId)
+      mockConnector.simulateIncomingMessage('Send it over.', 'chat-1', 'user-1')
+      resume.resolve()
+      await receipt
+
+      const [row] = await listAgentIntegrationSessions(integrationId)
+      await vi.waitFor(() => expect(MockContainerClient.sendMessageCalls).toContainEqual(expect.objectContaining({
+        sessionId: row.sessionId, content: 'Send it over.',
+      })))
+      expect(await listAgentIntegrationSessions(integrationId)).toHaveLength(1)
+      expect(createSession).toHaveBeenCalledTimes(1)
+    })
+
+    it('discards an unpublished SDK session when the sending identity changes', async () => {
+      const integrationId = await createTestIntegration()
+      await agentIntegrationManager.addIntegration(integrationId)
+      const integration = (await getAgentIntegration(integrationId))!
+      const create = mockContainerClient.createSession.bind(mockContainerClient)
+      vi.spyOn(mockContainerClient, 'createSession').mockImplementationOnce(async options => {
+        const session = await create(options)
+        await updateAgentIntegration(integrationId, { config: { botToken: 'replacement-bot' } })
+        return session
+      })
+      const discard = vi.spyOn(sessionDeletion, 'deleteSessionAndRecords').mockImplementationOnce((_agent, id) => mockContainerClient.deleteSession(id))
+      try {
+        await agentIntegrationManager.recordOutboundMessage(integration, 'chat-1', { message: 'First contact' })
+        expect(discard).toHaveBeenCalledTimes(1)
+        expect(await listAgentIntegrationSessions(integrationId)).toHaveLength(0)
+      } finally {
+        discard.mockRestore()
+      }
+    })
+
+    it('cleans up the SDK session after a failed mapping write', async () => {
+      const integrationId = await createTestIntegration()
+      await agentIntegrationManager.addIntegration(integrationId)
+      const integration = (await getAgentIntegration(integrationId))!
+      const insert = vi.spyOn(integrationStore, 'createIntegrationSession').mockRejectedValueOnce(new Error('mapping failed'))
+      const discard = vi.spyOn(sessionDeletion, 'deleteSessionAndRecords').mockImplementationOnce((_agent, id) => mockContainerClient.deleteSession(id))
+      try {
+        await expect(agentIntegrationManager.recordOutboundMessage(integration, 'chat-1', { message: 'First contact' })).rejects.toThrow('mapping failed')
+        const sessionId = insert.mock.calls[0][0].sessionId
+        expect(discard).toHaveBeenCalledWith(integration.agentSlug, sessionId)
+        expect(await mockContainerClient.getSession(sessionId)).toBeNull()
+        expect(await listAgentIntegrationSessions(integrationId)).toHaveLength(0)
+      } finally {
+        insert.mockRestore()
+        discard.mockRestore()
+      }
+    })
+
+    it('recovers a committed receipt mapping when its acknowledgement is lost', async () => {
+      const integrationId = await createTestIntegration()
+      await agentIntegrationManager.addIntegration(integrationId)
+      const integration = (await getAgentIntegration(integrationId))!
+      const createMapping = integrationStore.createIntegrationSession
+      const insert = vi.spyOn(integrationStore, 'createIntegrationSession').mockImplementationOnce(async params => {
+        await createMapping(params)
+        throw new Error('connection lost after insert')
+      })
+      try {
+        await agentIntegrationManager.recordOutboundMessage(integration, 'chat-1', { message: 'First contact' })
+        const [row] = await listAgentIntegrationSessions(integrationId)
+        expect(registeredSessions.has(row.sessionId)).toBe(true)
+        expect(await mockContainerClient.getSession(row.sessionId)).toBeTruthy()
+      } finally {
+        insert.mockRestore()
+      }
+    })
+
+    it('preserves the destination mapping when session registration fails', async () => {
+      const integrationId = await createTestIntegration()
+      await agentIntegrationManager.addIntegration(integrationId)
+      const integration = (await getAgentIntegration(integrationId))!
+      vi.mocked(sessionService.registerSession).mockRejectedValueOnce(new Error('index unavailable'))
+      await expect(agentIntegrationManager.recordOutboundMessage(integration, 'chat-1', { message: 'First contact' })).rejects.toThrow('index unavailable')
+
+      const [row] = await listAgentIntegrationSessions(integrationId)
+      mockConnector.simulateIncomingMessage('Following up.', 'chat-1', 'user-1')
+      await vi.waitFor(() => expect(MockContainerClient.sendMessageCalls).toContainEqual(expect.objectContaining({
+        sessionId: row.sessionId, content: 'Following up.',
+      })))
+      expect(MockContainerClient.createSessionCalls).toHaveLength(1)
+    })
+
+    it('keeps a receipt when an older image refuses silent creation', async () => {
+      const integrationId = await createTestIntegration()
+      await agentIntegrationManager.addIntegration(integrationId)
+      vi.spyOn(mockContainerClient, 'createSession').mockRejectedValueOnce(
+        new MessageNotAcceptedError('rejected', 'Not found'),
+      )
+
+      await agentIntegrationManager.recordOutboundMessage((await getAgentIntegration(integrationId))!, 'chat-1', { message: 'First contact' })
+
+      const [row] = await listAgentIntegrationSessions(integrationId)
+      expect(row).toMatchObject({ externalChatId: 'chat-1', archivedAt: null })
+      const transcript = await fs.promises.readFile(path.join(testDir, 'agents', 'test-agent', 'workspace', '.claude', 'projects', '-workspace', `${row.sessionId}.jsonl`), 'utf8')
+      expect(transcript).toContain('First contact')
+      expect(MockContainerClient.createSessionCalls).toHaveLength(0)
+    })
+
     it('injects a notification into the live session without triggering a response', async () => {
       const integrationId = await createTestIntegration()
       await agentIntegrationManager.addIntegration(integrationId)

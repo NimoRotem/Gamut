@@ -28,6 +28,7 @@ vi.mock('@tanstack/react-router', () => ({
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }))
 
 import { AgentDefaultFooter } from './agent-default-footer'
+import { AUTO_MODEL } from '@shared/lib/llm-provider/auto-model'
 import type { ComposerOptionsState } from './composer-options'
 import type { EffortLevel, SpeedLevel } from '@shared/lib/container/types'
 
@@ -196,5 +197,34 @@ describe('AgentDefaultFooter', () => {
     rerender(<AgentDefaultFooter agentSlug="my-agent" state={stateWith({ model: 'claude-sonnet-4-6' })} />)
     expect(screen.getByTestId('composer-agent-default')).toBeInTheDocument()
     expect(screen.queryByTestId('composer-agent-default-current')).not.toBeInTheDocument()
+  })
+})
+
+describe('AgentDefaultFooter with Auto', () => {
+  const auto = { offered: true, ready: true, fallback: 'balanced' as const, selected: true, tier: 'fast' as const, setTier: vi.fn() }
+
+  it('is the current default whatever it has picked for this message', () => {
+    useAgentPreferencesMock.mockReturnValue({ data: { defaultModel: AUTO_MODEL, defaultEffort: 'max' }, isFetched: true })
+    // Haiku cannot run Max, so the composer shows it snapped.
+    render(<AgentDefaultFooter agentSlug="a" state={stateWith({ auto, model: 'claude-haiku-4-5', effort: 'medium' })} />)
+    expect(screen.getByTestId('composer-agent-default-current')).toBeInTheDocument()
+  })
+
+  it('can be made the agent default, as Auto and not as the model it picked', async () => {
+    useAgentPreferencesMock.mockReturnValue({ data: { defaultModel: 'opus', defaultEffort: 'max' }, isFetched: true })
+    render(<AgentDefaultFooter agentSlug="a" state={stateWith({ auto, model: 'claude-haiku-4-5', effort: 'medium', llmProviderId: 'work' })} />)
+    await userEvent.setup().click(screen.getByTestId('composer-agent-default'))
+    expect(mutateMock).toHaveBeenCalledWith(
+      { defaultModel: AUTO_MODEL, defaultLlmProviderId: 'work', defaultEffort: 'max', defaultSpeed: null }, expect.anything())
+  })
+
+  it('offers a picked model over an Auto default, and names Auto to members', () => {
+    useAgentPreferencesMock.mockReturnValue({ data: { defaultModel: AUTO_MODEL }, isFetched: true })
+    const { unmount } = render(<AgentDefaultFooter agentSlug="a" state={stateWith({ auto: { ...auto, selected: false } })} />)
+    expect(screen.getByTestId('composer-agent-default')).toBeInTheDocument()
+    unmount()
+    canAdminAgentMock.mockReturnValue(false)
+    render(<AgentDefaultFooter agentSlug="a" state={stateWith()} />)
+    expect(screen.getByTestId('composer-agent-default-readonly')).toHaveTextContent('Agent default: Auto · Medium')
   })
 })

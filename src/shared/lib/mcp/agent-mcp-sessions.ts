@@ -7,6 +7,9 @@
  * bound to a real upstream session lazily, once fresh credentials exist; a
  * 401 unbinds it so the next request initializes again. Unused sessions
  * expire after a day.
+ *
+ * Calls made over the plain HTTP tool routes (`mcp-tools.ts`) have no MCP
+ * client to hold a session, so those to one MCP share a session opened here.
  */
 import { randomUUID } from 'crypto'
 
@@ -26,12 +29,23 @@ interface Entry extends McpProxySession {
 
 export class AgentMcpSessions {
   private sessions = new Map<string, Entry>()
+  /** MCP id to the session its plain HTTP calls share. */
+  private sharedIds = new Map<string, string>()
 
   /** Open a session for `mcpId`: the id the client sends back. */
   open(mcpId: string, protocolVersion: string, now = Date.now()): string {
     this.prune(now)
     const id = randomUUID()
     this.sessions.set(id, { mcpId, protocolVersion, upstreamSessionId: undefined, lastUsedAt: now })
+    return id
+  }
+
+  /** The session every plain HTTP call to `mcpId` shares, opened on first use. */
+  shared(mcpId: string, protocolVersion: string, now = Date.now()): string {
+    const current = this.sharedIds.get(mcpId)
+    if (current && this.get(mcpId, current, now)) return current
+    const id = this.open(mcpId, protocolVersion, now)
+    this.sharedIds.set(mcpId, id)
     return id
   }
 
@@ -70,6 +84,7 @@ export class AgentMcpSessions {
 
   clear(): void {
     this.sessions.clear()
+    this.sharedIds.clear()
   }
 
   private prune(now: number): void {

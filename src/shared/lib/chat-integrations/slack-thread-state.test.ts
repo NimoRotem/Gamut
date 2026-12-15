@@ -48,12 +48,13 @@ describe('durable Slack thread participation', () => {
     addSession('integration-a', 'C123') // one session for both threads
     const store = createSlackThreadStateStore('integration-a')
     await store.load('U_BOT')
-    await store.save('U_BOT', ['C123|1000.001', 'C123|2000.001'])
+    const receipt = { threadKey: 'G123|3000.001', receiptThread: true } as const
+    await store.save('U_BOT', ['C123|1000.001', 'C123|2000.001', receipt])
     sqlite.close()
     openDatabase()
 
     expect(await createSlackThreadStateStore('integration-a').load('U_BOT'))
-      .toEqual(['C123|1000.001', 'C123|2000.001'])
+      .toEqual(['C123|1000.001', 'C123|2000.001', receipt])
     expect(await createSlackThreadStateStore('integration-b').load('U_BOT')).toEqual([])
   })
 

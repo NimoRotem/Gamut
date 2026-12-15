@@ -14,7 +14,7 @@ export const chatDefinitions: Record<ChatProvider, AgentIntegrationDefinition> =
   slack: { ...chat, provider: 'slack', name: 'Slack', capabilities: ['send_message', ...CHAT_DIRECTORY_CAPABILITIES, 'thread_broadcast'], agentInstructions: SLACK_AGENT_INSTRUCTIONS, setup: { kind: 'slack-app', credentialFields: ['botToken', 'appToken', 'signingSecret'] },
     // Socket Mode, or the app's request URLs once its webhooks are set up and verify.
     transports: ['direct', 'relay'] },
-  imessage: { ...chat, provider: 'imessage', name: 'iMessage', capabilities: ['send_message'], setup: { kind: 'imessage-gateway', credentialFields: ['gatewayUrl', 'token'] },
+  imessage: { ...chat, provider: 'imessage', name: 'iMessage', capabilities: ['send_message'], agentInstructions: 'To contact the person who linked the integration, omit chat_id and user_id when there are no active chats. The verified iMessage setup conversation can be used before the person messages the agent. For other conversations or when several chats are active, supply the exact chat_id.', setup: { kind: 'imessage-gateway', credentialFields: ['gatewayUrl', 'token'] },
     // Live traffic stays on the socket; the relay carries what arrives while it's down.
     transports: ['direct', 'relay'] },
 }

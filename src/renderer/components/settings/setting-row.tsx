@@ -107,15 +107,15 @@ export function SettingField({ name, label: customLabel, help, status, right, ht
   )
 }
 
-interface SettingRowProps extends SettingFieldProps {
+interface SettingRowProps extends SettingFieldProps, Pick<HTMLAttributes<HTMLDivElement>, 'id' | 'tabIndex'> {
   /** Shown under the row while it applies: a warning, an error, a hint about the control's current state. */
   children?: ReactNode
 }
 
 /** A settings card's row: a self-explanatory label on the left, its control on the right. */
-export function SettingRow({ children, ...field }: SettingRowProps) {
+export function SettingRow({ children, id, tabIndex, ...field }: SettingRowProps) {
   return (
-    <div className="py-3 px-4">
+    <div id={id} tabIndex={tabIndex} className="py-3 px-4">
       <SettingField {...field} />
       {children}
     </div>

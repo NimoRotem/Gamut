@@ -290,6 +290,21 @@ describe('cloud proxy forwarding', () => {
     expect(res.headers.get('content-length')).toBeNull()
   })
 
+  it('forwards the length of a streamed upload, so the deployment reads it as it arrives', async () => {
+    const size = 3 * 1024 * 1024
+    const res = await call('/api/agents/x/upload-file', {
+      method: 'POST',
+      headers: { 'content-type': 'multipart/form-data; boundary=x', 'content-length': String(size) },
+      body: new Blob([new Uint8Array(size)]).stream(),
+      // @ts-expect-error duplex is required for a stream body but absent from the DOM types
+      duplex: 'half',
+    })
+
+    expect(res.status).toBe(200)
+    expect(forwardedInit().body).toBeInstanceOf(ReadableStream)
+    expect(forwardedInit().headers.get('content-length')).toBe(String(size))
+  })
+
   it('passes the upstream status through', async () => {
     mockFetch.mockResolvedValue(new Response('nope', { status: 403 }))
     const res = await call('/api/agents')

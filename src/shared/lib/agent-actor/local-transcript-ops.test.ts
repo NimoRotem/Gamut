@@ -84,9 +84,10 @@ describe('local transcript ops — containment', () => {
   it('does not read the sidecars of the subagents the caller already knows', async () => {
     await fs.promises.writeFile(path.join(subagentsDir, 'agent-known.meta.json'), JSON.stringify({ toolUseId: 'tu-1' }))
     await fs.promises.writeFile(path.join(subagentsDir, 'agent-new.meta.json'), JSON.stringify({ toolUseId: 'tu-2' }))
-    const reads = vi.spyOn(fs.promises, 'readFile')
+    const store = createLocalSessionStore(AGENT)
+    const reads = vi.spyOn(store.files, 'getDoc')
     try {
-      expect(await listSubagents(createLocalSessionStore(AGENT), SESSION, { except: new Set(['known']) })).toEqual([{ id: 'new', toolUseId: 'tu-2' }])
+      expect(await listSubagents(store, SESSION, { except: new Set(['known']) })).toEqual([{ id: 'new', toolUseId: 'tu-2' }])
       expect(reads.mock.calls.map(([file]) => path.basename(String(file)))).toEqual(['agent-new.meta.json'])
     } finally {
       reads.mockRestore()

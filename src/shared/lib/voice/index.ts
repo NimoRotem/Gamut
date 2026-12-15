@@ -2,19 +2,26 @@ export { BaseVoiceProvider } from './voice-provider'
 export { DeepgramVoiceProvider } from './deepgram-provider'
 export { OpenaiVoiceProvider } from './openai-provider'
 export { PlatformVoiceProvider } from './platform-provider'
+export { LocalVoiceProvider } from './local/local-provider'
 
-import type { VoiceProvider } from '../config/settings'
+import type { LIVE_PROVIDERS, STT_PROVIDERS, TTS_PROVIDERS, VoiceProvider } from './provider-types'
+import { voiceRouting } from './routing'
 import { getSettings } from '../config/settings'
-import { BaseVoiceProvider } from './voice-provider'
+import type { BaseVoiceProvider, RealtimeProvider, SttProvider, TtsProvider } from './voice-provider'
 import { DeepgramVoiceProvider } from './deepgram-provider'
 import { OpenaiVoiceProvider } from './openai-provider'
 import { PlatformVoiceProvider } from './platform-provider'
+import { LocalVoiceProvider } from './local/local-provider'
 
 const providers = {
   deepgram: new DeepgramVoiceProvider(),
   openai: new OpenaiVoiceProvider(),
   platform: new PlatformVoiceProvider(),
+  local: new LocalVoiceProvider(),
 } satisfies Record<VoiceProvider, BaseVoiceProvider>
+  & Record<typeof STT_PROVIDERS[number], SttProvider>
+  & Record<typeof TTS_PROVIDERS[number], TtsProvider>
+  & Record<typeof LIVE_PROVIDERS[number], RealtimeProvider>
 
 export function getVoiceProvider<T extends VoiceProvider>(id: T): typeof providers[T] {
   const provider = providers[id]
@@ -24,17 +31,12 @@ export function getVoiceProvider<T extends VoiceProvider>(id: T): typeof provide
   return provider
 }
 
-/**
- * Returns the configured voice provider if one is set up and has an API key,
- * or null if voice is not configured.
- */
-export async function getConfiguredVoiceProvider(): Promise<BaseVoiceProvider | null> {
-  // One read: the selection and its key status come from the same settings.
+/** Audio attachments use the dictation connection when it also supports files. */
+export async function transcribeVoiceMessage(audio: Buffer, mimeType: string) {
   const settings = await getSettings()
-  const selected = settings.voice?.sttProvider
-  if (!selected) return null
-  const provider = providers[selected]
-  if (!provider) return null
-  if (!provider.apiKeyStatusFrom(settings).isConfigured) return null
-  return provider
+  const { stt } = voiceRouting(settings.voice)
+  if (!stt) return null
+  const provider: BaseVoiceProvider & SttProvider = getVoiceProvider(stt)
+  if (!provider.isReadyFor('stt', settings)) return null
+  return provider.transcribe?.(audio, mimeType, settings) ?? null
 }

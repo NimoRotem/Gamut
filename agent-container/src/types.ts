@@ -2,6 +2,7 @@ import type { ConnectionRuntime } from './connection-runtime';
 import type { UUID } from 'crypto';
 import type { EffortLevel } from '@anthropic-ai/claude-agent-sdk';
 import type { SubagentModelDefinition } from './subagent-model-catalog';
+import type { SessionWebProviders } from './session-persistence-schema';
 
 // Normalized processing-speed tiers (slow/normal/fast). Not an SDK concept:
 // the speed is signaled upstream via the X-Superagent-Speed custom header,
@@ -69,7 +70,7 @@ export interface AgentCapabilityPolicies {
   workflows?: CapabilityPolicy;
 }
 
-export interface CreateSessionRequest {
+export interface CreateSessionRequest extends SessionWebProviders {
   llmProviderId?: string;
   llmRuntime?: ConnectionRuntime;
   metadata?: Record<string, any>;
@@ -80,13 +81,12 @@ export interface CreateSessionRequest {
   availableEnvVars?: string[]; // List of env var names available to the agent
   initialMessage: string; // Required: first message to send (triggers session ID generation)
   initialMessageUuid?: UUID; // Optional UUID for message author attribution
+  initialShouldQuery?: false; // Persist the first message without starting a model turn
   model?: string; // Claude model to use for this session
   browserModel?: string; // Model for browser subagent
   dashboardBuilderModel?: string; // Model for the dashboard-builder subagent
   subagentModels?: SubagentModelDefinition[]; // Provider catalog exposed as model-backed subagent types
   modelContextWindows?: Record<string, number>; // Model id → catalog context window (feeds CLAUDE_CODE_MAX_CONTEXT_TOKENS)
-  webSearchProvider?: string; // Active host-side web search vendor id (non-secret); activates mcp__web__search + disables native WebSearch
-  webFetchProvider?: string; // Active host-side web fetch vendor id (non-secret); activates mcp__web__web_fetch + disables native WebFetch
   availableIntegrationFamilies?: string[]; // Integration families the host can run ('meeting' registers mcp__meetings__*); absent → none
   maxOutputTokens?: number; // Max tokens per response (CLAUDE_CODE_MAX_OUTPUT_TOKENS)
   maxThinkingTokens?: number; // Max tokens for extended thinking
@@ -126,4 +126,7 @@ export interface SendMessageRequest {
   isAutomated?: boolean; // Agent-originated follow-up: preserve the session's automated runtime class
   capabilityPolicies?: AgentCapabilityPolicies; // Current launch policies; a block-boundary change triggers interrupt+restart
   globalInstructions?: string; // Current org-wide guidance; a change triggers interrupt+restart (it lives in the prompt)
+  webProviders?: SessionWebProviders; // Omitted by older hosts and when a follow-up preserves the running turn.
 }
+
+export type SendOptions = Omit<SendMessageRequest, 'content' | 'uuid' | 'type' | 'llmProviderId'>;

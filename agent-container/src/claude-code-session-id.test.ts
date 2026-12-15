@@ -65,6 +65,7 @@ vi.mock('./mcp-server', () => ({
   createChatMcpServer: () => ({}),
   createMeetingsMcpServer: () => ({}),
   createRulesMcpServer: () => ({}),
+  createWebMcpServer: (tools: { search: boolean; fetch: boolean }) => tools,
 }))
 
 vi.mock('./tools/browser', () => ({
@@ -139,11 +140,12 @@ describe('ClaudeCodeProcess session id exposure', () => {
 })
 
 describe('ClaudeCodeProcess caller session on proxied calls', () => {
-  const saved = { base: process.env.PROXY_BASE_URL, token: process.env.PROXY_TOKEN, mcps: process.env.REMOTE_MCPS }
+  const saved = { base: process.env.PROXY_BASE_URL, mcpBase: process.env.MCP_PROXY_BASE_URL, token: process.env.PROXY_TOKEN, mcps: process.env.REMOTE_MCPS }
 
   beforeEach(() => {
     calls.length = 0
     process.env.PROXY_BASE_URL = 'http://host.test/api/proxy/test-agent'
+    process.env.MCP_PROXY_BASE_URL = 'http://host.test/api/mcp-proxy/test-agent'
     process.env.PROXY_TOKEN = 'agent-token'
     process.env.REMOTE_MCPS = JSON.stringify([{
       id: 'mcp-calendar',
@@ -154,7 +156,7 @@ describe('ClaudeCodeProcess caller session on proxied calls', () => {
   })
 
   afterEach(() => {
-    for (const [key, value] of [['PROXY_BASE_URL', saved.base], ['PROXY_TOKEN', saved.token], ['REMOTE_MCPS', saved.mcps]] as const) {
+    for (const [key, value] of [['PROXY_BASE_URL', saved.base], ['MCP_PROXY_BASE_URL', saved.mcpBase], ['PROXY_TOKEN', saved.token], ['REMOTE_MCPS', saved.mcps]] as const) {
       if (value === undefined) delete process.env[key]
       else process.env[key] = value
     }
@@ -164,12 +166,13 @@ describe('ClaudeCodeProcess caller session on proxied calls', () => {
     const claude = new ClaudeCodeProcess({
       sessionId: 'session-a',
       workingDirectory: '/tmp',
-      customEnvVars: { PROXY_BASE_URL: 'http://elsewhere.test' },
+      customEnvVars: { PROXY_BASE_URL: 'http://elsewhere.test', MCP_PROXY_BASE_URL: 'http://elsewhere.test' },
     })
     await claude.start()
 
-    expect((calls[0].options.env as Record<string, string>).PROXY_BASE_URL)
-      .toBe('http://host.test/api/proxy/test-agent/s/session-a')
+    const env = calls[0].options.env as Record<string, string>
+    expect(env.PROXY_BASE_URL).toBe('http://host.test/api/proxy/test-agent/s/session-a')
+    expect(env.MCP_PROXY_BASE_URL).toBe('http://host.test/api/mcp-proxy/test-agent/s/session-a')
   })
 
   it('uses the resumed session id, the one the host knows', async () => {
@@ -200,6 +203,46 @@ describe('ClaudeCodeProcess caller session on proxied calls', () => {
 describe('sessionProxyBaseUrl', () => {
   it('appends the session segment once, encoded', () => {
     expect(sessionProxyBaseUrl('http://host.test/api/proxy/agent/', 'a b')).toBe('http://host.test/api/proxy/agent/s/a%20b')
+  })
+})
+
+describe('ClaudeCodeProcess web tools', () => {
+  beforeEach(() => {
+    calls.length = 0
+  })
+
+  it.each([
+    ['search and fetch', { webSearchProvider: 'parallel', webFetchProvider: 'parallel' }, { search: true, fetch: true }, ['WebSearch', 'WebFetch']],
+    ['search only', { webSearchProvider: 'youcom' }, { search: true, fetch: false }, ['WebSearch']],
+    ['neither', {}, undefined, []],
+  ])('replaces the built-in tools with the ones the host serves: %s', async (_name, providers, served, replaced) => {
+    const process = new ClaudeCodeProcess({ sessionId: 'web-tools', workingDirectory: '/tmp', ...providers })
+    await process.start()
+
+    const options = calls[0].options as { mcpServers: Record<string, unknown>; disallowedTools: string[] }
+    expect(options.mcpServers.web).toEqual(served)
+    expect(options.disallowedTools.filter((tool) => ['WebSearch', 'WebFetch'].includes(tool))).toEqual(replaced)
+  })
+
+  it('refreshes the query and prompt when page reading changes on an existing session', async () => {
+    const providerTools = { webSearchProvider: 'exa', webFetchProvider: 'exa' }
+    const nativeFetch = { webSearchProvider: 'exa' }
+    const claude = new ClaudeCodeProcess({ sessionId: 'switch-fetch', workingDirectory: '/tmp', ...providerTools })
+    await claude.start()
+    await claude.sendMessage('read a URL', undefined, { webProviders: nativeFetch })
+    expect(calls).toHaveLength(2)
+    expect(calls[1].options.mcpServers).toMatchObject({ web: { search: true, fetch: false } })
+    expect(calls[1].options.disallowedTools).not.toContain('WebFetch')
+    expect(calls[1].options.systemPrompt).toMatchObject({ prompt: expect.stringContaining('`WebFetch`') })
+
+    await claude.sendMessage('read another URL', undefined, { webProviders: nativeFetch })
+    expect(calls).toHaveLength(2)
+    await claude.sendMessage('use vendor reading', undefined, { webProviders: providerTools })
+    expect(calls).toHaveLength(3)
+    expect(calls[2].options.mcpServers).toMatchObject({ web: { search: true, fetch: true } })
+    expect(calls[2].options.disallowedTools).toContain('WebFetch')
+    expect(calls[2].options.systemPrompt).toMatchObject({ prompt: expect.stringContaining('`mcp__web__web_fetch`') })
+    await claude.dispose()
   })
 })
 

@@ -1,7 +1,8 @@
 # You.com web search
 
-Choose **Settings → Web → You.com** and start a new agent session. Gamut uses
-You.com for web search and the model’s built-in page reader where available.
+Choose **Settings → Web Search → You.com** to search with You.com starting on the
+next chat turn. You.com handles search only, so pages are read with the agent’s
+native WebFetch tool.
 
 Without a key, the host uses `https://api.you.com/mcp/free` for up to 100
 searches per day. Add a key in Settings or set `YDC_API_KEY` to use your

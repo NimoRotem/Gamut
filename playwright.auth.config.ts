@@ -77,11 +77,12 @@ const authProjects = [
   },
   {
     name: 'auth-collaboration',
-    testMatch: '**/collaboration-*.spec.ts',
+    // The typing bubble is a shared-session feature, so its spec runs here too.
+    testMatch: ['**/collaboration-*.spec.ts', '**/typing-indicator.spec.ts'],
     port: e2ePort + 9,
     dataDir: path.join(e2eDataDir, 'collaboration'),
     viteCacheDir: path.join(e2eDataDir, '.vite', 'collaboration'),
-    // Nine spec files on one server: no more of them at once than the two
+    // Ten spec files on one server: no more of them at once than the two
     // workers the whole suite had before CI raised its worker count.
     workers: 2,
   },

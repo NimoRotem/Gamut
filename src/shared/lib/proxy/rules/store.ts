@@ -8,7 +8,7 @@ import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import { db } from '@shared/lib/db'
 import { batch, changesOf, insertWhere } from '@shared/lib/db/batch'
 import { proxyRules, proxyRuleVersions, type ProxyRule, type ProxyRuleVersion } from '@shared/lib/db/schema'
-import type { ActiveRule, RuleEffect, RuleKind, RuleTestCase } from './engine'
+import type { ActiveRule, RuleEffect, RuleKind, RuleLogic, RuleTestCase } from './engine'
 
 export interface RuleTarget {
   kind: RuleKind
@@ -16,13 +16,12 @@ export interface RuleTarget {
   targetId: string
 }
 
-export interface SavedRuleVersionInput {
+export type SavedRuleVersionInput = RuleLogic & {
   effect: RuleEffect
   name: string
   description: string
   restatement: string
   patterns: string[]
-  code: string
   tests: RuleTestCase[]
   warnings: string[]
   toolSchemaHash: string | null
@@ -33,7 +32,7 @@ export interface RuleWithVersion {
   version: ProxyRuleVersion
 }
 
-export interface RuleView {
+export type RuleView = RuleLogic & {
   id: string
   kind: RuleKind
   targetId: string
@@ -49,7 +48,6 @@ export interface RuleView {
   description: string
   restatement: string
   patterns: string[]
-  code: string
   tests: RuleTestCase[]
   warnings: string[]
 }
@@ -100,6 +98,12 @@ function parseJson<T>(text: string, fallback: T): T {
   }
 }
 
+/** A prompt rule without code stores its code as ''. */
+function logicOf(version: ProxyRuleVersion): RuleLogic {
+  if (version.prompt === null) return { code: version.code }
+  return version.code ? { code: version.code, prompt: version.prompt } : { prompt: version.prompt }
+}
+
 export function toRuleView({ rule, version }: RuleWithVersion): RuleView {
   return {
     id: rule.id,
@@ -117,7 +121,7 @@ export function toRuleView({ rule, version }: RuleWithVersion): RuleView {
     description: version.description,
     restatement: version.restatement,
     patterns: parseJson<string[]>(version.patterns, []),
-    code: version.code,
+    ...logicOf(version),
     tests: parseJson<RuleTestCase[]>(version.tests, []),
     warnings: parseJson<string[]>(version.warnings, []),
   }
@@ -160,7 +164,7 @@ export function toActiveRule({ rule, version }: RuleWithVersion): ActiveRule {
     name: version.name,
     restatement: version.restatement,
     patterns: parseJson<string[]>(version.patterns, []),
-    code: version.code,
+    ...logicOf(version),
     toolSchemaHash: version.toolSchemaHash,
   }
 }
@@ -190,7 +194,8 @@ function versionValues(ruleId: string, version: number, input: SavedRuleVersionI
     description: input.description,
     restatement: input.restatement,
     patterns: JSON.stringify(input.patterns),
-    code: input.code,
+    code: input.code ?? '',
+    prompt: input.prompt ?? null,
     tests: JSON.stringify(input.tests),
     warnings: JSON.stringify(input.warnings),
     toolSchemaHash: input.toolSchemaHash,

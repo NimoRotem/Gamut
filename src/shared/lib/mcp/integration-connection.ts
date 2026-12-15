@@ -1,7 +1,7 @@
 import { normalizeCachedMcpTools } from './connection-schema'
 import type { McpToolInfo } from './types'
 import type { IntegrationMcpConnection } from '../agent-integrations/mcp-types'
-import type { McpAccessResult, McpAuthorization, McpConnection, McpRecoveryResult } from './connection-types'
+import type { McpAccessResult, McpAuthorization, McpConnection, McpRecoveryResult, McpUnauthorizedRefresh } from './connection-types'
 
 /** Adapts the provider contract without creating a separately editable account. */
 export class IntegrationMcpAdapter implements McpConnection {
@@ -26,6 +26,14 @@ export class IntegrationMcpAdapter implements McpConnection {
 
   async markAuthRequired(_message: string): Promise<void> {
     await this.connection.authRequired()
+  }
+
+  async refreshAfterUnauthorized(): Promise<McpUnauthorizedRefresh> {
+    return { ok: false, reason: 'reconnect' }
+  }
+
+  async requireScope(): Promise<boolean> {
+    return false
   }
 
   async recoverAuthorization(): Promise<McpRecoveryResult> {

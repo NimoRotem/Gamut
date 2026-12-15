@@ -39,8 +39,9 @@ function blobObjectKey(key: string): string {
 export class CloudflareUploadByteStore implements UploadByteStore {
   constructor(private readonly bucket: R2Bucket) {}
 
-  async put(key: string, bytes: Uint8Array): Promise<void> {
-    await this.bucket.put(uploadObjectKey(key), bytes)
+  async put(key: string, bytes: ReadableStream<Uint8Array>, size: number): Promise<void> {
+    // R2 takes a stream only at a known length, and fails the put when the stream is another.
+    await this.bucket.put(uploadObjectKey(key), bytes.pipeThrough(new FixedLengthStream(size)))
   }
 
   async stream(key: string): Promise<ReadableStream<Uint8Array> | null> {

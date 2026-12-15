@@ -1,4 +1,4 @@
-import { UserAvatar } from '@renderer/components/ui/user-avatar'
+import { TypingAnnouncement, TypingBubble } from './typing-bubble'
 
 import { useMessages, useDeleteMessage, useDeleteToolCall, useCancelQueuedMessage, TranscriptNotFoundError } from '@renderer/hooks/use-messages'
 import { useIsVoiceReading } from '@renderer/hooks/use-read-aloud'
@@ -26,7 +26,7 @@ import { InformationalItem } from './informational-item'
 import { OutboundChatMessage } from './outbound-chat-message'
 import { ForkBoundaryItem, forkBoundaryIndex } from './fork-boundary'
 import { MessageErrorBoundary } from './message-error-boundary'
-import { ArrowDown, ChevronRight, FileX2, Loader2, WifiOff } from 'lucide-react'
+import { ChevronRight, FileX2, Loader2, WifiOff } from 'lucide-react'
 import { FileDeliveryRow } from '@renderer/components/ui/file-delivery-row'
 import { AttachedImages } from './attached-images'
 import { isPreviewableImage } from '@renderer/lib/file-types'
@@ -54,6 +54,7 @@ import type { ApiMessage, ApiCompactBoundary, ApiMemoryRecall, ApiInformational,
 import { isBlockingUserInputToolName } from '@shared/lib/tools/user-input-tools'
 import { parseSenderPrefix } from '@shared/lib/utils/sender-prefix'
 import { useMessageListScroll } from './use-message-list-scroll'
+import { ScrollToBottomButton } from './scroll-to-bottom-button'
 import { HtmlFormTargetProvider } from './html-block'
 import {
   collectEmbeddedImageAliases,
@@ -266,13 +267,16 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
     error: streamError,
     apiErrorCode,
     errorPresentation,
-    typingUser,
+    typingUsers,
     peerUserMessages,
     discardedCommandUuids,
     workflows,
     thinkingBlocks,
   } = useMessageStream(sessionId, agentSlug)
   const isOnline = useIsOnline()
+  // The server sends user_typing to its sender too: leave the reader out here,
+  // once, so their own typing neither shows nor hides anyone else's.
+  const otherTypingUsers = useMemo(() => typingUsers.filter((typist) => typist.id !== user?.id), [typingUsers, user?.id])
 
   // Auto-open the drawer to a workflow the moment it launches (once per run, only while
   // still active). On reload there's no workflow_started replay, so completed runs won't
@@ -776,19 +780,24 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   }, [visibleMessages, isActive, hasTurnStartingPendingMessage, hasOlder])
 
   // Landing opens the message's turn and keeps it open once the URL drops the request.
+  // The target is a send's id, and a send made while the agent was mid-turn is
+  // delivered inside another send's entry (mergedSendUuids): the row to land
+  // on is the entry that carries it, which may have a different id. Looking
+  // for the send's own id would page back through the whole thread and stop.
   const targetIndex = useMemo(
-    () => (messageTarget ? visibleMessages.findIndex((m) => m.id === messageTarget.id) : -1),
+    () => (messageTarget ? visibleMessages.findIndex((m) => carriesSend(m, messageTarget.id)) : -1),
     [messageTarget, visibleMessages],
   )
-  const locatingTurnId = messageTarget ? completedTurnByItemId.get(messageTarget.id)?.id : undefined
+  const targetRowId = visibleMessages[targetIndex]?.id
+  const locatingTurnId = targetRowId ? completedTurnByItemId.get(targetRowId)?.id : undefined
   const [ringId, setRingId] = useState<string>()
   const onTargetSettled = useCallback((outcome: LocateOutcome) => {
-    if (outcome === 'landed' && messageTarget) {
+    if (outcome === 'landed' && targetRowId) {
       if (locatingTurnId) setExpandedTurnIds((current) => new Set(current).add(locatingTurnId))
-      setRingId(messageTarget.id)
+      setRingId(targetRowId)
     }
     messageTarget?.onSettled(outcome)
-  }, [messageTarget, locatingTurnId])
+  }, [messageTarget, targetRowId, locatingTurnId])
   useEffect(() => {
     if (!ringId) return
     const timer = setTimeout(() => setRingId(undefined), 2000)
@@ -1236,18 +1245,10 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
           </Fragment>
         ))}
 
-        {/* Typing indicator - shown when ANOTHER user is typing. The server echoes
-            user_typing back to the sender too, so exclude our own id (mirrors the
-            peer-message self-filter); the peer-list gate keeps our own echoed
-            message from suppressing a real peer's indicator. */}
-        {typingUser && typingUser.id !== user?.id && visiblePeerMessages.length === 0 && (
-          <div data-testid="typing-indicator" className="flex gap-3 flex-row-reverse">
-            <UserAvatar user={typingUser} size={32} className="hidden md:inline-flex" />
-            <div className="rounded-card px-4 py-2 bg-primary text-primary-foreground">
-              <span className="animate-pulse tracking-widest">...</span>
-            </div>
-          </div>
-        )}
+        {/* Who else is typing, where their message will land. A message on
+            its way into the transcript does not hide it: that message's sender
+            has left the list, and whoever is still typing stays. */}
+        <TypingBubble typingUsers={otherTypingUsers} />
 
         {/* Thinking episodes for the current turn — tool-call-style cards, expanded
             and scrollable while streaming, collapsed to a "Thought for Ns" header
@@ -1392,17 +1393,12 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
           style={{ height: bottomInset > 0 ? bottomInset + 16 : 16 }}
         />
         </div>
+        {/* Outside the log, which would read it a second time. */}
+        <TypingAnnouncement typingUsers={otherTypingUsers} />
       </div>
       {/* eslint-enable jsx-a11y/no-noninteractive-tabindex */}
       {!isAtBottom && !suppressScrollToBottom && (
-        <button
-          onClick={handleScrollToBottom}
-          className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 rounded-full bg-primary text-primary-foreground px-3 py-1.5 text-xs font-medium shadow-lg hover:bg-primary/90 transition-opacity cursor-pointer"
-          style={bottomInset > 0 ? { bottom: bottomInset + 16 } : undefined}
-        >
-          <ArrowDown className="h-3.5 w-3.5" />
-          Scroll to bottom
-        </button>
+        <ScrollToBottomButton onClick={handleScrollToBottom} bottomInset={bottomInset} />
       )}
 
     </div>

@@ -141,6 +141,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return ipcRenderer.invoke('open-external', url)
   },
 
+  getBlockedMicrophonePermission: (): Promise<'denied' | 'restricted' | null> => {
+    return ipcRenderer.invoke('get-blocked-microphone-permission')
+  },
+  openMicrophoneSettings: (): Promise<void> => {
+    return ipcRenderer.invoke('open-microphone-settings')
+  },
+
   // The Gamut sign-in in a sheet on the app's window (ASWebAuthenticationSession).
   // Resolves when the sheet closes; 'browser' means there was no sheet to show
   // and the URL went to the default browser instead.
@@ -202,6 +209,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Channel-wide reset — prefer the unsubscribe returned by onOpenCreateAgent.
   removeOpenCreateAgent: () => {
     ipcRenderer.removeAllListeners('open-create-agent')
+  },
+
+  // Menu commands - start a new session (File > New Session, ⌘N)
+  onOpenNewSession: (callback: () => void): (() => void) => {
+    const handler = () => callback()
+    ipcRenderer.on('open-new-session', handler)
+    return () => {
+      ipcRenderer.removeListener('open-new-session', handler)
+    }
   },
 
   // Main asking this window to switch Superagents (a Spotlight result from the
@@ -293,7 +309,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return ipcRenderer.invoke('flush-pending-notification-events')
   },
 
-  // Pull menu commands (Settings / New Agent / navigate-to-agent / switch-target)
+  // Pull menu commands (Settings / New Agent / New Session / navigate-to-agent / switch-target)
   // queued while the window was closed. The renderer calls this once on mount so
   // commands captured before its IPC listeners existed still get dispatched (SUP-264).
   flushPendingMenuCommands: (): Promise<
@@ -301,6 +317,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       | { channel: 'navigate-to-agent'; agentSlug: string; sessionId?: string | null }
       | { channel: 'open-settings' }
       | { channel: 'open-create-agent' }
+      | { channel: 'open-new-session' }
       | { channel: 'switch-target'; target: ApiTarget }
     >
   > => {
@@ -575,6 +592,8 @@ declare global {
       onWindowMaximizedChange: (callback: (isMaximized: boolean) => void) => () => void
       removeWindowMaximizedChange: () => void
       openExternal: (url: string) => Promise<void>
+      getBlockedMicrophonePermission: () => Promise<'denied' | 'restricted' | null>
+      openMicrophoneSettings: () => Promise<void>
       startPlatformSignIn?: (url: string, withApple?: boolean) => Promise<'completed' | 'cancelled' | 'failed' | 'browser'>
       cancelPlatformSignIn?: () => Promise<void>
       openApplePasswordsExtension: () => Promise<void>
@@ -585,6 +604,7 @@ declare global {
       removeOpenSettings: () => void
       onOpenCreateAgent: (callback: () => void) => () => void
       removeOpenCreateAgent: () => void
+      onOpenNewSession: (callback: () => void) => () => void
       onSwitchTarget?: (callback: (target: ApiTarget) => void) => () => void
       declineTargetSwitch?: () => void
       onHistoryNavigationCommand: (callback: (command: 'back' | 'forward') => void) => () => void
@@ -611,6 +631,7 @@ declare global {
           | { channel: 'navigate-to-agent'; agentSlug: string; sessionId?: string | null }
           | { channel: 'open-settings' }
           | { channel: 'open-create-agent' }
+          | { channel: 'open-new-session' }
           | { channel: 'switch-target'; target: ApiTarget }
         >
       >

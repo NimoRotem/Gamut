@@ -35,7 +35,7 @@ import { ForcePasswordChange } from './force-password-change'
 import { ProfileSection } from '../settings/profile-section'
 
 const config = {
-  signupMode: 'open', allowLocalAuth: true, allowSocialAuth: false, providers: [],
+  signupMode: 'open', allowLocalAuth: true, providers: [],
   passwordMinLength: 8, passwordRequireComplexity: false,
   requireAdminApproval: false, hasUsers: true,
 }

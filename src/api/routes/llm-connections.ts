@@ -25,6 +25,7 @@ import {
   type ConnectionViewer,
 } from '@shared/lib/llm-provider/connections'
 import { BedrockLlmProvider } from '@shared/lib/llm-provider/bedrock-provider'
+import { defaultSelectionForClients } from '@shared/lib/llm-provider/auto-model'
 
 const routes = new Hono()
 routes.use('*', Authenticated())
@@ -65,11 +66,12 @@ routes.post('/oauth/:id/poll', async c => {
 routes.get('/', async (c) => {
   // One settings read for the listing, however many connections it has.
   const settings = await getSettings()
-  const { connections, ...selection } = await listConnectionsWithSelection(viewer(c), settings)
+  const { connections, defaultSelection, summarizerSelection } = await listConnectionsWithSelection(viewer(c), settings)
   return c.json({
     connections,
     legacyLlmProviderId: settings.llmLegacyProviderId,
-    ...selection,
+    ...defaultSelectionForClients(defaultSelection, connections),
+    summarizerSelection,
   })
 })
 routes.post('/', async (c) =>
@@ -86,6 +88,8 @@ routes.delete('/:id', async (c) => {
   await deleteConnection(c.req.param('id'), viewer(c))
   return c.json({ success: true })
 })
+// The state before and after is for the compare-and-set below, which a client sends back as it got it: an Auto default
+// stays AUTO_MODEL in it, so that undoing a change restores Auto and not its fallback model.
 routes.put('/defaults/:purpose', IsAdmin(), async (c) => {
   const purpose = z.enum(['default', 'summarizer']).parse(c.req.param('purpose'))
   const state = await setGlobalSelection(purpose, await c.req.json())

@@ -48,6 +48,18 @@ describe('parseHint', () => {
     expect(() => parseHint('no-sleep.md', file(`${valid}\nrequires: desktop`))).toThrow()
   })
 
+  it('reads after and allows it only on tool triggers', () => {
+    expect(parseHint('no-sleep.md', file(`${valid}\nafter: 5`)).after).toBe(5)
+    expect(() => parseHint('no-sleep.md', file(`${valid}\nafter: 1`))).toThrow()
+    expect(() => parseHint('no-sleep.md', file('name: no-sleep\ndescription: d\ntriggers:\n  - event: UserPromptSubmit\n    prompt: hi\nafter: 5'))).toThrow('only have tool triggers')
+  })
+
+  it('reads the connected MCP tools as a tool and rejects any other group', () => {
+    const on = (tool: string) => file(`name: no-sleep\ndescription: d\ntriggers:\n  - event: PostToolUse\n    tool: '${tool}'`)
+    expect(parseHint('no-sleep.md', on('@connected-mcp')).triggers).toEqual([{ event: 'PostToolUse', tool: '@connected-mcp' }])
+    expect(() => parseHint('no-sleep.md', on('@connected-mcps'))).toThrow('The only group of tools')
+  })
+
   it('reads deny and allows it only on PreToolUse triggers', () => {
     expect(parseHint('no-sleep.md', file(`${valid}\ndeny: true`)).deny).toBe(true)
     expect(() => parseHint('no-sleep.md', file(`${valid}\ndeny: once`))).toThrow()

@@ -1,8 +1,12 @@
 import * as fs from 'fs'
 import * as path from 'path'
+import { createMatchCounter } from './hint-hook'
 import { loadHints, parseHint } from './hint-loader'
 import { compileTrigger, type HintEventInput } from './hint-matchers'
 import type { Hint } from './hint-schema'
+
+/** The servers built into the container (mcp-server.ts). A transcript does not record where a tool's server came from. */
+const BUILT_IN_MCP = /^mcp__(user-input|browser|computer-use|dashboards|widgets|agents|chat|meetings|rules|web)__/
 
 /** The hook events a recorded session would have raised: tool calls (Pre and Post) and the user's prompts. */
 export function eventsFromTranscript(jsonl: string): HintEventInput[] {
@@ -25,17 +29,27 @@ export function eventsFromTranscript(jsonl: string): HintEventInput[] {
       // Streamed sessions record the same tool_use block more than once.
       if (block.type !== 'tool_use' || !block.name || (block.id && seen.has(block.id))) continue
       if (block.id) seen.add(block.id)
-      events.push({ event: 'PreToolUse', toolName: block.name, toolInput: block.input })
-      events.push({ event: 'PostToolUse', toolName: block.name, toolInput: block.input })
+      const call = {
+        toolName: block.name,
+        toolInput: block.input,
+        ...(block.name.startsWith('mcp__') && !BUILT_IN_MCP.test(block.name) ? { connectedMcp: true } : {}),
+      }
+      events.push({ event: 'PreToolUse', ...call })
+      events.push({ event: 'PostToolUse', ...call })
     }
   }
   return events
 }
 
-/** Every event a hint's triggers match, ignoring `repeat` (the question is where it could fire). */
+/** Every event a hint's triggers match, from `after` on, ignoring `repeat` (the question is where it could fire). */
 export function matchingEvents(hint: Hint, events: HintEventInput[]): HintEventInput[] {
   const triggers = hint.triggers.map(compileTrigger)
-  return events.filter((event) => triggers.some((matches) => matches(event)))
+  const countedEnough = createMatchCounter()
+  let turn = 0
+  return events.filter((event) => {
+    if (event.event === 'UserPromptSubmit') turn++
+    return triggers.some((matches) => matches(event)) && countedEnough(hint, turn)
+  })
 }
 
 function describe(event: HintEventInput): string {

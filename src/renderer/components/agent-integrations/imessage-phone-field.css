@@ -1,0 +1,15 @@
+/*!
+ * Flag artwork by Twitter and contributors (https://github.com/twitter/twemoji).
+ * Licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).
+ * Font subset from TalkJS country-flag-emoji-polyfill 0.1.10, used unchanged.
+ */
+@font-face {
+  font-family: 'Twemoji Country Flags';
+  src: url('../../assets/fonts/twemoji-country-flags.woff2') format('woff2');
+  font-display: swap;
+  unicode-range: U+1F1E6-1F1FF;
+}
+
+.imessage-country-flag {
+  font-family: 'Twemoji Country Flags', 'Apple Color Emoji', 'Segoe UI Emoji', sans-serif;
+}

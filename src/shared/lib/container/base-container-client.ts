@@ -38,10 +38,10 @@ import { z } from 'zod'
 import { getAppPort } from '@shared/lib/proxy/host-url'
 import { getSettings } from '@shared/lib/config/settings'
 import type { AppSettings } from '@shared/lib/config/settings'
-import { DEFAULT_AGENT_CAPABILITIES } from '@shared/lib/config/capability-policy-schema'
+import { resolveAgentCapabilities } from '@shared/lib/config/capability-policy-schema'
 import { activeLlmProviderFrom } from '@shared/lib/llm-provider'
 import type { AgentIdentity } from '@shared/lib/llm-provider/base-llm-provider'
-import { activeWebProviderFrom } from '../web-provider'
+import { activeWebFetchProviderFrom, activeWebProviderFrom } from '../web-provider'
 import { captureException, captureMessage, addErrorBreadcrumb } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
 import { getOrCreateHostToken } from './host-token-store'
@@ -70,6 +70,15 @@ async function listAvailableIntegrationFamilies(): Promise<string[]> {
 }
 
 const execAsync = promisify(exec)
+
+// A missing id leaves that tool to the SDK. Send only ids, never vendor credentials.
+function sessionWebProviders(settings: AppSettings) {
+  const provider = activeWebProviderFrom(settings)
+  return {
+    webSearchProvider: provider?.search ? provider.id : undefined,
+    webFetchProvider: activeWebFetchProviderFrom(settings, provider)?.id,
+  }
+}
 
 /**
  * Common paths where Docker/Podman might be installed.
@@ -1427,22 +1436,15 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
       // SDK via CLAUDE_CODE_MAX_CONTEXT_TOKENS, else the CLI assumes 1M for a
       // model it does not know and a smaller one never compacts (CLI 2.1.323+).
       const modelContextWindows = llmRuntime.modelContextWindows
-      // The active web vendor id is a non-secret signal (NOT a model, so no resolveContainerModel).
-      // Resolved once here from global settings so every session-creation caller inherits it. One
-      // stored vendor backs both tools; the two ids sent to the container are the per-tool enablement
-      // signals, each derived from whether the vendor supports that operation (undefined -> native,
-      // the container keeps its built-in WebSearch/WebFetch for that tool).
-      const activeWebProvider = activeWebProviderFrom(settings)
-      const webSearchProvider = activeWebProvider?.search ? activeWebProvider.id : undefined
-      const webFetchProvider = activeWebProvider?.fetch ? activeWebProvider.id : undefined
       // Which integration families this host can run (meetings need a public address and a bot
       // service), so the container registers only tool sets with a working route behind them.
       const availableIntegrationFamilies = await listAvailableIntegrationFamilies()
       // Host-authoritative launch policies (allow/review/block for subagents and
-      // workflows), resolved from global settings here so every session-creation
-      // caller inherits them. Never taken from the request — a caller (or the
-      // agent itself) must not be able to loosen its own policy.
-      const capabilityPolicies = settings.agentCapabilities ?? DEFAULT_AGENT_CAPABILITIES
+      // workflows): the agent's overrides over the global policy, resolved here
+      // so every session-creation caller inherits them. Never taken from the
+      // request — a caller (or the agent itself) must not be able to loosen its
+      // own policy.
+      const capabilityPolicies = resolveAgentCapabilities(settings, this.config.agentId)
       // Same per-session resolution for the org-wide guidance in the prompt.
       const globalInstructions = settings.globalInstructions ?? ''
       const hostAuthHeaders = await this.getHostAuthHeaders()
@@ -1450,7 +1452,10 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
       const controller = new AbortController()
       timeoutId = setTimeout(() => controller.abort(), timeoutMs)
 
-      const url = `${this.getBaseUrl(port)}/sessions`
+      // Older images ignore unknown body fields on POST /sessions. Use a
+      // dedicated endpoint so they cannot turn a receipt into a model prompt.
+      const transcriptOnly = options.initialShouldQuery === false
+      const url = `${this.getBaseUrl(port)}/sessions${transcriptOnly ? '/transcript-only' : ''}`
       const request: RequestInit = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...hostAuthHeaders },
@@ -1468,8 +1473,7 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
           dashboardBuilderModel: resolvedDashboardBuilderModel,
           subagentModels,
           modelContextWindows,
-          webSearchProvider,
-          webFetchProvider,
+          ...sessionWebProviders(settings),
           availableIntegrationFamilies,
           maxOutputTokens: options.maxOutputTokens,
           maxThinkingTokens: options.maxThinkingTokens,
@@ -1497,6 +1501,10 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
       const response = await this.request(url, request)
 
       clearTimeout(timeoutId)
+
+      if (transcriptOnly && response.status === 404) {
+        throw Object.assign(new MessageNotAcceptedError('rejected', 'Container does not support transcript-only session creation'), { status: 404 })
+      }
 
       if (!response.ok) {
         // Try to get more details from response body
@@ -1688,7 +1696,7 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
     // From this message's settings, so a long-lived session tracks settings
     // changes; the container restarts its query only on a block-boundary flip.
     // A change to the global instructions re-queries so the prompt picks it up.
-    const capabilityPolicies = settings.agentCapabilities ?? DEFAULT_AGENT_CAPABILITIES
+    const capabilityPolicies = resolveAgentCapabilities(settings, this.config.agentId)
     const globalInstructions = settings.globalInstructions ?? ''
     const hostAuthHeaders = await this.getHostAuthHeaders().catch((error: unknown) => {
       throw new MessageNotAcceptedError('unavailable', error instanceof Error ? error.message : 'Host token unavailable', { cause: error })
@@ -1713,7 +1721,8 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
             ...(shouldQuery !== undefined ? { shouldQuery } : {}),
             ...(isAutomated !== undefined ? { isAutomated } : {}),
             capabilityPolicies,
-          globalInstructions,
+            globalInstructions,
+            ...(!preserveRuntime ? { webProviders: sessionWebProviders(settings) } : {}),
           }),
           signal: controller.signal,
         }

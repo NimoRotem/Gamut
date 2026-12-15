@@ -166,6 +166,16 @@ describe('ConversationHistorySection (inbox)', () => {
     expect(screen.getByText('Auto-allowed')).toBeInTheDocument()
   })
 
+  it('marks a working chat with the working dots and a chat needing input with the awaiting dot', () => {
+    const working = { ...s('w', 3000, false, 'Working one'), isActive: true }
+    const awaiting = { ...s('n', 2000, false, 'Needs input'), isActive: true, isAwaitingInput: true }
+    const idle = s('i', 1000, false, 'Idle one')
+    render(<ConversationHistorySection {...base} sessions={[working, awaiting, idle]} routeSessionId={null} />)
+    expect(screen.getByTestId('chat-row-chat-w')).toContainElement(screen.getByRole('img', { name: 'working' }))
+    expect(screen.getByTestId('chat-row-chat-n')).toContainElement(screen.getByRole('img', { name: 'needs input' }))
+    expect(screen.queryByTestId('chat-row-activity-chat-i')).not.toBeInTheDocument()
+  })
+
   it('renders the empty state when there are no chats', () => {
     render(<ConversationHistorySection {...base} sessions={[]} routeSessionId={null} />)
     expect(screen.getByText(/no conversations yet\. send a message from telegram to start\./i)).toBeInTheDocument()

@@ -59,7 +59,7 @@ function directToolsForModel(
   }
   if (webFetchProvider) {
     tools.push('mcp__web__web_fetch');
-  } else if ((model.supportsWebFetch ?? model.supportsWebSearch) !== false) {
+  } else if (model.supportsWebFetch !== false) {
     tools.push('WebFetch');
   }
   return tools;

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   selected: 'openai' as string | undefined, authenticated: true,
   synthesize: vi.fn(), connection: vi.fn(),
-  preferences: { ttsVoice: 'cedar', ttsSpeed: 1.2 },
+  preferences: { ttsVoices: { openai: 'cedar', deepgram: 'cedar' } as Record<string, string>, ttsSpeed: 1.2 },
 }))
 vi.mock('../middleware/auth', () => ({ ResolveAgent: () => async (_c: unknown, next: () => Promise<void>) => next(), AgentUser: () => async (_c: unknown, next: () => Promise<void>) => next(), Authenticated: () => async (_c: unknown, next: () => Promise<void>) => mocks.authenticated ? next() : new Response('Unauthorized', { status: 401 }) }))
 const getSettings = vi.hoisted(() => vi.fn())
@@ -24,9 +24,12 @@ function synthesize(body: unknown = input, signal?: AbortSignal) {
 }
 beforeEach(() => {
   vi.clearAllMocks()
-  getSettings.mockImplementation(async () => ({ voice: { sttProvider: mocks.selected, ttsVoice: 'marin' } }))
+  getSettings.mockImplementation(async () => {
+    const selected = mocks.selected as 'openai' | 'deepgram' | undefined
+    return { voice: selected ? { routing: { stt: selected, tts: selected, conversation: null }, connections: { [selected]: { ttsVoice: 'marin' } } } : undefined }
+  })
   mocks.selected = 'openai'; mocks.authenticated = true
-  mocks.preferences = { ttsVoice: 'cedar', ttsSpeed: 1.2 }
+  mocks.preferences = { ttsVoices: { openai: 'cedar', deepgram: 'cedar' }, ttsSpeed: 1.2 }
   mocks.connection.mockResolvedValue({ transport: 'http' })
   mocks.synthesize.mockImplementation(async () => new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array([1, 0, 2, 0])); controller.close() } }))
 })
@@ -46,10 +49,8 @@ describe('provider-neutral TTS routes', () => {
     mocks.connection.mockResolvedValue({ transport: 'websocket', token: 'ephemeral' })
     expect(await (await voice.request('/tts-session')).json()).toMatchObject({ provider: 'deepgram', connection: { transport: 'websocket', token: 'ephemeral' } })
   })
-  it('keeps the legacy token response as a compatibility wrapper', async () => {
-    mocks.selected = 'deepgram'
-    mocks.connection.mockResolvedValue({ transport: 'websocket', token: 'ephemeral' })
-    expect(await (await voice.request('/tts-token')).json()).toEqual({ provider: 'deepgram', token: 'ephemeral', voice: 'cedar', speed: 1.2 })
+  it('serves read-aloud setup only as /tts-session', async () => {
+    expect((await voice.request('/tts-token')).status).toBe(404)
   })
   it.each([
     [400, 'No API key configured for Deepgram. Add one in Settings > Voice.'],
@@ -76,7 +77,7 @@ describe('provider-neutral TTS routes', () => {
     } finally { log.mockRestore() }
   })
   it('falls back from a voice saved for another provider', async () => {
-    mocks.preferences.ttsVoice = 'aura-2-thalia-en'
+    mocks.preferences.ttsVoices.openai = 'aura-2-thalia-en'
     expect(await (await voice.request('/tts-session')).json()).toMatchObject({ voice: 'marin' })
   })
   it('requires authentication for setup and synthesis', async () => {

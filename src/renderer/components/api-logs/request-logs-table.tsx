@@ -102,7 +102,7 @@ function deciderName(decider: RequestLogDecider): string {
   return decider.name || decider.email || 'Removed user'
 }
 
-interface RuleOutcomeLogEntry { versionId: string; version: number; effect: string; name: string; restatement: string; result: string }
+interface RuleOutcomeLogEntry { versionId: string; version: number; effect: string; name: string; restatement: string; result: string; detail: string }
 
 function parseRuleOutcomeLog(json: string | null): RuleOutcomeLogEntry[] {
   if (!json) return []
@@ -113,7 +113,7 @@ function parseRuleOutcomeLog(json: string | null): RuleOutcomeLogEntry[] {
       if (!item || typeof item !== 'object') return []
       // Rows carry `result` at the top level; rows written by the first
       // version of this feature nested it under `outcome`.
-      const e = item as { versionId?: unknown; version?: unknown; effect?: unknown; name?: unknown; restatement?: unknown; result?: unknown; outcome?: { result?: unknown } }
+      const e = item as { versionId?: unknown; version?: unknown; effect?: unknown; name?: unknown; restatement?: unknown; result?: unknown; detail?: unknown; outcome?: { result?: unknown } }
       const result = typeof e.result === 'string' ? e.result : e.outcome?.result
       if (typeof e.versionId !== 'string' || typeof result !== 'string') return []
       return [{
@@ -123,6 +123,7 @@ function parseRuleOutcomeLog(json: string | null): RuleOutcomeLogEntry[] {
         name: typeof e.name === 'string' ? e.name : '',
         restatement: typeof e.restatement === 'string' ? e.restatement : '',
         result,
+        detail: typeof e.detail === 'string' ? e.detail : '',
       }]
     })
   } catch {
@@ -131,8 +132,15 @@ function parseRuleOutcomeLog(json: string | null): RuleOutcomeLogEntry[] {
 }
 
 function ruleOutcomeLogText(outcome: RuleOutcomeLogEntry): string {
-  if (outcome.effect === 'require') return outcome.result === 'true' ? 'passed' : `held for review (${outcome.result})`
-  return outcome.result === 'true' ? 'allowed' : outcome.result
+  const detail = outcome.detail ? `: ${outcome.detail}` : ''
+  if (outcome.effect === 'require') return (outcome.result === 'true' ? 'passed' : `held for review (${outcome.result})`) + detail
+  return (outcome.result === 'true' ? 'allowed' : outcome.result) + detail
+}
+
+const CALLED_FROM_LABELS: Record<NonNullable<RequestLogEntry['calledFrom']>, string> = {
+  tool: 'Agent',
+  script: 'Script run by the agent',
+  artifact: 'Dashboard or widget',
 }
 
 function DetailRow({ label, value }: { label: string; value: ReactNode }) {
@@ -168,6 +176,7 @@ function EntryDetails({
       {columns.agent && <DetailRow label="Agent" value={agentLabel?.(entry.agentSlug) ?? entry.agentSlug} />}
       {columns.source && <DetailRow label="Source" value={entry.source === 'mcp' ? 'MCP Proxy' : 'API Proxy'} />}
       {columns.toolkit && <DetailRow label="Toolkit / MCP" value={entry.label} />}
+      {entry.calledFrom && <DetailRow label="Called from" value={CALLED_FROM_LABELS[entry.calledFrom]} />}
       <DetailRow label="Method" value={entry.method} />
       <DetailRow label="Status" value={entry.statusCode ?? '—'} />
       {entry.policyDecision && <DetailRow label="Policy" value={<PolicyBadge decision={entry.policyDecision} />} />}

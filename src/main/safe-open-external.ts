@@ -1,19 +1,15 @@
 import { shell } from 'electron'
 import { z } from 'zod'
+import { SAFE_EXTERNAL_PROTOCOLS } from '@shared/lib/safe-external-url'
 
 // Schemes safe to hand to the OS shell from ANY context, INCLUDING popups opened
 // by untrusted web / dashboard / agent-rendered content (setWindowOpenHandler):
-//   - http/https: normal web links, OAuth, localhost redirects.
-//   - mailto/sms/tel: "communication composer" handlers. Each opens a prefilled
-//     compose/dial UI, but the USER must still confirm before anything is sent or
-//     dialed — no code execution, no file access. (sms:/tel: can prefill a
-//     premium-rate number/shortcode, a minor user-gated social-engineering angle,
-//     but are otherwise the same class as the long-allowed mailto:.)
-// Everything outside this set (file:, javascript:, data:, vbscript:, ftp:, and
-// arbitrary custom app protocols like myapp://) is dropped: shell.openExternal
-// asks the OS to launch a registered handler, which can start local apps or
-// privileged flows entirely outside the browser sandbox.
-const POPUP_PROTOCOLS = ['https:', 'http:', 'mailto:', 'sms:', 'tel:'] as const
+// http/https plus the user-confirmed mailto/sms/tel composers. The list lives in
+// @shared/lib/safe-external-url so the web renderer's opener enforces the same
+// one; see the rationale there. (sms:/tel: can prefill a premium-rate
+// number/shortcode, a minor user-gated social-engineering angle, but are
+// otherwise the same class as the long-allowed mailto:.)
+const POPUP_PROTOCOLS = SAFE_EXTERNAL_PROTOCOLS
 
 // Schemes allowed ONLY from first-party app UI (the open-external IPC), never from
 // untrusted popups. Opening a macOS System Settings pane has no legitimate use from

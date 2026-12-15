@@ -3,10 +3,9 @@
 // the real tray content through the flow that was reported to break: full
 // screen, hide the panel, show it again.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, act, waitFor } from '@testing-library/react'
+import { render, screen, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { ApiMessage } from '@shared/lib/types/api'
 
 const stream = {
   aspectRatio: '16 / 9',
@@ -48,8 +47,16 @@ vi.mock('@renderer/hooks/use-agents', async (importOriginal) => ({
   useAgents: () => ({ data: [] }),
   useAgent: () => ({ data: null }),
 }))
+// The subagents the session stream shows now, each with the tool it last called.
+const streamedSubagents: Array<{
+  parentToolId: string
+  agentId: string
+  streamingToolUse: null
+  lastToolName: string
+  usage: { total_tokens: number; tool_uses: number; duration_ms: number }
+}> = []
 vi.mock('@renderer/hooks/use-message-stream', () => ({
-  useMessageStream: () => ({ browserActive: true, isActive: true, streamingToolUses: [], activeSubagents: [], completedSubagents: null, workflows: [] }),
+  useMessageStream: () => ({ browserActive: true, isActive: true, streamingToolUses: [], activeSubagents: streamedSubagents, completedSubagents: null, workflows: [] }),
 }))
 vi.mock('@shared/lib/tools/request-browser-input/use-browser-input-actions', () => ({
   useBrowserInputActions: () => ({
@@ -60,12 +67,7 @@ vi.mock('@shared/lib/tools/request-browser-input/use-browser-input-actions', () 
     decline: vi.fn(),
   }),
 }))
-const historyMessages: ApiMessage[] = []
-vi.mock('@renderer/hooks/use-messages', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@renderer/hooks/use-messages')>()),
-  useMessages: () => ({ data: historyMessages }),
-}))
-// Transcript reads answer with a page; every other read with a list.
+// A transcript read, which the log must not make, answers with a page; every other read with a list.
 const mockApiFetch = vi.fn((url: string) =>
   Promise.resolve({ ok: true, json: () => Promise.resolve(url.includes('/messages') ? { messages: [], nextCursor: null } : []) }),
 )
@@ -112,7 +114,7 @@ describe('TrayManager with the real browser tray', () => {
     sidebar.open = true
     sidebar.setOpen.mockClear()
     localStorage.clear()
-    historyMessages.length = 0
+    streamedSubagents.length = 0
     mockApiFetch.mockClear()
     Element.prototype.scrollIntoView = vi.fn()
     // jsdom has no ResizeObserver; give it one so the full-screen measurement path runs.
@@ -177,21 +179,14 @@ describe('TrayManager with the real browser tray', () => {
     errors.mockRestore()
   })
 
-  it('preserves log rows and avoids refetching historical transcripts after full screen', async () => {
-    historyMessages.push({
-      id: 'history',
-      type: 'assistant',
-      content: { text: '' },
-      createdAt: new Date(),
-      toolCalls: [
-        ...Array.from({ length: 40 }, (_, index) => ({
-          id: `task-${index}`,
-          name: 'Agent',
-          input: {},
-          subagent: { agentId: `sub-${index}`, status: 'completed' },
-        })),
-        { id: 'browser-click', name: 'mcp__browser__click', input: {}, result: 'Persistent browser result' },
-      ],
+  it('preserves log rows after full screen and reads no transcript', async () => {
+    // A subagent's progress in the stream names the browser tool it last called.
+    streamedSubagents.push({
+      parentToolId: 'task-1',
+      agentId: 'sub-1',
+      streamingToolUse: null,
+      lastToolName: 'mcp__browser__click',
+      usage: { total_tokens: 100, tool_uses: 1, duration_ms: 10 },
     })
     const user = userEvent.setup()
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 5000 } } })
@@ -201,10 +196,7 @@ describe('TrayManager with the real browser tray', () => {
       </QueryClientProvider>,
     )
     await flushFrames()
-    await waitFor(() => expect(client.isFetching()).toBe(0))
-    expect(mockApiFetch).toHaveBeenCalledTimes(40)
-    await user.click(screen.getByRole('button', { name: 'click' }))
-    const detail = screen.getByText('Persistent browser result')
+    const row = screen.getByText('click')
     const scrollViewport = screen
       .getByTestId('browser-activity-region')
       .querySelector('[data-radix-scroll-area-viewport]')!
@@ -212,17 +204,13 @@ describe('TrayManager with the real browser tray', () => {
 
     await user.click(screen.getByLabelText('Full screen'))
     expect(screen.getByTestId('browser-activity-region')).toHaveClass('hidden')
-    // Exceed the application's five-second stale time without slowing the test.
-    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6000)
     try {
       await user.click(screen.getByLabelText('Exit full screen'))
-      await waitFor(() => expect(client.isFetching()).toBe(0))
-      expect(mockApiFetch).toHaveBeenCalledTimes(40)
-      expect(screen.getByText('Persistent browser result')).toBe(detail)
+      expect(screen.getByText('click')).toBe(row)
       expect(screen.getByTestId('browser-activity-region')).not.toHaveClass('hidden')
       expect(scrollViewport.scrollTop).toBe(80)
+      expect(mockApiFetch.mock.calls.filter(([url]) => url.includes('/subagent/'))).toHaveLength(0)
     } finally {
-      now.mockRestore()
       view.unmount()
       client.clear()
     }

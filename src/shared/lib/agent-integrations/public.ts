@@ -3,7 +3,10 @@ import type { AgentIntegrationRecord } from './types'
 import type { PublicProvisionedApp } from './provisioned-app'
 
 /** Session fields returned to clients. Provider addresses and outstanding actions stay on the host. */
-export type PublicIntegrationSession = Omit<AgentIntegrationSession, 'providerData'>
+export type PublicIntegrationSession = Omit<AgentIntegrationSession, 'providerData'> & {
+  isActive: boolean
+  isAwaitingInput: boolean
+}
 
 export type IntegrationCapability = 'reset_conversation' | 'session_timeout' | 'tool_activity'
 
@@ -25,6 +28,8 @@ export type PublicAgentIntegration<Settings extends object = object> = Pick<Agen
   settings: Settings
   healthMessage?: string
   reconnectRequired?: boolean
+  /** Has connected at least once, so missing credentials mean reconnect, not unfinished setup. */
+  connectedBefore?: boolean
   capabilities?: readonly IntegrationCapability[]
   managementAccess?: 'user' | 'owner'
   /** The app a team directory created for this installation; absent for one set up by hand. */
@@ -34,6 +39,11 @@ export type PublicAgentIntegration<Settings extends object = object> = Pick<Agen
 /** Multi-step installations exist before the external app has been connected. */
 export function channelSetupComplete(integration: PublicAgentIntegration): boolean {
   return integration.provisionedApp?.installed ?? integration.hasCredentials
+}
+
+/** A setup left halfway, which finishes in its setup steps. */
+export function setupUnfinished(integration: PublicAgentIntegration): boolean {
+  return !channelSetupComplete(integration) && !integration.connectedBefore
 }
 
 /** Missing capabilities only occurs with legacy chat API responses. */

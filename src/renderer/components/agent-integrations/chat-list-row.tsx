@@ -1,6 +1,7 @@
 import { formatSessionTimestamp } from '@shared/lib/agent-integrations/presentation'
+import { AwaitingDot, WorkingDots } from '@renderer/components/agents/status-indicators'
 import { AccessActions } from './access-actions'
-import { isBrowsable, type ChatRow } from './chat-inbox-model'
+import { chatActivity, isBrowsable, type ChatRow } from './chat-inbox-model'
 
 const lastActive = (row: ChatRow) =>
   row.lastActivityAt ? formatSessionTimestamp(new Date(row.lastActivityAt)) : null
@@ -28,6 +29,7 @@ export function ChatListRow({ row, integrationId, isSelected, canManageAccess, o
   const openable = isBrowsable(row) || isBlocked
 
   const open = () => openable && onOpen(row)
+  const activity = chatActivity(row)
 
   return (
     <div
@@ -72,6 +74,12 @@ export function ChatListRow({ row, integrationId, isSelected, canManageAccess, o
             : (lastActive(row) ?? 'No messages yet')}
         </div>
       </div>
+
+      {activity && (
+        <span className="flex shrink-0 items-center" data-testid={`chat-row-activity-${row.externalChatId}`}>
+          {activity === 'awaiting' ? <AwaitingDot /> : <WorkingDots />}
+        </span>
+      )}
 
       {canManageAccess && row.accessId && (
         <div className="flex shrink-0 items-center gap-1.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">

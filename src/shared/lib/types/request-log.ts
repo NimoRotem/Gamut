@@ -22,6 +22,8 @@ export interface RequestLogEntry {
    * the logs API adds their name and email while the user still exists.
    */
   decidedBy?: RequestLogDecider
+  /** What made an MCP call; absent for API calls and where it was not recorded. */
+  calledFrom?: NonNullable<McpAuditLogEntry['calledFrom']>
   /** Date on the server; ISO string after JSON transport. */
   createdAt: Date | string
 }
@@ -52,6 +54,7 @@ export const requestLogEntrySchema = z.object({
   ruleVersionId: z.string().nullable().optional(),
   ruleOutcomes: z.string().nullable().optional(),
   decidedBy: z.object({ id: z.string(), name: z.string().optional(), email: z.string().optional() }).optional(),
+  calledFrom: z.enum(['tool', 'script', 'artifact']).optional(),
   createdAt: z.string(),
 }) satisfies z.ZodType<RequestLogEntry>
 
@@ -96,6 +99,7 @@ export function normalizeMcpRequestLog(entry: McpAuditLogEntry): RequestLogEntry
     ...(entry.ruleVersionId ? { ruleVersionId: entry.ruleVersionId } : {}),
     ...(entry.ruleOutcomes ? { ruleOutcomes: entry.ruleOutcomes } : {}),
     ...(entry.decidedByUserId ? { decidedBy: { id: entry.decidedByUserId } } : {}),
+    ...(entry.calledFrom ? { calledFrom: entry.calledFrom } : {}),
     createdAt: entry.createdAt,
   }
 }

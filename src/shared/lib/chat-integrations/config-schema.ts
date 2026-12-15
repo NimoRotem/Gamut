@@ -97,6 +97,11 @@ export const imessageConfigSchema = z.object({
   webhookSecret: z.string().min(16).max(256).optional(),
 })
 
+export const imessageSetupDestinationSchema = z.object({
+  chatId: z.string().min(1),
+  credentialFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+})
+
 /** Config the host writes itself; a settings patch or setup input can't supply it. */
 const HOST_OWNED_FIELDS: Partial<Record<string, readonly string[]>> = {
   teams: ['relay'],

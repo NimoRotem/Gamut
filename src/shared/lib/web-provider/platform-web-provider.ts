@@ -1,6 +1,6 @@
 import { getPlatformProxyBaseUrl } from '@shared/lib/platform-auth/config'
 import { getPlatformAccessToken, platformAccessTokenFrom } from '@shared/lib/services/platform-auth-service'
-import type { ApiKeySettings, ApiKeyStatus } from '../config/settings'
+import type { ApiKeyStatus } from '../config/settings'
 import { NonRetryableError } from '../utils/retry'
 import { BaseWebProvider, type WebProviderSettings } from './base-web-provider'
 import {
@@ -35,7 +35,6 @@ export class PlatformWebProvider extends BaseWebProvider {
   readonly id: WebProviderId = 'platform'
   readonly name = 'Platform'
 
-  protected readonly settingsKeyField: keyof ApiKeySettings = 'exaApiKey'
   protected readonly envVarName = 'PLATFORM_TOKEN'
 
   override async getApiKeyStatus(): Promise<ApiKeyStatus> {

@@ -34,6 +34,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 vi.mock('@shared/lib/services/agent-integration-service', () => ({
   listStartupAgentIntegrations: vi.fn().mockReturnValue([]),
+  listAgentIntegrations: vi.fn().mockReturnValue([]),
   getAgentIntegration: vi.fn(),
   updateAgentIntegrationStatus: vi.fn(),
 }))
@@ -58,6 +59,8 @@ vi.mock('@shared/lib/services/chat-integration-access-service', () => ({
   markNoticeSent: vi.fn(),
 }))
 
+vi.mock('./finished-setup', () => ({ clearCompletedChannel: vi.fn() }))
+
 vi.mock('@shared/lib/error-reporting', () => ({
   captureException: vi.fn(),
   addErrorBreadcrumb: vi.fn(),
@@ -77,6 +80,7 @@ import { registerTasks } from '@shared/lib/background-work/testing/register-task
 beforeEach(() => registerTasks(agentIntegrationManager))
 import {
   listStartupAgentIntegrations,
+  listAgentIntegrations,
   getAgentIntegration,
   updateAgentIntegrationStatus,
 } from '@shared/lib/services/agent-integration-service'
@@ -98,6 +102,7 @@ interface ManagerTestSurface {
   reconcilingIds: Set<string>
   generations?: Map<string, number>
   isRunning: boolean
+  registry: { getDefinition(provider: string): unknown; getProvider(provider: string): unknown }
   runHealthChecks(): Promise<void>
   reconnectAll(): Promise<void>
   createConnector(integration: unknown): Promise<ChatAgentIntegration>
@@ -676,5 +681,128 @@ describe('reconcile: lifecycle operations racing a rebuild', () => {
     // A stopped manager must stay stopped: no fresh connector, empty map.
     expect(createSpy).not.toHaveBeenCalled()
     expect(mgr.connections.size).toBe(0)
+  })
+})
+
+describe('setups waiting on someone outside Gamut', () => {
+  it('a pass connects a setup its provider says finished, one check per setup at a time, never a paused one', async () => {
+    const waiting = integrationRow({ status: 'disconnected' } as Partial<ChatIntegration>)
+    let answer!: (result: 'finished' | 'waiting') => void
+    const finish = vi.fn(() => new Promise<'finished' | 'waiting'>(resolve => { answer = resolve }))
+    vi.spyOn(mgr.registry, 'getDefinition').mockReturnValue({ capabilities: [] })
+    vi.spyOn(mgr.registry, 'getProvider').mockReturnValue({ setup: { finish } })
+    vi.mocked(listAgentIntegrations).mockResolvedValue([waiting, integrationRow({ id: 'paused', status: 'paused' } as Partial<ChatIntegration>)])
+    getIntegrationMock.mockResolvedValue(waiting)
+    const resume = vi.spyOn(agentIntegrationManager, 'resumeIntegration').mockResolvedValue()
+
+    await mgr.runHealthChecks()
+    await mgr.runHealthChecks()
+    expect(finish.mock.calls).toEqual([[waiting]])
+    answer('waiting')
+    await flush()
+    expect(resume).not.toHaveBeenCalled()
+    await mgr.runHealthChecks()
+    answer('finished')
+    await flush()
+    expect(resume).toHaveBeenCalledWith(INT)
+    expect(finish).toHaveBeenCalledTimes(2)
+  })
+
+  it('a check asked for now joins the one the pass started and answers once it connects', async () => {
+    const waiting = integrationRow({ status: 'disconnected' } as Partial<ChatIntegration>)
+    let answer!: (result: 'finished' | 'waiting') => void
+    const finish = vi.fn(() => new Promise<'finished' | 'waiting'>(resolve => { answer = resolve }))
+    vi.spyOn(mgr.registry, 'getDefinition').mockReturnValue({ capabilities: [] })
+    vi.spyOn(mgr.registry, 'getProvider').mockReturnValue({ setup: { finish } })
+    vi.mocked(listAgentIntegrations).mockResolvedValue([waiting])
+    getIntegrationMock.mockResolvedValue(waiting)
+    const resume = vi.spyOn(agentIntegrationManager, 'resumeIntegration').mockResolvedValue()
+
+    await mgr.runHealthChecks()
+    let answered = false
+    const asked = agentIntegrationManager.finishWaitingSetup(INT).then(() => { answered = true })
+    await flush()
+    expect(answered).toBe(false)
+    answer('finished')
+    await asked
+    expect(finish).toHaveBeenCalledTimes(1)
+    expect(resume).toHaveBeenCalledWith(INT)
+  })
+
+  it('a pause that lands during the check keeps the integration paused', async () => {
+    const waiting = integrationRow({ status: 'disconnected' } as Partial<ChatIntegration>)
+    let answer!: (result: 'finished' | 'waiting') => void
+    vi.spyOn(mgr.registry, 'getDefinition').mockReturnValue({ capabilities: [] })
+    vi.spyOn(mgr.registry, 'getProvider').mockReturnValue({ setup: { finish: () => new Promise(resolve => { answer = resolve }) } })
+    vi.mocked(listAgentIntegrations).mockResolvedValue([waiting])
+    getIntegrationMock.mockResolvedValue(waiting)
+    const resume = vi.spyOn(agentIntegrationManager, 'resumeIntegration').mockResolvedValue()
+
+    await mgr.runHealthChecks()
+    void mgr.pauseIntegration(INT)
+    answer('finished')
+    await flush()
+    expect(resume).not.toHaveBeenCalled()
+  })
+
+  it('a check that keeps failing reports once until one succeeds, whether the pass or a click met it', async () => {
+    const finish = vi.fn().mockRejectedValueOnce(new Error('down')).mockRejectedValueOnce(new Error('down'))
+      .mockResolvedValueOnce('waiting').mockRejectedValueOnce(new Error('down'))
+    const waiting = integrationRow({ status: 'disconnected' } as Partial<ChatIntegration>)
+    vi.spyOn(mgr.registry, 'getDefinition').mockReturnValue({ capabilities: [] })
+    vi.spyOn(mgr.registry, 'getProvider').mockReturnValue({ setup: { finish } })
+    vi.mocked(listAgentIntegrations).mockResolvedValue([waiting])
+    getIntegrationMock.mockResolvedValue(waiting)
+    const click = () => agentIntegrationManager.finishWaitingSetup(INT).catch(() => {})
+
+    for (const [check, reports] of [[() => mgr.runHealthChecks(), 1], [click, 1], [click, 1], [() => mgr.runHealthChecks(), 2]] as const) {
+      await check()
+      await flush()
+      expect(captureException).toHaveBeenCalledTimes(reports)
+    }
+  })
+
+  it('a reconnect that ends waiting on an owner lifts its pause, so the approval connects it', async () => {
+    const waiting = integrationRow({ status: 'disconnected' } as Partial<ChatIntegration>)
+    vi.spyOn(mgr.registry, 'getDefinition').mockReturnValue({ capabilities: [] })
+    vi.spyOn(mgr.registry, 'getProvider').mockReturnValue({ setup: { finish: async () => 'finished' } })
+    getIntegrationMock.mockResolvedValue(waiting)
+    const resume = vi.spyOn(agentIntegrationManager, 'resumeIntegration').mockResolvedValue()
+
+    await mgr.pauseIntegration(INT)
+    await agentIntegrationManager.awaitSetup(INT)
+    expect(updateStatusMock).toHaveBeenLastCalledWith(INT, 'disconnected', undefined)
+    await agentIntegrationManager.finishWaitingSetup(INT)
+    expect(resume).toHaveBeenCalledWith(INT)
+  })
+
+  it('asks every waiting setup at start, a full pass interval before the first tick', async () => {
+    const waiting = integrationRow({ status: 'disconnected' } as Partial<ChatIntegration>)
+    const finish = vi.fn(async () => 'waiting' as const)
+    vi.spyOn(mgr.registry, 'getDefinition').mockReturnValue({ capabilities: [] })
+    vi.spyOn(mgr.registry, 'getProvider').mockReturnValue({ setup: { finish } })
+    vi.mocked(listAgentIntegrations).mockResolvedValue([waiting])
+    mgr.isRunning = false
+
+    await agentIntegrationManager.start()
+    await flush()
+    expect(finish).toHaveBeenCalledWith(waiting)
+  })
+
+  it('a stop during the check still resumes the saved install for the next start', async () => {
+    const waiting = integrationRow({ status: 'disconnected' } as Partial<ChatIntegration>)
+    let answer!: (result: 'finished' | 'waiting') => void
+    vi.spyOn(mgr.registry, 'getDefinition').mockReturnValue({ capabilities: [] })
+    vi.spyOn(mgr.registry, 'getProvider').mockReturnValue({ setup: { finish: () => new Promise(resolve => { answer = resolve }) } })
+    vi.mocked(listAgentIntegrations).mockResolvedValue([waiting])
+    getIntegrationMock.mockResolvedValue(waiting)
+    const resume = vi.spyOn(agentIntegrationManager, 'resumeIntegration').mockResolvedValue()
+    mgr.generations!.set(INT, 1)
+
+    await mgr.runHealthChecks()
+    mgr.stop()
+    answer('finished')
+    await flush()
+    expect(resume).toHaveBeenCalledWith(INT)
   })
 })

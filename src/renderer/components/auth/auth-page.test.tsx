@@ -28,7 +28,6 @@ describe('AuthPage', () => {
       json: async () => ({
         signupMode: 'open',
         allowLocalAuth: true,
-        allowSocialAuth: false,
         providers: [],
         passwordMinLength: 8,
         passwordRequireComplexity: false,
@@ -67,7 +66,6 @@ describe('AuthPage', () => {
       json: async () => ({
         signupMode: 'open',
         allowLocalAuth: true,
-        allowSocialAuth: false,
         providers: [
           {
             id: 'platform',
@@ -117,7 +115,6 @@ describe('AuthPage', () => {
       json: async () => ({
         signupMode: 'open',
         allowLocalAuth: false,
-        allowSocialAuth: false,
         providers: [
           {
             id: 'platform',
@@ -162,7 +159,6 @@ describe('AuthPage', () => {
       json: async () => ({
         signupMode: 'open',
         allowLocalAuth: false,
-        allowSocialAuth: false,
         providers: [
           {
             id: 'platform',
@@ -203,7 +199,6 @@ describe('AuthPage', () => {
       json: async () => ({
         signupMode: 'open',
         allowLocalAuth: false,
-        allowSocialAuth: false,
         providers: [
           {
             id: 'platform',
@@ -241,7 +236,6 @@ describe('AuthPage', () => {
       json: async () => ({
         signupMode: 'closed',
         allowLocalAuth: true,
-        allowSocialAuth: false,
         providers: [],
         passwordMinLength: 8,
         passwordRequireComplexity: false,
@@ -268,7 +262,7 @@ describe('AuthPage', () => {
     apiFetch.mockResolvedValue({
       ok: true,
       json: async () => ({
-        signupMode, allowLocalAuth: true, allowSocialAuth: false, providers: [],
+        signupMode, allowLocalAuth: true, providers: [],
         passwordMinLength: 8, passwordRequireComplexity: false, requireAdminApproval: false, hasUsers: true,
       }),
     })
@@ -286,7 +280,7 @@ describe('AuthPage', () => {
     const onlyPlatform = (available = true) => apiFetch.mockResolvedValue({
       ok: true,
       json: async () => ({
-        signupMode: 'closed', allowLocalAuth: false, allowSocialAuth: false,
+        signupMode: 'closed', allowLocalAuth: false,
         providers: [{
           id: 'platform', type: 'oidc', displayName: 'Platform', icon: null, enabled: true, available,
           readiness: available ? { ok: true, reasons: [] } : { ok: false, reasons: ['Missing client ID'] },

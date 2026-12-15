@@ -26,6 +26,7 @@ import { type LoginWindowOutcome } from '@renderer/hooks/use-login-window'
 import { LoginButton, useFocusAfterCancel } from '@renderer/components/connections/login-button'
 import { LoginWindowCancel } from '@renderer/components/connections/login-window-cancel'
 import { useAnalyticsTracking } from '@renderer/context/analytics-context'
+import { analyticsUrlOrigin } from '@shared/lib/analytics/url-origin'
 import { type RemoteMcpServer, getMcpServiceKey, McpSourceIcon, McpServerCard } from './mcp-server-card'
 import { McpServicePicker } from './mcp-service-picker'
 
@@ -430,7 +431,7 @@ export function RemoteMcpRequestItem({
 
   const handleRegisterNew = async () => {
     if (!validTargetUrl) return
-    track('mcp_added', { url: targetUrl, authType: authHint || (bearerToken ? 'bearer' : 'none'), location: 'session' })
+    track('mcp_added', { url: analyticsUrlOrigin(targetUrl), authType: authHint || (bearerToken ? 'bearer' : 'none'), location: 'session' })
     await connect({ name: newName, url: targetUrl })
   }
 
@@ -443,7 +444,7 @@ export function RemoteMcpRequestItem({
 
     // Call registration inline with the resolved values to avoid stale state
     const resolvedTargetUrl = urlToUse.trim() || url
-    track('mcp_added', { url: resolvedTargetUrl, authType: authHint || (bearerToken ? 'bearer' : 'none'), location: 'session' })
+    track('mcp_added', { url: analyticsUrlOrigin(resolvedTargetUrl), authType: authHint || (bearerToken ? 'bearer' : 'none'), location: 'session' })
     await connect({ name: nameToUse, url: resolvedTargetUrl })
   }
 

@@ -117,6 +117,23 @@ describe('markdownUrlTransform (SUP-238)', () => {
     ])
   })
 
+  it('records the path behind each agent file image, including a tool screenshot saved there', () => {
+    const agentFileLinks = new Map<string, string>()
+    const transform = createMarkdownUrlTransform({
+      agentSlug: 'a',
+      agentFileLinks,
+      aliases: new Map([
+        ['/workspace/shots/home.png', '/api/agents/a/sessions/s/media/home'],
+        ['/home/claude/tmp.png', '/api/agents/a/sessions/s/media/tmp'],
+      ]),
+    })
+    transform('/workspace/images/tram.jpg', 'src', node)
+    transform('/workspace/shots/home.png', 'src', node)
+    transform('/home/claude/tmp.png', 'src', node)
+    expect([...agentFileLinks].map(([, path]) => path)).toEqual(['/workspace/images/tram.jpg', '/workspace/shots/home.png'])
+    expect(agentFileLinks.get('/api/agents/a/sessions/s/media/home')).toBe('/workspace/shots/home.png')
+  })
+
   it('loads an unresolved image only from an absolute web URL', () => {
     expect(onSrc('/api/agents/a/files/chart.png')).toBe('')
     expect(onSrc('media/chart.png')).toBe('')

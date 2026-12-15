@@ -89,6 +89,14 @@ text from the transcript. Internal delivery notes stay private. For older receip
 the messages API can recover the provider from the session's active or archived chat
 mapping. A receipt with no attributable provider uses the “Sent to chat” view.
 
+After the provider accepts a proactive message, the manager records the receipt
+on the same per-conversation queue as inbound delivery. For a new conversation,
+the receipt is the SDK's first transcript-only message. This creates a
+resumable session without running a model turn. The provider's conversation
+key routes the recipient's reply to that session. Older container images
+refuse the silent creation endpoint and receive the existing host-transcript
+fallback. Recording runs after provider acceptance and cannot fail the send.
+
 ## Runtime recovery and authorization loss
 
 Families declare unfinished local work with `sessionsToRecover()`. The manager attaches host delivery before reconnecting the container stream, so terminal replay reaches the family even when no new external event arrives. Restoring unfinished sessions happens outside the integration-connect critical path; completed historical mappings do not start containers. Retries belong to those recovery demands and are cancelled when the integration or session is released.

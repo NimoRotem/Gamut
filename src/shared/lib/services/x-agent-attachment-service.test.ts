@@ -7,6 +7,9 @@ import { LocalFileOps } from '@shared/lib/agent-actor/local-file-ops'
 import type { OpenFile } from '@shared/lib/agent-actor/types'
 import { normalizeXAgentAttachmentPaths, transferXAgentAttachments, transferError, XAgentAttachmentError } from './x-agent-attachment-service'
 import { MAX_X_AGENT_ATTACHMENT_BYTES } from './x-agent-attachment-schema'
+import { stopForcingWorkspaceFilesAfterEachTest, workspaceFilesGoByPathInThisTest } from '@shared/lib/workspace-confinement/testing'
+
+stopForcingWorkspaceFilesAfterEachTest()
 
 describe('normalizeXAgentAttachmentPaths', () => {
   it('normalizes relative and absolute workspace paths', () => {
@@ -121,6 +124,9 @@ describe('transferXAgentAttachments through local FileOps', () => {
     await expect(transfer(['directory'])).rejects.toMatchObject({ status: 404 })
   })
   it('does not overwrite a racing destination', async () => {
+    // Injects the race through Node's own `fs` calls, which the path-based write makes. The confined write's
+    // version of the same promise is in local-file-ops.confined-writes.test.ts.
+    workspaceFilesGoByPathInThisTest()
     await source.putDoc('safe', 'new')
     const writeFile = fs.writeFile
     // Inject the race at the publication claim, after all preflight checks.
@@ -139,6 +145,9 @@ describe('transferXAgentAttachments through local FileOps', () => {
     ['removes an empty claim', '', []],
     ['keeps a claim another writer filled', 'existing', ['race']],
   ])('%s when publication fails', async (_case, racing, remaining) => {
+    // Injects the race through Node's own `fs` calls, which the path-based write makes. The confined write's
+    // version of the same promise is in local-file-ops.confined-writes.test.ts.
+    workspaceFilesGoByPathInThisTest()
     vi.spyOn(nodeFs.promises, 'rename').mockImplementationOnce(async (_from, to) => {
       expect(await fs.readFile(to, 'utf8')).toBe('')
       if (racing) await fs.writeFile(to, racing)

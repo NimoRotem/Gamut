@@ -238,12 +238,6 @@ describe('ExaWebProvider.search', () => {
     expect(body.numResults).toBe(10)
   })
 
-  it('throws a clear error when no api key is configured', async () => {
-    mockSettings({})
-    mockFetch({ results: [] })
-    await expect(new ExaWebProvider().search('q', {})).rejects.toThrow(/key/i)
-  })
-
   it('retries once on a 429 then succeeds', async () => {
     const fetchMock = mockFetchSequence([
       { ok: false, status: 429 },
@@ -303,12 +297,6 @@ describe('ExaWebProvider.fetch', () => {
     await new ExaWebProvider().fetch('https://r.com', { maxChars: 10_000_000 })
     const body = JSON.parse(fetchMock.mock.calls[0][1].body)
     expect(body.text.maxCharacters).toBeLessThanOrEqual(100_000)
-  })
-
-  it('throws a clear error when no api key is configured', async () => {
-    mockSettings({})
-    mockFetch({ results: [] })
-    await expect(new ExaWebProvider().fetch('https://r.com', {})).rejects.toThrow(/key/i)
   })
 
   it('retries once on a 429 then succeeds', async () => {

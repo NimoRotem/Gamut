@@ -126,7 +126,7 @@ Never ask the user to paste a client secret into the chat. If they want you to l
               const fullToolNames = matchingMcp.tools.map((t) => `mcp__${sanitizedName}__${t.name}`).join(', ')
               return `MCP Server registered as: ${sanitizedName}\nUse these tools: ${fullToolNames}`
             })
-            mcpInfo = `\n\n${mcpBlocks.join('\n\n')}\n\nThe tools are live in this session now (load them with ToolSearch if they are deferred) — continue with the original request.`
+            mcpInfo = `\n\n${mcpBlocks.join('\n\n')}\n\nThe tools are live in this session now (load them with ToolSearch if they are deferred) — continue with the original request. Scripts, dashboards and widgets can call them too: see /opt/gamut/docs/mcp-from-code.md.`
 
             // Hot-add the approved server(s) to the running query. Awaited so
             // the tool result that names the tools is delivered only once they

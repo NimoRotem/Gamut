@@ -5,6 +5,9 @@ import * as os from 'os'
 import { promises as fs } from 'fs'
 import { buildWorkflowTree } from './workflow-tree'
 import { LocalFileOps } from '@shared/lib/agent-actor/local-file-ops'
+import { stopForcingWorkspaceFilesAfterEachTest, workspaceFilesGoByPathInThisTest } from '@shared/lib/workspace-confinement/testing'
+
+stopForcingWorkspaceFilesAfterEachTest()
 
 const FIXTURE_ROOT = path.join(
   __dirname,
@@ -538,6 +541,8 @@ describe('buildWorkflowTree — transcript reads stay bounded', () => {
    * (hundreds of agents, each tens of MB) is only safe while this holds.
    */
   it('never holds more than 10 agent transcripts open at once', async () => {
+    // Wraps Node's `fs` calls to watch them: by path, which is what goes through `fs`.
+    workspaceFilesGoByPathInThisTest()
     const AGENT_COUNT = 40
     const agentIds = Array.from({ length: AGENT_COUNT }, (_, i) => `c${i}`)
     const root = await scaffold({

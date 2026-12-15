@@ -9,13 +9,15 @@ vi.mock('@shared/lib/proxy/token-store', () => ({
   validateProxyToken: (...a: unknown[]) => mockValidateProxyToken(...a),
 }))
 vi.mock('@shared/lib/web-provider', () => ({
-  activeWebProviderFrom: () => mockGetActiveWebProvider(),
+  activeWebFetchProviderFrom: () => mockGetActiveWebProvider(),
 }))
 vi.mock('@shared/lib/config/settings', () => ({
   getSettings: () => mockGetSettings(),
 }))
 vi.mock('@shared/lib/error-reporting', () => ({ captureException: vi.fn() }))
 
+import { captureException } from '@shared/lib/error-reporting'
+import { PageUnreadableError } from '@shared/lib/web-provider/page-unreadable-error'
 import webFetch from './web-fetch'
 
 function makeApp() {
@@ -146,6 +148,16 @@ describe('POST /api/web-fetch/fetch', () => {
     mockGetActiveWebProvider.mockReturnValue({ id: 'exa', fetch: vi.fn().mockRejectedValue(new Error('vendor down')) })
     const res = await fetchReq({ url: 'https://a.com' })
     expect(res.status).toBe(502)
+    expect(captureException).toHaveBeenCalledTimes(1)
+  })
+
+  it('passes on why a page is unreadable without reporting it as a fault', async () => {
+    const fetchFn = vi.fn().mockRejectedValue(new PageUnreadableError('could not read this page (HTTP 404)'))
+    mockGetActiveWebProvider.mockReturnValue({ id: 'parallel', fetch: fetchFn })
+    const res = await fetchReq({ url: 'https://a.com/missing' })
+    expect(res.status).toBe(502)
+    expect(await res.json()).toEqual({ error: 'could not read this page (HTTP 404)' })
+    expect(captureException).not.toHaveBeenCalled()
   })
 
   it('caps oversized content host-side and warns', async () => {

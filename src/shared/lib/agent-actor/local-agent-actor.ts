@@ -4,8 +4,10 @@
  */
 import { background } from '@shared/lib/background'
 import { processTimer } from '@shared/lib/container/process-timer'
-import { getAgentDir, getAgentsDir, removeDirectory } from '@shared/lib/utils/file-storage'
+import path from 'path'
+import { getAgentDir, getAgentsDir, getAgentWorkspaceDir, removeDirectory } from '@shared/lib/utils/file-storage'
 import { assertPathWithinDir } from '@shared/lib/utils/path-safety'
+import { releaseHeldRoot } from '@shared/lib/workspace-confinement'
 import { BaseAgentActor, type AgentActorParts } from './base-agent-actor'
 import { dropDbSessionIndex } from './db-session-index-storage'
 import { createLocalSessionStore } from './local-session-store'
@@ -36,6 +38,8 @@ export class LocalAgentActor extends BaseAgentActor {
     const dir = getAgentDir(this.slug)
     assertPathWithinDir(getAgentsDir(), dir)
     await removeDirectory(dir)
+    // The workspace folder was held open for file operations; it is gone, so the hold is let go.
+    releaseHeldRoot(path.resolve(getAgentWorkspaceDir(this.slug)))
     // A later agent that is given the slug must not inherit the sessions.
     await dropDbSessionIndex(this.slug)
   }

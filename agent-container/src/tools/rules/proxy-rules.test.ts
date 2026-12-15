@@ -45,6 +45,14 @@ describe('rule proposals', () => {
     expect(calls.map((c) => c.body._callerSessionId)).toEqual(['session-a', 'session-a'])
   })
 
+  it('sends a prompt in place of code', async () => {
+    type Handler = { handler: (a: unknown, extra: unknown) => Promise<unknown> }
+    replies.push(() => Response.json({ ok: true }))
+    await (makeCreateApiRuleTool(() => 'session-a') as Handler).handler({ accountId: 'a1', description: 'd', patterns: [], prompt: 'Emails with figures', tests: [] }, {})
+    expect(calls[0].body).toMatchObject({ kind: 'api', targetId: 'a1', prompt: 'Emails with figures' })
+    expect(calls[0].body).not.toHaveProperty('code')
+  })
+
   it('keeps waiting through a proxy error page instead of reporting it', async () => {
     replies.push(pending, proxyError, () => Response.json({ error: 'upstream proxy timeout' }, { status: 504 }),
       () => Response.json({ error: 'denied_by_user' }, { status: 403 }))

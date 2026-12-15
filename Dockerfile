@@ -2,7 +2,7 @@
 # Runs on the build host's platform: dist/ is plain JS (natives stay external
 # in tsup.config.ts), so one native build serves every target platform instead
 # of a second one under QEMU. Only the deps stage needs target-arch binaries.
-FROM --platform=$BUILDPLATFORM node:22.23.4-bookworm-slim AS builder
+FROM --platform=$BUILDPLATFORM node:22.24.0-bookworm-slim AS builder
 
 WORKDIR /app
 
@@ -26,7 +26,7 @@ ENV AUTH_MODE=${AUTH_MODE}
 RUN npm run build
 
 # ---- deps: production-only node_modules ----
-FROM node:22.23.4-bookworm-slim AS deps
+FROM node:22.24.0-bookworm-slim AS deps
 
 WORKDIR /app
 
@@ -40,7 +40,7 @@ COPY package*.json ./
 RUN npm ci --omit=dev
 
 # ---- runtime ----
-FROM node:22.23.4-bookworm-slim AS runtime
+FROM node:22.24.0-bookworm-slim AS runtime
 
 WORKDIR /app
 

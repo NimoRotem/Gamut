@@ -84,4 +84,26 @@ describe('RequestLogsTable', () => {
     await userEvent.click(screen.getByText('/repos/openai/codex'))
     expect(screen.getByTestId('request-log-decided-by')).toHaveTextContent('Dana Reviewer (dana@example.com)')
   })
+
+  it('says what made an MCP call in its details, when that was recorded', async () => {
+    render(
+      <RequestLogsTable
+        entries={[
+          { ...entry, source: 'mcp', targetUrl: 'tools/call: list_issues', calledFrom: 'artifact' },
+          { ...entry, id: 'request-2', source: 'mcp', targetUrl: 'tools/call: old_call' },
+        ]}
+        total={2}
+        page={0}
+        onPageChange={vi.fn()}
+        isLoading={false}
+        columns={{}}
+      />,
+    )
+
+    await userEvent.click(screen.getByText('tools/call: old_call'))
+    expect(screen.queryByText('Called from')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByText('tools/call: list_issues'))
+    expect(screen.getByText('Called from')).toBeInTheDocument()
+    expect(screen.getByText('Dashboard or widget')).toBeInTheDocument()
+  })
 })

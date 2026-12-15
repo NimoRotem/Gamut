@@ -60,6 +60,7 @@ import routes from './llm-connections'
 import llmRoutes from './llm'
 import { getConnection, saveConnection, resolveConnectionSelection } from '@shared/lib/llm-provider/connections'
 import { connectionRuntime } from '@shared/lib/llm-provider/connection-runtime'
+import { AUTO_MODEL } from '@shared/lib/llm-provider/auto-model'
 
 let database: TestDatabase
 const app = new Hono().route('/connections', routes).route('/llm', llmRoutes).route('/runtime-status', runtimeStatusRoutes)
@@ -100,6 +101,41 @@ afterEach(async () => {
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+})
+
+describe('initial app model', () => {
+  it('saves the only eligible global connection’s default and keeps it when another is added', async () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', '')
+    await request('', 'POST', draft('alice'), 'alice')
+    await request('', 'POST', { name: 'Unconfigured Anthropic', provider: 'anthropic' })
+    expect(state.settings.llmDefault).toBeUndefined()
+
+    const created = await request('', 'POST', {
+      name: 'Anthropic API', provider: 'anthropic', config: { apiKeys: { anthropicApiKey: 'test-key' } },
+    })
+    expect(created.status).toBe(201)
+    const { id } = await created.json()
+    const selection = { llmProviderId: id, model: 'opus' }
+    expect(state.settings.llmDefault).toEqual(selection)
+    expect((await request('', 'POST', draft())).status).toBe(201)
+    expect(await (await request('')).json()).toMatchObject({ defaultSelection: selection })
+  })
+
+  it('leaves the app default unset when more than one global connection qualifies', async () => {
+    const { id } = await (await request('', 'POST', draft())).json()
+    // An older profile may already have a configured connection without a default.
+    delete state.settings.llmDefault
+    expect((await request(`/${id}`, 'PUT', { ...draft(), name: 'Renamed' })).status).toBe(200)
+    expect((await request('', 'POST', draft())).status).toBe(201)
+    expect(await (await request('')).json()).toMatchObject({ defaultSelection: null })
+  })
+
+  it('sets the app default when an edit configures the only eligible connection', async () => {
+    const { id } = await (await request('', 'POST', { ...draft(), config: {} })).json()
+    expect(state.settings.llmDefault).toBeUndefined()
+    expect((await request(`/${id}`, 'PUT', draft())).status).toBe(200)
+    expect(state.settings.llmDefault).toEqual({ llmProviderId: id, model: 'model' })
+  })
 })
 
 describe('connection API ownership and root protection', () => {
@@ -163,7 +199,7 @@ describe('connection API ownership and root protection', () => {
     expect(write.status).toBe(200)
     expect(await write.json()).toEqual({
       success: true,
-      before: { defaultSelection: null, summarizerSelection: null },
+      before: { defaultSelection: { llmProviderId: id, model: 'model' }, summarizerSelection: null },
       after: { defaultSelection: { llmProviderId: id, model: 'model' }, summarizerSelection: null },
     })
     expect((await request(`/${id}`, 'DELETE')).status).toBe(400)
@@ -262,10 +298,8 @@ describe('connection environment permissions', () => {
     expect(updated.status).toBe(200)
     const selection = await resolveConnectionSelection({ llmProviderId: id, model: 'model' })
     const runtime = await connectionRuntime(selection!, 'restricted-agent')
-    const expectedEnv: Record<string, string> = { ...runtimeEnv, ANTHROPIC_AUTH_TOKEN: 'updated-bearer' }
-    delete expectedEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL
-    expect(runtime.env).toMatchObject(expectedEnv)
-    expect(runtime.env).not.toHaveProperty('ANTHROPIC_DEFAULT_HAIKU_MODEL')
+    expect(connectionConfigSchema.parse(JSON.parse(selection!.connection.config)).runtimeEnv).not.toHaveProperty('ANTHROPIC_DEFAULT_HAIKU_MODEL')
+    expect(runtime.env).toMatchObject({ ...runtimeEnv, ANTHROPIC_AUTH_TOKEN: 'updated-bearer', ANTHROPIC_DEFAULT_HAIKU_MODEL: 'model' })
     const listed = await (await request('', 'GET', undefined, 'alice')).json()
     expect(JSON.stringify(listed)).not.toContain('updated-bearer')
     expect(JSON.stringify(listed)).not.toContain('personal-secret')
@@ -501,6 +535,38 @@ it('binds Codex grants to their provider and keeps dashboard helpers on the API 
   expect(publicData).not.toContain('private-codex')
 })
 
+it('lets a Codex member choose a background model while keeping subscription routing managed', async () => {
+  const login = await (await request('/oauth/codex/start', 'POST', { userId: 'alice' }, 'alice')).json()
+  expect((await request(`/oauth/${login.id}/poll`, 'POST', {}, 'alice')).status).toBe(200)
+  const connection = { name: 'Codex', provider: 'codex-subscription', userId: 'alice' }
+  const saved = await request('', 'POST', {
+    ...connection, oauthLoginId: login.id, config: { runtimeEnv: { ANTHROPIC_DEFAULT_HAIKU_MODEL: 'gpt-5.6-luna' } },
+  }, 'alice')
+  expect(saved.status).toBe(201)
+  const { id } = await saved.json()
+  for (const key of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_MODEL', 'CLAUDE_CONFIG_DIR']) {
+    const rejected = await request(`/${id}`, 'PUT', { ...connection, config: { runtimeEnv: { [key]: 'conflicting' } } }, 'alice')
+    expect(rejected.status).toBe(400)
+  }
+  const chat = { llmProviderId: id, model: 'gpt-6.2-astra' }
+  const selected = await resolveConnectionSelection(chat)
+  expect(await connectionRuntime(selected!, 'agent')).toMatchObject({
+    model: 'gpt-6.2-astra',
+    env: { ANTHROPIC_DEFAULT_HAIKU_MODEL: 'gpt-5.6-luna' },
+    proxy: { adapter: 'codex', credential: { accountId: 'account' } },
+  })
+  const reset = await request(`/${id}`, 'PUT', {
+    ...connection, config: { runtimeEnv: { ANTHROPIC_DEFAULT_HAIKU_MODEL: null } },
+  }, 'alice')
+  expect(reset.status).toBe(200)
+  const automatic = await resolveConnectionSelection(chat)
+  expect(await connectionRuntime(automatic!, 'agent')).toMatchObject({
+    model: 'gpt-6.2-astra',
+    env: { ANTHROPIC_DEFAULT_HAIKU_MODEL: 'gpt-6-luna' },
+    proxy: { adapter: 'codex', credential: { accountId: 'account' } },
+  })
+})
+
 describe('connection allowance access', () => {
   it.each([null, 'alice'])('refreshes expired OAuth credentials for paywall eligibility (owner: %s)', async userId => {
     const id = `expired-${userId ?? 'global'}`
@@ -648,5 +714,44 @@ describe('model server routes', () => {
     const refused = await request('/model-downloads', 'POST', { ...ollama(null), model: 'glm-5.3:cloud' })
     expect(refused.status).toBe(400)
     expect((await refused.json() as { error: string }).error).toContain('Cloud models')
+  })
+})
+
+describe('an Auto default, for clients that know only models (iOS, an older desktop)', () => {
+  const model = (id: string) => ({ id, label: id, supportedEfforts: ['low'] })
+  const list = async () => (await request('')).json()
+  async function addTiers() {
+    const { id } = await (await request('', 'POST', {
+      ...draft(), modelOverrides: [model('small'), model('large')], autoModels: { fast: 'small', strongest: 'large', fallback: 'fast' },
+    })).json()
+    await request('/defaults/default', 'PUT', { llmProviderId: id, model: 'large' })
+    return id as string
+  }
+
+  it('reads as the model it falls back to, with a flag beside it', async () => {
+    const id = await addTiers()
+    expect(await list()).not.toHaveProperty('defaultSelectionAuto')
+    expect((await request('/defaults/default', 'PUT', { llmProviderId: id, model: AUTO_MODEL })).status).toBe(200)
+    const listed = await list()
+    expect(listed).toMatchObject({ defaultSelection: { llmProviderId: id, model: 'small' }, defaultSelectionAuto: true })
+    expect(listed.connections[0].catalog.map((m: { id: string }) => m.id)).toContain(listed.defaultSelection.model)
+    expect(JSON.stringify(listed)).not.toContain(AUTO_MODEL)
+  })
+
+  it('comes back when such a client undoes a change with the state it was given', async () => {
+    const id = await addTiers()
+    await request('/defaults/default', 'PUT', { llmProviderId: id, model: AUTO_MODEL })
+    const change = await (await request('/defaults/default', 'PUT', { llmProviderId: id, model: 'large' })).json()
+    expect(await list()).toMatchObject({ defaultSelection: { model: 'large' } })
+    const restored = await request('/defaults/default/compare-and-set', 'PUT', { expected: change.after, restore: change.before })
+    expect(await restored.json()).toEqual({ updated: true })
+    expect(state.settings.llmDefault).toEqual({ llmProviderId: id, model: AUTO_MODEL })
+  })
+
+  it('keeps its models when such a client saves the connection, knowing nothing of them', async () => {
+    const id = await addTiers()
+    await request('/defaults/default', 'PUT', { llmProviderId: id, model: AUTO_MODEL })
+    expect((await request(`/${id}`, 'PUT', { name: 'Renamed', provider: 'generic', userId: null, config: { apiKeys: {} } })).status).toBe(200)
+    expect(await list()).toMatchObject({ defaultSelection: { model: 'small' }, defaultSelectionAuto: true, connections: [{ name: 'Renamed' }] })
   })
 })

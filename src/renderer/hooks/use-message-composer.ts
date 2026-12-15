@@ -27,8 +27,8 @@ interface UseMessageComposerOptions {
   uploadFile: (args: { file: File; onProgress?: (p: UploadProgress) => void; signal?: AbortSignal; stallMs?: number }) => Promise<{ path: string }>
   /** Upload a folder via Electron fs.cp. Caller provides the right endpoint. */
   uploadFolder: (args: { sourcePath: string }) => Promise<{ path: string }>
-  /** Called after uploads complete and content is fully assembled. `silent`: it only notifies, and runs no turn. */
-  onSubmit: (content: string, options: { silent: boolean }) => Promise<void>
+  /** Called after uploads complete and content is fully assembled. `silent`: it only notifies, and runs no turn. `text`: what the person wrote, before any of that. */
+  onSubmit: (content: string, options: { silent: boolean; text: string }) => Promise<void>
   /** Additional guard conditions that prevent submission (e.g. isActive, isOffline). */
   submitDisabled?: boolean
   /** When true, keep the message in the input until onSubmit resolves (useful when there's a navigation delay). Defaults to false. */
@@ -391,7 +391,7 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
     const submittedContent = dictated ? appendDictationNote(agentText) : agentText
 
     try {
-      await onSubmit(submittedContent, { silent })
+      await onSubmit(submittedContent, { silent, text: effectiveMessage })
     } catch (error) {
       console.error('Failed to submit:', error)
       if (!keepMessageUntilComplete) {

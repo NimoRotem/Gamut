@@ -33,7 +33,8 @@ vi.mock('@shared/lib/auth/config', () => ({ getCurrentUserId: () => 'owner' }))
 vi.mock('@shared/lib/services/audit-log-service', () => ({ logAuditEvent: vi.fn() }))
 vi.mock('@shared/lib/error-reporting', () => ({ captureException: vi.fn() }))
 const manager = vi.hoisted(() => ({ getConnector: vi.fn(), isIntegrationConnected: vi.fn(() => false), integrationTransport: () => null,
-  addIntegration: vi.fn(), pauseIntegration: vi.fn(), resumeIntegration: vi.fn(), removeIntegration: vi.fn(), clearSessionById: vi.fn(), integrationCreated: vi.fn() }))
+  addIntegration: vi.fn(), pauseIntegration: vi.fn(), resumeIntegration: vi.fn(), removeIntegration: vi.fn(), clearSessionById: vi.fn(), integrationCreated: vi.fn(),
+  finishWaitingSetup: vi.fn(), awaitSetup: vi.fn() }))
 vi.mock('@shared/lib/agent-integrations/agent-integration-manager', () => ({ agentIntegrationManager: manager }))
 const cleanup = vi.hoisted(() => vi.fn())
 vi.mock('@shared/lib/agent-integrations/registry', async importOriginal => {
@@ -47,12 +48,16 @@ import { InMemoryFileOps } from '@shared/lib/agent-actor/testing/in-memory-file-
 import { createInMemoryConfigOps } from '@shared/lib/agent-actor/testing/in-memory-config-ops'
 import { backgroundSettled } from '@shared/lib/background'
 import router from './agent-integrations'
+import { agents } from '@shared/lib/agent-actor'
 import { captureException } from '@shared/lib/error-reporting'
 import { createAgentIntegration, getAgentIntegration } from '@shared/lib/services/agent-integration-service'
 import { createAgentIntegrationSession, listAgentIntegrationSessions } from '@shared/lib/services/agent-integration-session-service'
 import { getLinearConfig, updateLinearConfig } from '@shared/lib/task-manager-integrations/linear/store'
 
 const app = new Hono().route('/api/agent-integrations', router)
+function stubLive(activeSessionIds: string[] = [], awaitingSessionIds: string[] = []) {
+  return vi.spyOn(agents, 'require').mockResolvedValue({ live: async () => ({ activeSessionIds, awaitingSessionIds }) } as never)
+}
 let id: string
 let files: InMemoryFileOps
 beforeEach(async () => {
@@ -170,12 +175,26 @@ describe('shared integration API', () => {
     await testDb.run(sql`UPDATE chat_integration_sessions SET provider_data = ${JSON.stringify({
       reference: { serviceUrl: 'https://service.test' }, cards: { pending: { path: '/private-file' } },
     })} WHERE id = ${rowId}`)
+    stubLive()
     auth.role = 'viewer'
     const res = await app.request(`/api/agent-integrations/${id}/sessions`)
     expect(res.status).toBe(200)
     const [row] = await res.json()
     expect(row).toMatchObject({ id: rowId, externalChatId: 'chat', sessionId: 'test-session' })
     expect(row).not.toHaveProperty('providerData')
+  })
+  it('marks each session working or awaiting input from the agent\'s live state', async () => {
+    await createAgentIntegrationSession({ integrationId: id, externalChatId: 'a', sessionId: 'working' })
+    await createAgentIntegrationSession({ integrationId: id, externalChatId: 'b', sessionId: 'awaiting' })
+    await createAgentIntegrationSession({ integrationId: id, externalChatId: 'c', sessionId: 'idle' })
+    const require = stubLive(['working', 'awaiting', 'unrelated'], ['awaiting'])
+    auth.role = 'viewer'
+    const rows: { sessionId: string; isActive: boolean; isAwaitingInput: boolean }[] =
+      await (await app.request(`/api/agent-integrations/${id}/sessions`)).json()
+    expect(Object.fromEntries(rows.map((r) => [r.sessionId, [r.isActive, r.isAwaitingInput]]))).toEqual({
+      working: [true, false], awaiting: [true, true], idle: [false, false],
+    })
+    expect(require).toHaveBeenCalledWith('agent')
   })
   it('lists all providers and serves a credential-free common detail contract', async () => {
     await createAgentIntegration({ agentSlug: 'agent', provider: 'telegram', config: { botToken: 'telegram-secret' } })
@@ -217,7 +236,7 @@ describe('shared integration API', () => {
     expect(cleanup).toHaveBeenCalledWith(expect.objectContaining({ id, provider: 'linear' }))
     expect(await getAgentIntegration(id)).toBeNull()
   })
-  it('records denied OAuth and exposes reconnect needed in the shared detail and list APIs', async () => {
+  it('records denied OAuth on a first setup as unfinished in the list, with the failure kept for the dialog', async () => {
     const start = await app.request(`/api/agent-integrations/${id}/authorize`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
     expect(start.status).toBe(200)
     const { url } = await start.json()
@@ -225,9 +244,9 @@ describe('shared integration API', () => {
     const cancelled = await app.request(`/api/agent-integrations/linear/callback?state=${state}&error=access_denied`)
     expect(cancelled.status).toBe(400)
     const detail = await (await app.request(`/api/agent-integrations/${id}`)).json()
-    expect(detail).toMatchObject({ reconnectRequired: true, hasCredentials: false, linear: { authorizationState: 'reconnect_needed' } })
+    expect(detail).toMatchObject({ reconnectRequired: false, hasCredentials: false, linear: { authorizationState: 'reconnect_needed' } })
     const rows = await (await app.request('/api/agent-integrations/agents/agent')).json()
-    expect(rows[0].reconnectRequired).toBe(true)
+    expect(rows[0].reconnectRequired).toBe(false)
     const retry = await app.request(`/api/agent-integrations/${id}/authorize`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
     expect(retry.status).toBe(200)
     expect((await retry.json()).url).not.toBe(url)
@@ -264,6 +283,20 @@ describe('shared integration API', () => {
     expect(captureException).not.toHaveBeenCalled()
     expect(manager.resumeIntegration).not.toHaveBeenCalled()
     expect(fetch).toHaveBeenCalledTimes(failure === 'rejected-code' ? 1 : 0)
+  })
+
+  it('checks a waiting setup now for whoever manages it, without reporting a provider outage', async () => {
+    const check = () => app.request(`/api/agent-integrations/${id}/finish-setup`, { method: 'POST' })
+    auth.role = 'user'
+    expect((await check()).status).toBe(403)
+    auth.role = 'owner'
+    const response = await check()
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ id, provider: 'linear' })
+    expect(manager.finishWaitingSetup).toHaveBeenCalledWith(id)
+    manager.finishWaitingSetup.mockRejectedValueOnce(new Error('GitHub request failed (503)'))
+    expect((await check()).status).toBe(502)
+    expect(captureException).not.toHaveBeenCalled()
   })
 
   it('keeps successful authorization when the initial connection fails transiently', async () => {

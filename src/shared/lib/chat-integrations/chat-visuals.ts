@@ -19,8 +19,9 @@ type Draw = (agentSlug: string, deadline?: number) => Promise<{ data: Buffer; fi
 
 /** A kind of visual the app draws and a chat shows as an image. */
 interface ChatVisual {
-  /** This kind's visuals in one settled block, given the block's placed tokens, each with how to draw it. */
-  match(tokens: PlacedToken[]): Array<{ start: number; end: number; draw: Draw }>
+  /** This kind's visuals in one settled block, given the block's placed tokens, each with how to draw it.
+   * An `after` visual is cut from its text and sent once the block's text is out. */
+  match(tokens: PlacedToken[]): Array<{ start: number; end: number; draw: Draw; after?: boolean }>
 }
 
 /** A visual with no image for an expected reason (a missing file, a refused source): its source goes out unreported. */
@@ -35,6 +36,8 @@ export interface VisualSegment {
   kind: 'visual'
   source: string
   draw: Draw
+  /** A list's thumbnail, sent after the list's text. */
+  after?: boolean
 }
 
 export type ChatSegment = { kind: 'text'; source: string } | VisualSegment
@@ -90,6 +93,21 @@ function imageRange(image: PlacedToken, placed: PlacedToken[]): PlacedToken | nu
   return placed.find(({ token }) => token === cut) ?? null
 }
 
+/** A picture among those opening a top-level list item, which the app draws as the item's thumbnails. Cut out, the list stays valid. */
+function thumbnailRange(image: PlacedToken): boolean {
+  const [list, item, line, ...deeper] = image.parents
+  if (!list || !isList(list) || item?.type !== 'list_item' || deeper.length || !line || !('tokens' in line) || !line.tokens) return false
+  const content = line.tokens.filter((token) => token.type !== 'text' || token.raw.trim())
+  const at = content.indexOf(image.token)
+  // An item that is only pictures would leave an empty bullet.
+  return at >= 0 && content.slice(0, at).every(({ type }) => type === 'image') && content.some(({ type }) => type !== 'image')
+}
+
+/** The segments as markdown again, a thumbnail back as a picture after its list. */
+export function segmentsSource(list: ChatSegment[]): string {
+  return list.map((segment) => (segment.kind === 'visual' && segment.after ? `\n\n${segment.source}` : segment.source)).join('')
+}
+
 /** The workspace path of an image the app draws inline (`createMarkdownUrlTransform`): an absolute `/workspace` or `file:///workspace` path. */
 function workspaceImagePath(url: string): string | null {
   const path = localFilePath(url)
@@ -110,8 +128,11 @@ const image: ChatVisual = {
     const { token } = placed
     if (!isImage(token)) return []
     const path = workspaceImagePath(token.href)
-    const range = path ? imageRange(placed, tokens) : null
-    return path && range ? [{ start: range.start, end: range.end, draw: (agentSlug: string) => workspaceImage(agentSlug, path, token.text) }] : []
+    if (!path) return []
+    const draw = (agentSlug: string) => workspaceImage(agentSlug, path, token.text)
+    if (thumbnailRange(placed)) return [{ start: placed.start, end: placed.end, draw, after: true }]
+    const range = imageRange(placed, tokens)
+    return range ? [{ start: range.start, end: range.end, draw }] : []
   }),
 }
 
@@ -161,27 +182,62 @@ const CHAT_VISUALS: ChatVisual[] = [image, fence('mermaid', ['mermaid']), fence(
 
 /**
  * Agent markdown as ordered text and visual segments, and the tail left unsplit.
- * The sources and the tail concatenate back to `text` exactly. With `settledOnly`,
- * the block still streaming stays in the tail, as the app leaves it unrendered.
+ * The sources and the tail concatenate back to `text`, except that a list's thumbnails
+ * follow the list's text. With `settledOnly`, the block still streaming stays in the tail,
+ * as the app leaves it unrendered, and so does a list with thumbnails a later block may continue.
  */
 export function segments(text: string, { settledOnly }: { settledOnly: boolean }): { segments: ChatSegment[]; tail: string } {
   const split = splitStreamingMarkdown(text)
-  const blocks = settledOnly ? split.settled : [...split.settled, split.tail]
+  const content = (tokens: Token[]) => tokens.filter(({ type }) => type !== 'space')
+  // A loose list settles one item per block. A block the lexer takes into the list before it joins that list's block.
+  const blocks: Array<{ start: number; end: number; tokens: Token[] }> = []
+  for (const source of settledOnly ? split.settled : [...split.settled, split.tail]) {
+    const prev = blocks.at(-1)
+    const start = text.indexOf(source, prev?.end ?? 0)
+    const end = start + source.length
+    if (prev && content(prev.tokens).at(-1)?.type === 'list') {
+      const joined = chatMarked.lexer(text.slice(prev.start, end))
+      if (content(joined).length === content(prev.tokens).length) {
+        Object.assign(prev, { end, tokens: joined })
+        continue
+      }
+    }
+    blocks.push({ start, end, tokens: chatMarked.lexer(source) })
+  }
   const result: ChatSegment[] = []
+  // One message per stretch of text, also around a thumbnail cut from it.
+  const pushText = (source: string) => {
+    const last = result.at(-1)
+    if (last?.kind === 'text') last.source += source
+    else if (source) result.push({ kind: 'text', source })
+  }
   let cut = 0
-  let searchFrom = 0
-  for (const block of blocks) {
-    const blockStart = text.indexOf(block, searchFrom)
-    searchFrom = blockStart + block.length
-    const tokens = place(block, chatMarked.lexer(block))
-    const found = CHAT_VISUALS.flatMap((visual) => visual.match(tokens)).sort((a, b) => a.start - b.start)
-    for (const { start, end, draw } of found) {
-      if (blockStart + start > cut) result.push({ kind: 'text', source: text.slice(cut, blockStart + start) })
-      result.push({ kind: 'visual', source: block.slice(start, end), draw })
+  let held: number | undefined
+  for (const [index, { start: blockStart, end: blockEnd, tokens }] of blocks.entries()) {
+    const block = text.slice(blockStart, blockEnd)
+    const found = CHAT_VISUALS.flatMap((visual) => visual.match(place(block, tokens))).sort((a, b) => a.start - b.start)
+    // A list may still grow by the next block: its thumbnails wait to follow all of it.
+    if (settledOnly && index === blocks.length - 1 && found.some(({ after }) => after) && content(tokens).at(-1)?.type === 'list') {
+      held = blockStart
+      break
+    }
+    const after: VisualSegment[] = []
+    for (const visual of found) {
+      pushText(text.slice(cut, blockStart + visual.start))
+      // A thumbnail takes the spaces after it: a wider item indent would un-nest the item's sub-items.
+      const end = visual.after ? visual.end + /^[ \t]*/.exec(block.slice(visual.end))![0].length : visual.end
+      const segment: VisualSegment = { kind: 'visual', source: block.slice(visual.start, end), draw: visual.draw, ...(visual.after && { after: true }) }
+      if (visual.after) after.push(segment)
+      else result.push(segment)
       cut = blockStart + end
     }
+    if (after.length) {
+      pushText(text.slice(cut, blockEnd))
+      result.push(...after)
+      cut = blockEnd
+    }
   }
-  const end = settledOnly && split.tail ? text.indexOf(split.tail, searchFrom) : text.length
-  if (end > cut) result.push({ kind: 'text', source: text.slice(cut, end) })
+  const end = held ?? (settledOnly && split.tail ? text.indexOf(split.tail, blocks.at(-1)?.end ?? 0) : text.length)
+  pushText(text.slice(cut, end))
   return { segments: result, tail: text.slice(end) }
 }

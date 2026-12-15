@@ -10,12 +10,18 @@ import { useAgents, type ApiAgent } from '@renderer/hooks/use-agents'
 import { useNewSessionComposer } from '@renderer/hooks/use-new-session-composer'
 import { AttachmentPreview } from '@renderer/components/messages/attachment-preview'
 import { findCatalogModel } from '@renderer/components/messages/composer-options'
+import { autoModelLabel } from '@renderer/components/messages/auto-model-label'
+import { AutoSelected } from '@renderer/components/ui/auto-selected'
+import { useExperiment } from '@renderer/hooks/use-experiment'
+import { useRefreshUserSettings } from '@renderer/hooks/use-user-settings'
+import { useModelSettings } from '@renderer/hooks/use-settings'
 import { VoiceInputButton, VoiceInputError } from '@renderer/components/ui/voice-input-button'
 import { useIsVoiceConfigured } from '@renderer/hooks/use-voice-input'
 import { UploadError } from '@renderer/components/ui/upload-error'
 import { MountChoiceDialog } from '@renderer/components/ui/mount-choice-dialog'
 import { toast } from 'sonner'
 import { AgentMenu, AttachMenu, ModelEffortMenu } from './quick-dispatch-menus'
+import { useDispatchAgent, useDispatchSuggestion } from './use-dispatch-agent'
 import { launcherHasGlass } from './launcher-glass'
 import { QUICK_DISPATCH_GLASS_RADIUS } from '@shared/lib/quick-dispatch-glass'
 import { EFFORT_LABELS } from '@renderer/components/messages/effort-slider'
@@ -32,6 +38,9 @@ type OpenMenu = 'agent' | 'model' | 'attach' | null
 // Window ≈ input + footer + this ≈ 450px, which fits below the launcher's
 // top anchor on any common display.
 const MENU_MAX_HEIGHT = 300
+
+/** On Liquid Glass the triggers are capsules, and the running outline follows them. */
+const CAPSULE_OUTLINE = '[--deciding-outline-radius:16.5px]'
 
 function activityTime(a: ApiAgent): number {
   return a.lastActivityAt ? new Date(a.lastActivityAt).getTime() : 0
@@ -95,17 +104,16 @@ function TriggerButton({
 export function QuickDispatch() {
   const { data: agents } = useAgents()
   const agentList = useMemo(() => (Array.isArray(agents) ? agents : []), [agents])
-  const [selectedSlug, setSelectedSlug] = useState<string | undefined>(undefined)
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null)
   // Whether a file is being dragged over the window (drives the drop overlay).
   const [dropActive, setDropActive] = useState(false)
 
   // Default to the most-recently-active agent once the list loads.
-  useEffect(() => {
-    if (selectedSlug || agentList.length === 0) return
-    const mostRecent = [...agentList].sort((a, b) => activityTime(b) - activityTime(a))[0]
-    setSelectedSlug(mostRecent?.slug)
-  }, [agentList, selectedSlug])
+  const mostRecent = useMemo(() => [...agentList].sort((a, b) => activityTime(b) - activityTime(a))[0]?.slug, [agentList])
+  const dispatchAgent = useDispatchAgent(mostRecent)
+  const selectedSlug = dispatchAgent.slug
+  // The composer is set up for an agent before its text can suggest one, so what the suggestion says arrives a render later.
+  const [agentPending, setAgentPending] = useState(false)
 
   const selectedAgent = agentList.find((a) => a.slug === selectedSlug)
   const agentSlug = selectedSlug ?? ''
@@ -134,9 +142,12 @@ export function QuickDispatch() {
     draftKey: 'quick-dispatch',
     computerUse,
     surface: 'quick_dispatch',
+    autoModel: useExperiment('auto-model'),
+    agentPending,
     // Re-adopt defaults when the selected agent changes, then lock them while typing.
     waitForAgentDefaults: true,
     onSessionCreated: ({ agentSlug: dispatchedSlug, session }) => {
+      dispatchAgent.dispatched(dispatchedSlug)
       // Hide the launcher and raise the main window on the new session.
       window.electronAPI?.quickDispatchDispatched?.({ agentSlug: dispatchedSlug, sessionId: session.id })
     },
@@ -147,25 +158,46 @@ export function QuickDispatch() {
     },
   })
 
+  const decisionModelConfigured = useModelSettings().data?.decisionModelConfigured !== false
+  const suggestion = useDispatchSuggestion(dispatchAgent, {
+    message: composer.message,
+    enabled: useExperiment('dispatch-auto-agent') && decisionModelConfigured
+      // Not under the pointer of someone choosing one, nor while a message is on its way.
+      && openMenu !== 'agent' && !isDisabled
+      // Text that may hold a password waits for the person to say what to do with it.
+      && composer.potentialSecrets.length === 0,
+    hasAttachments: composer.attachments.length > 0,
+    agentSlugs: useMemo(() => agentList.map((a) => a.slug), [agentList]),
+  })
+  useEffect(() => setAgentPending(suggestion.pending), [suggestion.pending])
+
   const selectedModel =
     findCatalogModel(composerOptions.model, composerOptions.catalog) ??
     findCatalogModel(composerOptions.defaultModel, composerOptions.catalog) ??
     composerOptions.catalog[0]
   const speedLabel: string | undefined = composerOptions.speed !== 'normal' ? SPEED_LABELS[composerOptions.speed] : undefined
+  const { label: modelLabel, picked: autoPicked } = autoModelLabel(composerOptions.auto, selectedModel?.label)
   const modelDetail = `${EFFORT_LABELS[composerOptions.effort]}${speedLabel ? ` · ${speedLabel}` : ''}`
 
   // Refocus + select the input each time the launcher is re-shown (autoFocus
-  // only fires on the first mount; the window is hidden, not destroyed).
+  // only fires on the first mount; the window is hidden, not destroyed). An
+  // experiment switched in the main window since is not known here: read again.
+  const refreshUserSettings = useRefreshUserSettings()
+  const messageRef = useRef(composer.message)
+  messageRef.current = composer.message
+  const agentShown = dispatchAgent.shown
   useEffect(() => {
     const unsub = window.electronAPI?.onQuickDispatchShown?.(() => {
       setOpenMenu(null)
+      refreshUserSettings()
+      agentShown(messageRef.current)
       const el = editorRef.current
       if (el) {
         selectAllMarkdownComposer(el)
       }
     })
     return () => unsub?.()
-  }, [])
+  }, [refreshUserSettings, agentShown])
 
   // Second global-shortcut press while the launcher is already open toggles
   // dictation (main sends `toggle-dictation` instead of hiding). Refs keep the
@@ -173,8 +205,6 @@ export function QuickDispatch() {
   const voiceConfigured = useIsVoiceConfigured()
   const voiceRef = useRef(composer.voiceInput)
   voiceRef.current = composer.voiceInput
-  const messageRef = useRef(composer.message)
-  messageRef.current = composer.message
   const voiceConfiguredRef = useRef(voiceConfigured)
   voiceConfiguredRef.current = voiceConfigured
   useEffect(() => {
@@ -483,11 +513,18 @@ export function QuickDispatch() {
         {/* Footer toolbar. The pickers are inline menus (below) rather than
             popovers, so the window grows to fit them. */}
         <div className="flex items-center gap-1 px-3 py-2">
-          <TriggerButton active={openMenu === 'agent'} onClick={() => toggleMenu('agent')} testId="quick-dispatch-agent-trigger">
-            <AtSign className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">{selectedAgent?.name ?? 'Select agent'}</span>
-            <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-          </TriggerButton>
+          <AutoSelected
+            deciding={suggestion.deciding}
+            selected={dispatchAgent.autoSelected}
+            className={cn('min-w-0', glass && CAPSULE_OUTLINE)}
+            tagTestId="quick-dispatch-agent-auto-selected"
+          >
+            <TriggerButton active={openMenu === 'agent'} onClick={() => toggleMenu('agent')} testId="quick-dispatch-agent-trigger">
+              <AtSign className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{selectedAgent?.name ?? 'Select agent'}</span>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            </TriggerButton>
+          </AutoSelected>
           <TriggerButton active={openMenu === 'attach'} onClick={() => toggleMenu('attach')} testId="quick-dispatch-attach-trigger">
             <Paperclip className="h-3.5 w-3.5 shrink-0" />
           </TriggerButton>
@@ -521,20 +558,27 @@ export function QuickDispatch() {
               </Tooltip>
             </TooltipProvider>
           )}
-          <ModelTooltip line={selectedModel ? `${selectedModel.label} · ${modelDetail}` : undefined} connection={composerOptions.connections?.find(c => c.id === composerOptions.llmProviderId)}>
-            {/* TriggerButton does not forward a ref, so the tooltip anchors to this wrapper. */}
-            <span className="inline-flex min-w-0">
-              <TriggerButton active={openMenu === 'model'} onClick={() => toggleMenu('model')} testId="composer-options-trigger">
-                <span className="truncate">
-                  {selectedModel?.label}
-                  <span className="text-muted-foreground">
-                    {selectedModel?.label ? ' · ' : ''}{modelDetail}
+          <AutoSelected
+            deciding={!!composerOptions.auto?.selected && !!composerOptions.auto.deciding}
+            selected={autoPicked}
+            className={cn('min-w-0', glass && CAPSULE_OUTLINE)}
+            tagTestId="composer-model-auto-selected"
+          >
+            <ModelTooltip line={modelLabel ? `${modelLabel} · ${modelDetail}` : undefined} connection={composerOptions.connections?.find(c => c.id === composerOptions.llmProviderId)}>
+              {/* TriggerButton does not forward a ref, so the tooltip anchors to this wrapper. */}
+              <span className="inline-flex min-w-0">
+                <TriggerButton active={openMenu === 'model'} onClick={() => toggleMenu('model')} testId="composer-options-trigger">
+                  <span className="truncate">
+                    {modelLabel}
+                    <span className="text-muted-foreground">
+                      {modelLabel ? ' · ' : ''}{modelDetail}
+                    </span>
                   </span>
-                </span>
-                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-              </TriggerButton>
-            </span>
-          </ModelTooltip>
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                </TriggerButton>
+              </span>
+            </ModelTooltip>
+          </AutoSelected>
           <div className="ml-auto flex items-center gap-2">
             <span className="inline-flex">
               <VoiceInputButton voiceInput={composer.voiceInput} message={composer.message} disabled={isDisabled} glass={glass} onSend={() => { if (composer.canSubmit) void composer.handleSubmit({ preventDefault() {} }) }} />
@@ -563,7 +607,7 @@ export function QuickDispatch() {
                 selectedSlug={selectedSlug}
                 maxHeight={MENU_MAX_HEIGHT}
                 onSelect={(slug) => {
-                  setSelectedSlug(slug)
+                  dispatchAgent.choose(slug)
                   setOpenMenu(null)
                 }}
               />

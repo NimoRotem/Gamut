@@ -118,6 +118,15 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 0))
 const reviewRequest = { type: 'question_request', toolUseId: 'review:req-1', questions: [{ question: 'Allow?' }] } as never
 
 describe('IMessageConnector through webhooks', () => {
+  it('forwards the group context when the gateway did not supply a sender', async () => {
+    const instance = await connectWebhooks()
+
+    await deliver(messageEvent('evt_1', 'msg_1', { chatName: 'Project group', from: undefined }))
+
+    expect(inputs).toEqual([expect.objectContaining({ payload: expect.objectContaining({ chatName: 'Project group', userId: '' }) })])
+    await instance.disconnect()
+  })
+
   it('receives through the relay and sends over HTTP, with no socket', async () => {
     const instance = await connectWebhooks()
 

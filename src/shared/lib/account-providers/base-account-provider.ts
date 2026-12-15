@@ -10,7 +10,7 @@ export interface InitiateConnectionResult {
 
 export interface ProviderConnection {
   id: string
-  status: 'ACTIVE' | 'INITIATED' | 'INITIALIZING' | 'FAILED' | 'EXPIRED' | 'INACTIVE'
+  status: 'ACTIVE' | 'INITIATED' | 'INITIALIZING' | 'FAILED' | 'EXPIRED' | 'INACTIVE' | 'REVOKED'
   /** The account's name as the provider knows it, when it has one. */
   displayName?: string
 }

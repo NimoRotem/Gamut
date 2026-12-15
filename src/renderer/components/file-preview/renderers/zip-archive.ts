@@ -1,4 +1,5 @@
 import { Inflate } from 'fflate'
+import { concat, readWithin } from '@renderer/lib/download'
 import { MAX_ZIP_BYTES } from '@renderer/lib/file-types'
 
 /** The most entries a listing reads, and the longest name, so a crafted directory cannot stall the drawer. */
@@ -11,35 +12,6 @@ export type ZipEntry = { ok: true; content: Uint8Array<ArrayBuffer> } | { ok: fa
 // Each push inflates its whole slice before the counter sees it. Deflate expands at most
 // ~1000x, so a 16 KB slice bounds one step to ~16 MB.
 const SLICE = 16 * 1024
-
-/** The response body, or null once it passes `maxBytes`. Counts as it streams, since a proxied response may carry no length. */
-async function readWithin(res: Response, maxBytes: number): Promise<Uint8Array<ArrayBuffer> | null> {
-  if (!res.body) return new Uint8Array()
-  const reader = res.body.getReader()
-  const chunks: Uint8Array[] = []
-  let size = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    size += value.byteLength
-    if (size > maxBytes) {
-      await reader.cancel()
-      return null
-    }
-    chunks.push(value)
-  }
-  return concat(chunks, size)
-}
-
-function concat(chunks: Uint8Array[], size: number): Uint8Array<ArrayBuffer> {
-  const out = new Uint8Array(size)
-  let offset = 0
-  for (const chunk of chunks) {
-    out.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return out
-}
 
 /** The zip's bytes, or null past the limit. */
 export async function downloadZip(url: string, signal?: AbortSignal, maxBytes = MAX_ZIP_BYTES): Promise<Uint8Array<ArrayBuffer> | null> {

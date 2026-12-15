@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowRight, Loader2, Pencil, X } from 'lucide-react'
 import { Button } from '@renderer/components/ui/button'
 import { CreateAgentForm, type CreateAgentFormProps } from '@renderer/components/agents/create-agent-form'
@@ -268,6 +268,7 @@ interface CreateAgentChromeProps {
  * X, a content column, and a bottom row as wide as it.
  */
 export function CreateAgentChrome({ children, footer, onClose, cornerActions, width = AGENT_STEP_MAX_WIDTH, 'data-testid': testId }: CreateAgentChromeProps) {
+  useEscapeToClose(onClose)
   return (
     <div className="flex h-svh bg-background overflow-hidden" data-testid={testId}>
       {isElectron() && <div className="absolute top-0 left-0 right-0 h-12 app-drag-region z-10" />}
@@ -302,6 +303,28 @@ export function CreateAgentChrome({ children, footer, onClose, cornerActions, wi
       </div>
     </div>
   )
+}
+
+/**
+ * Esc does what the X does, wherever there is an X (the onboarding wizard has
+ * none, so Esc can't drop someone out of setup). An open popover, menu or
+ * dialog takes Esc first, to close itself, as does an IME composing text.
+ */
+function useEscapeToClose(onClose: (() => void) | undefined) {
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+  const enabled = !!onClose
+  useEffect(() => {
+    if (!enabled) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      if (document.querySelector('[data-radix-popper-content-wrapper], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return
+      event.preventDefault()
+      onCloseRef.current?.()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [enabled])
 }
 
 /**

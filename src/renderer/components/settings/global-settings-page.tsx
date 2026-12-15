@@ -26,6 +26,7 @@ const NewIntegrationButton = lazyRouteComponent(
 )
 const LlmTab = lazyRouteComponent(() => import('./llm-tab'), 'LlmTab')
 const UsersTab = lazyRouteComponent(() => import('./users-tab'), 'UsersTab')
+const AgentsTab = lazyRouteComponent(() => import('./agents-tab'), 'AgentsTab')
 const TeamDirectoryTab = lazyRouteComponent(() => import('./team-directory-tab'), 'TeamDirectoryTab')
 const AuthTab = lazyRouteComponent(() => import('./auth-tab'), 'AuthTab')
 const AdminTab = lazyRouteComponent(() => import('./admin-tab'), 'AdminTab')
@@ -106,6 +107,7 @@ export function GlobalSettingsPage({ onClose, onOpenWizard, initialSection, onSe
         />
       ),
     },
+    agents: { render: () => deferredTab(<AgentsTab />) },
     auth: { render: () => deferredTab(<AuthTab hideLocalAuthSections={hideLocalAuthSections} />) },
     admin: { render: () => deferredTab(<AdminTab />) },
     mobile: { render: () => deferredTab(<MobileTab />) },

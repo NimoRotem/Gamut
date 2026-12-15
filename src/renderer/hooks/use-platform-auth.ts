@@ -129,8 +129,9 @@ function useApplyPlatformDefaults() {
   return useCallback(async () => {
     await updateSettings.mutateAsync({
       llmProvider: 'platform',
+      // Only where voice was never set up: routes someone chose, Off included, stay.
       voice: {
-        sttProvider: 'platform',
+        defaultRouting: { stt: 'platform', tts: 'platform', conversation: 'platform' },
       },
     })
   }, [updateSettings])

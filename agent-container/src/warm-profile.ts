@@ -7,6 +7,7 @@ import { globalInstructionsSchema } from './global-instructions';
 import type { CreateSessionRequest } from './types';
 import { modelContextWindowsSchema, subagentModelCatalogSchema } from './subagent-model-catalog';
 import { preloadToolsetsSchema } from './preload-toolsets';
+import { sessionWebProvidersSchema } from './session-persistence-schema';
 
 /**
  * The subset of a create-session request that a pre-warmed CLI subprocess
@@ -30,8 +31,7 @@ export const warmProfileSchema = z.object({
   dashboardBuilderModel: z.string().optional(),
   subagentModels: subagentModelCatalogSchema,
   modelContextWindows: modelContextWindowsSchema,
-  webSearchProvider: z.string().optional(),
-  webFetchProvider: z.string().optional(),
+  ...sessionWebProvidersSchema.shape,
   availableIntegrationFamilies: z.array(z.string()).optional(),
   maxOutputTokens: z.number().optional(),
   maxThinkingTokens: z.number().optional(),

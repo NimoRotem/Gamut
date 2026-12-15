@@ -1,0 +1,1 @@
+ALTER TABLE `proxy_rule_versions` ADD `prompt` text;

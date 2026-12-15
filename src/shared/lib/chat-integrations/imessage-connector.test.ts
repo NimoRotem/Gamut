@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { IMessageConnector, markdownToIMessage } from './imessage-connector'
+import { IMessageConnector } from './imessage-connector'
+import { markdownToPlainText } from '../markdown-render'
 
 vi.mock('ws', () => {
   const MockWebSocket = vi.fn() as any
@@ -11,7 +12,7 @@ vi.mock('@shared/lib/error-reporting', () => ({
   captureException: vi.fn(),
 }))
 
-// ── Helpers ──────────────────────────────────────────────────────────────
+// ── Helpers ─────────────────────────────────────────────────────────────────
 
 class MockWs {
   readyState = 1 // WebSocket.OPEN
@@ -40,7 +41,7 @@ function wireUp(connector: IMessageConnector): MockWs {
   return ws
 }
 
-// ── Tests ────────────────────────────────────────────────────────────────
+// ── Tests ────────────────────────────────────────────────────────────────────
 
 describe('IMessageConnector', () => {
   // ── 1. Reaction tag parsing ────────────────────────────────────────
@@ -115,7 +116,7 @@ describe('IMessageConnector', () => {
       expect(extract('[[reaction:1️⃣]]').reactions).toEqual(['1️⃣'])
       expect(extract('[[reaction:hello🔍]]').reactions).toEqual([])
       expect(extract('[[reaction:👍👍]]').reactions).toEqual([])
-      expect(extract('[[reaction:a\u20E3]]').reactions).toEqual([])
+      expect(extract('[[reaction:a\u{20E3}]]').reactions).toEqual([])
       expect(extract('[[reaction:🇺]]').reactions).toEqual([])
     })
 
@@ -756,10 +757,10 @@ describe('IMessageConnector', () => {
     })
   })
 
-  describe('markdownToIMessage', () => {
+  describe('markdownToPlainText', () => {
     it('drops markdown syntax and styles ranges in UTF-16 offsets', () => {
       const md = '# Plan\n\nHi 👋 **Ana**, read *this*:\n\n- one\n- see [docs](https://e.com) or https://x.com\n  - nested\n\n1. a\n2. ~~b~~\n\n| A | B |\n|---|---|\n| `1` | 2 |'
-      const { text, decorations } = markdownToIMessage(md)
+      const { text, decorations } = markdownToPlainText(md)
 
       expect(text).toBe('Plan\n\nHi 👋 Ana, read this:\n\n• one\n• see docs (https://e.com) or https://x.com\n  • nested\n\n1. a\n2. b\n\nA · B\n1 · 2')
       expect(decorations.map(d => [d.type, text.slice(d.range.start, d.range.start + d.range.length)])).toEqual([
@@ -769,24 +770,24 @@ describe('IMessageConnector', () => {
 
     it('spaces a list with a blank line between items once any item runs past a phone line', () => {
       const long = 'Zuni Cafe is a classic on Market St, known for the roast chicken'
-      expect(markdownToIMessage(`- ${long}\n- Nopa`).text).toBe(`• ${long}\n\n• Nopa`)
-      expect(markdownToIMessage('- Table for 2\n- Patio').text).toBe('• Table for 2\n• Patio')
+      expect(markdownToPlainText(`- ${long}\n- Nopa`).text).toBe(`• ${long}\n\n• Nopa`)
+      expect(markdownToPlainText('- Table for 2\n- Patio').text).toBe('• Table for 2\n• Patio')
     })
 
     it('moves https links out once each and leaves no empty lines or bullets', () => {
       const md = 'See [the guide](HTTPS://a.com) and https://b.com\n\n*https://d.com*\n\nSources:\n\n1. https://c.com\n2. **Old**: http://plain.com'
-      expect(markdownToIMessage(md, { previews: true })).toEqual({
+      expect(markdownToPlainText(md, { previews: true })).toEqual({
         text: 'See the guide and \n\nSources:\n\n1. Old: http://plain.com',
         decorations: [{ type: 'bold', range: { start: 33, length: 3 } }],
         links: ['HTTPS://a.com', 'https://b.com', 'https://d.com', 'https://c.com'],
       })
-      expect(markdownToIMessage('- Sources:\n  - https://e.com\n- next', { previews: true }).text).toBe('• Sources:\n• next')
-      expect(markdownToIMessage('- **see https://e.com**', { previews: true })).toMatchObject({ text: '• see ', decorations: [{ type: 'bold', range: { start: 2, length: 4 } }] })
+      expect(markdownToPlainText('- Sources:\n  - https://e.com\n- next', { previews: true }).text).toBe('• Sources:\n• next')
+      expect(markdownToPlainText('- **see https://e.com**', { previews: true })).toMatchObject({ text: '• see ', decorations: [{ type: 'bold', range: { start: 2, length: 4 } }] })
     })
 
     it('keeps task boxes on their line, link addresses unless autolinked, image alt text, and drops link definitions', () => {
       const md = '- [x] done\n- [ ] todo\n\n0. zero\n\n- [x] loose\n\n- [ ] list\n\nMail ana@example.com, read [docs](https://e.com/docs) ![chart](https://e.com/c.png) ![](https://e.com/e.png)\n\n[d]: https://e.com'
-      expect(markdownToIMessage(md).text).toBe('• ☑ done\n• ☐ todo\n\n0. zero\n\n• ☑ loose\n• ☐ list\n\nMail ana@example.com, read docs (https://e.com/docs) chart (https://e.com/c.png) https://e.com/e.png')
+      expect(markdownToPlainText(md).text).toBe('• ☑ done\n• ☐ todo\n\n0. zero\n\n• ☑ loose\n• ☐ list\n\nMail ana@example.com, read docs (https://e.com/docs) chart (https://e.com/c.png) https://e.com/e.png')
     })
   })
 

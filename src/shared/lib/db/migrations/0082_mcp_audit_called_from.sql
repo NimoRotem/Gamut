@@ -1,0 +1,1 @@
+ALTER TABLE `mcp_audit_log` ADD `called_from` text;

@@ -1,6 +1,6 @@
 import { defineToolRenderer } from '../renderer-types'
 import { useMemo } from 'react'
-import { Mic, Sparkles, Terminal, Users } from 'lucide-react'
+import { Mic, Scale, Search, Sparkles, Terminal, Users } from 'lucide-react'
 import { ServiceIcon } from '@renderer/components/ui/service-icon'
 import { FaviconPlate, SiteFavicon } from '@renderer/components/ui/site-favicon'
 import { cn } from '@shared/lib/utils/cn'
@@ -85,6 +85,8 @@ const BUILT_IN_ICONS: Record<BuiltInService, NonNullable<ToolRenderer['icon']>> 
   replicate: Sparkles,
   apollo: Users,
   openai: Mic,
+  'openai/decisions': Scale,
+  exa: Search,
   x: brandIcon('twitter'),
 }
 

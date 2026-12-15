@@ -6,6 +6,7 @@ import { findCatalogModel, type ComposerOptionsState } from '@renderer/component
 import { EffortSection, useEffortClamp } from '@renderer/components/messages/effort-slider'
 import { SpeedSection, availableSpeeds, useSpeedClamp } from '@renderer/components/messages/speed-section'
 import { EFFORT_LEVELS } from '@shared/lib/container/types'
+import { AUTO_MODEL } from '@shared/lib/llm-provider/auto-model'
 import { FileTypeIcon } from '@renderer/components/ui/file-type-icon'
 import type { ApiAgent } from '@renderer/hooks/use-agents'
 import { readLocalFileAsFile } from '@renderer/lib/read-local-file'
@@ -96,7 +97,7 @@ export function AgentMenu({
 }
 
 export function ModelEffortMenu({ state, maxHeight }: { state: ComposerOptionsState; maxHeight: number }) {
-  const { effort, setEffort, speed, setSpeed, model, setModel, catalog, defaultModel, webProvider } = state
+  const { effort, setEffort, speed, setSpeed, model, setModel, auto, catalog, defaultModel, webProvider } = state
   const selected =
     findCatalogModel(model, catalog) ?? findCatalogModel(defaultModel, catalog) ?? catalog[0]
   const efforts = EFFORT_LEVELS.filter((l) => (selected ? selected.supportedEfforts.includes(l) : true))
@@ -116,10 +117,15 @@ export function ModelEffortMenu({ state, maxHeight }: { state: ComposerOptionsSt
     // the pinned effort section; `min-h-0` lets the list actually shrink to scroll.
     <div className="flex flex-col" style={{ maxHeight }}>
       <div className="min-h-0 flex-1 overflow-y-auto px-1 pt-2">
-        {/* webProvider silences the web-tools warning when a configured host
-            vendor already makes web tools work on any model — without it this
-            picker contradicted the composer's. */}
-        <ModelFamilyList catalog={catalog} value={model} onPick={setModel} webProvider={webProvider} modelLock={state.modelLock} />
+        <ModelFamilyList
+          catalog={catalog}
+          value={model}
+          onPick={setModel}
+          webProvider={webProvider}
+          webFetchMode={state.webFetchMode}
+          modelLock={state.modelLock}
+          auto={auto?.offered ? { selected: auto.selected, ready: auto.ready, onPick: () => setModel(AUTO_MODEL) } : undefined}
+        />
       </div>
       <div className="shrink-0 px-1 pb-1 pt-2">
         <EffortSection levels={efforts} value={effort} onChange={setEffort} />

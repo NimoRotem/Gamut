@@ -1,5 +1,6 @@
 import { ProviderSelect } from './provider-select'
 import { resolveSelection, type ConnectionInfo, type ModelSelection } from '@shared/lib/llm-provider/connection-schema'
+import { AUTO_MODEL, AUTO_MODEL_TIERS, autoModelNames, offersAutoModel } from '@shared/lib/llm-provider/auto-model'
 import { memo, useContext, useMemo, type ReactNode } from 'react'
 import { Check, Lock, RotateCcw, Settings } from 'lucide-react'
 import { cn } from '@shared/lib/utils'
@@ -9,17 +10,19 @@ import { Separator } from '@renderer/components/ui/separator'
 import { useModelSettings } from '@renderer/hooks/use-settings'
 import { DialogContext } from '@renderer/context/dialog-context'
 import { useUser } from '@renderer/context/user-context'
-import { ModelFamilyList, findCatalogModel, familyDisplayName, type ModelLock } from '@renderer/components/messages/model-family-list'
+import { ModelFamilyList, findCatalogModel, familyDisplayName, type AutoModelRow, type ModelLock } from '@renderer/components/messages/model-family-list'
 import { useModelLock } from '@renderer/hooks/use-model-lock'
 import { EFFORT_LABELS, EffortSection, useEffortClamp } from '@renderer/components/messages/effort-slider'
 import { SPEED_LABELS, SpeedSection, availableSpeeds, useSpeedClamp } from '@renderer/components/messages/speed-section'
 import { ModelTooltip } from '@renderer/components/messages/model-tooltip'
-import { EFFORT_LEVELS, type EffortLevel, type SpeedLevel } from '@shared/lib/container/types'
-import type { LlmProviderId } from '@shared/lib/config/settings'
+import { EFFORT_LEVELS, SPEED_LEVELS, type EffortLevel, type SpeedLevel } from '@shared/lib/container/types'
+import type { LlmProviderId, WebFetchMode } from '@shared/lib/config/settings'
 import type { ModelDefinition } from '@shared/lib/llm-provider'
 
-interface SettingsModelSelectProps extends Omit<ModelPickerPopoverProps, 'catalog' | 'onPick' | 'webProvider' | 'header' | 'connection' | 'emptyLabel' | 'modelLock'> {
+interface SettingsModelSelectProps extends Omit<ModelPickerPopoverProps, 'catalog' | 'onPick' | 'webProvider' | 'webFetchMode' | 'header' | 'connection' | 'emptyLabel' | 'modelLock' | 'auto' | 'autoTierModels'> {
   agentSlug?: string
+  /** Offer Auto: for the defaults new chats start from, with the experiment on. Otherwise a saved Auto shows as the model it runs on. */
+  offerAuto?: boolean
   llmProviderId?: string | null
   globalOnly?: boolean
   directApiOnly?: boolean
@@ -34,6 +37,7 @@ interface ModelPickerPopoverProps {
   /** Receives a concrete id, a bare family alias, or '' for the empty row. */
   onPick: (model: string) => void
   webProvider?: string
+  webFetchMode?: WebFetchMode
   /** Rendered above the model list (e.g. a connection switcher). */
   header?: ReactNode
   /** The connection the selection runs on, named in the trigger's tooltip. */
@@ -42,6 +46,10 @@ interface ModelPickerPopoverProps {
   emptyLabel?: string
   /** Model restrictions supplied by the selected connection's provider. */
   modelLock?: ModelLock
+  /** Offer Auto above the models; `model` is then the one it falls back to. */
+  auto?: AutoModelRow
+  /** The models a saved Auto picks from. Effort and speed are offered if any of them has them, and are never snapped to one. */
+  autoTierModels?: ModelDefinition[]
   /** Show the effort picker alongside the model. Off by default for model-only knobs. */
   includeEffort?: boolean
   effort?: EffortLevel
@@ -101,6 +109,7 @@ function SettingsModelSelectImpl({
   directApiOnly,
   onSelectionChange,
   onModelChange,
+  offerAuto = false,
   ...pickerProps
 }: SettingsModelSelectProps) {
   // Picker-safe endpoint — this select also serves non-admin surfaces (the
@@ -113,11 +122,20 @@ function SettingsModelSelectImpl({
     ?? resolveSelection(connections?.defaultSelection, choices)
   const selectedConnection = choices.find(c => c.id === selected?.llmProviderId)
     ?? (directApiOnly || (!connections?.defaultSelection && choices.length === 1) ? choices[0] : undefined)
-  const selectedModel = onSelectionChange && choices.length > 0 ? selected?.model : model
+  // A picker of a model on its own (the browser's) shows that, whatever the app default is.
+  const savedModel = onSelectionChange && choices.length > 0 ? selected?.model : model
+  const holdsAuto = savedModel === AUTO_MODEL
+  const autoSelected = offerAuto && holdsAuto
+  const autoModels = selectedConnection?.autoModels
+  const selectedModel = holdsAuto ? autoModels && autoModelNames(autoModels, null)[0] : savedModel
   const activeProvider = (settings?.llmProvider ?? 'anthropic') as LlmProviderId
   const catalog = useMemo(
     () => onSelectionChange && selectedConnection ? selectedConnection.catalog : directApiOnly && connections?.connections.length ? [] : settings?.llmProviderStatus?.find((p) => p.id === activeProvider)?.catalog ?? [],
     [settings, activeProvider, selectedConnection, onSelectionChange, directApiOnly, connections?.connections.length],
+  )
+  const autoTierModels = useMemo(
+    () => holdsAuto && autoModels ? AUTO_MODEL_TIERS.flatMap(tier => findCatalogModel(autoModels[tier] ?? undefined, catalog) ?? []) : undefined,
+    [holdsAuto, autoModels, catalog],
   )
   const availabilityConnection = onSelectionChange
     ? selectedConnection
@@ -131,11 +149,22 @@ function SettingsModelSelectImpl({
       model={selectedModel}
       onPick={m => onSelectionChange && selectedConnection ? onSelectionChange({ llmProviderId: selectedConnection.id, model: m }) : onModelChange(m)}
       webProvider={settings?.webProvider}
+      webFetchMode={settings?.webFetchMode}
       modelLock={modelLock}
+      auto={offerAuto && onSelectionChange && selectedConnection && (autoSelected || offersAutoModel(selectedConnection))
+        ? {
+            selected: autoSelected,
+            ready: settings?.decisionModelConfigured !== false,
+            onPick: () => onSelectionChange({ llmProviderId: selectedConnection.id, model: AUTO_MODEL }),
+          }
+        : undefined}
+      autoTierModels={autoTierModels}
       connection={onSelectionChange ? selectedConnection : undefined}
       header={onSelectionChange && <ProviderSelect connections={providers} value={selectedConnection?.id} directApiOnly={directApiOnly} disabled={pickerProps.disabled} onChange={id => {
         const next = choices.find(c => c.id === id)
-        if (next?.defaultModel) onSelectionChange({ llmProviderId: next.id, model: next.defaultModel })
+        // Auto stays Auto on another account that has models for it.
+        const nextModel = autoSelected && offersAutoModel(next) ? AUTO_MODEL : next?.defaultModel
+        if (next && nextModel) onSelectionChange({ llmProviderId: next.id, model: nextModel })
       }} />}
     />
   )
@@ -147,6 +176,7 @@ export function ModelPickerPopover({
   model,
   onPick,
   webProvider,
+  webFetchMode,
   header,
   connection,
   emptyLabel,
@@ -162,6 +192,8 @@ export function ModelPickerPopover({
   triggerClassName,
   appDefault,
   modelLock,
+  auto,
+  autoTierModels,
 }: ModelPickerPopoverProps) {
   // Resolve the current selection for the trigger label.
   const resolved = findCatalogModel(model, catalog)
@@ -172,16 +204,21 @@ export function ModelPickerPopover({
   const isLatestSelected = !!resolved?.isLatest && model !== resolved.id
   const selectedFamily = resolved?.family
 
-  useEffortClamp(includeEffort ? resolved : undefined, effort, onEffortChange)
-  useSpeedClamp(includeSpeed ? resolved : undefined, speed, onSpeedChange)
+  // Auto's pick is fitted to each run instead: a snap here would save the fallback model's limits over the person's choice.
+  const clampTo = autoTierModels ? undefined : resolved
+  useEffortClamp(includeEffort ? clampTo : undefined, effort, onEffortChange)
+  useSpeedClamp(includeSpeed ? clampTo : undefined, speed, onSpeedChange)
 
   const visibleEfforts = EFFORT_LEVELS.filter((level) =>
-    resolved ? resolved.supportedEfforts.includes(level) : true
+    autoTierModels ? autoTierModels.some((m) => m.supportedEfforts.includes(level)) : resolved ? resolved.supportedEfforts.includes(level) : true
   )
-  const visibleSpeeds = availableSpeeds(resolved)
+  const visibleSpeeds = autoTierModels
+    ? SPEED_LEVELS.filter((level) => autoTierModels.some((m) => availableSpeeds(m).includes(level)))
+    : availableSpeeds(resolved)
 
   let triggerLabel: string | undefined
-  if (isLatestSelected && selectedFamily) triggerLabel = `${familyDisplayName(selectedFamily)} · latest`
+  if (auto?.selected) triggerLabel = 'Auto'
+  else if (isLatestSelected && selectedFamily) triggerLabel = `${familyDisplayName(selectedFamily)} · latest`
   else if (resolved?.family) triggerLabel = `${resolved.label} · pinned`
   else if (resolved) triggerLabel = resolved.label
   else if (emptyLabel !== undefined && !model) triggerLabel = emptyLabel
@@ -192,7 +229,7 @@ export function ModelPickerPopover({
     // effort get set in one visit and the popover closes on outside click /
     // Escape / trigger toggle — so Radix owns the open state.
     <Popover>
-      <ModelTooltip line={resolved && triggerLabel ? `${triggerLabel}${isLatestSelected ? ` (${resolved.label})` : ''}${detail}${lockedReason ? ` · ${lockedReason}` : ''}` : undefined} connection={connection}>
+      <ModelTooltip line={resolved && triggerLabel ? `${triggerLabel}${auto?.selected ? ` (otherwise ${resolved.label})` : isLatestSelected ? ` (${resolved.label})` : ''}${detail}${lockedReason ? ` · ${lockedReason}` : ''}` : undefined} connection={connection}>
         <PopoverTrigger asChild>
           <PickerTrigger
             type="button"
@@ -247,7 +284,9 @@ export function ModelPickerPopover({
             onPick={onPick}
             offerLatest
             webProvider={webProvider}
+            webFetchMode={webFetchMode}
             modelLock={modelLock}
+            auto={auto}
           />
         </div>
         {includeEffort && (
@@ -329,7 +368,15 @@ function AppDefaultFooter({ isOverride, onUseAppDefault, label = 'Reset to Globa
 export const SettingsModelSelect = memo(SettingsModelSelectImpl)
 
 /** {@link ModelPickerPopover} over one connection's catalog and availability. */
-export function ProviderModelPickerPopover({ connection, ...props }: Omit<ModelPickerPopoverProps, 'modelLock'> & { connection?: ConnectionInfo }) {
+export function ProviderModelPickerPopover({ connection, ...props }: Omit<ModelPickerPopoverProps, 'modelLock' | 'webProvider' | 'webFetchMode'>) {
+  const { data: settings } = useModelSettings()
   const modelLock = useModelLock(connection)
-  return <ModelPickerPopover {...props} modelLock={modelLock} />
+  return (
+    <ModelPickerPopover
+      {...props}
+      modelLock={modelLock}
+      webProvider={settings?.webProvider}
+      webFetchMode={settings?.webFetchMode}
+    />
+  )
 }

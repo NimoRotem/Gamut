@@ -74,13 +74,20 @@ export function packStream(workspace, paths) {
 // (measured in a prod container, 2026-12-07). At most this many parts are held: 128 MiB.
 export const PACK_PART_BYTES = 8 * 1024 ** 2
 export const PACK_PARTS_AT_ONCE = 16
+// A part that fails, or does not hold the bytes asked for, is downloaded again up to this many tries
+// in all. Only then does the download fail, and the restore downloads the whole pack again.
+export const PACK_PART_TRIES = 3
 
 /**
  * The pack at `url` as one stream of its bytes in order, downloaded with `fetch` in parts of
  * `partBytes`, `atOnce` at a time. A store that answers the first part with the whole pack (no
  * ranges) is streamed as it is. Cancelling the stream stops the parts still downloading.
+ * `onPartRetry` gets why a part is downloaded again.
+ * @param {string} url
+ * @param {*} fetch
+ * @param {{ partBytes?: number, atOnce?: number, tries?: number, onPartRetry?: (message: string) => void }} [options]
  */
-export function packDownload(url, fetch, { partBytes = PACK_PART_BYTES, atOnce = PACK_PARTS_AT_ONCE } = {}) {
+export function packDownload(url, fetch, { partBytes = PACK_PART_BYTES, atOnce = PACK_PARTS_AT_ONCE, tries = PACK_PART_TRIES, onPartRetry = () => {} } = {}) {
   const stop = new AbortController()
   const get = async (start, end) => {
     const response = await fetch(url, { headers: { range: `bytes=${start}-${end}` }, signal: stop.signal })
@@ -90,19 +97,50 @@ export function packDownload(url, fetch, { partBytes = PACK_PART_BYTES, atOnce =
     }
     return response
   }
+  // The bytes from `start` to `end` of the pack. A part of another range or length would fail the
+  // unpack in the middle of the pack, so it fails here, before the unpack reads it.
+  const checked = async (response, start, end) => {
+    const range = response.headers.get('content-range') ?? ''
+    const [, from, to] = /^bytes (\d+)-(\d+)\//.exec(range) ?? []
+    if (response.status !== 206 || Number(from) !== start || Number(to) !== end) {
+      await response.body?.cancel()
+      throw new Error(`asked for bytes ${start}-${end}, the store answered ${response.status} with content-range "${range}"`)
+    }
+    const bytes = await response.arrayBuffer()
+    if (bytes.byteLength !== end - start + 1) throw new Error(`expected ${end - start + 1} bytes, received ${bytes.byteLength}`)
+    return bytes
+  }
+  // The part from `start` to `end`, checked, downloaded again when it fails. `response` is the first try when already asked for.
+  const part = async (start, end, response) => {
+    const index = start / partBytes
+    for (let attempt = 1; attempt <= tries; attempt++) {
+      try {
+        return await checked(response ?? (await get(start, end)), start, end)
+      } catch (error) {
+        response = undefined
+        if (stop.signal.aborted) throw error
+        const message = `reading part ${index} of the pack failed (try ${attempt} of ${tries}): ${error.message}`
+        if (attempt === tries) throw new Error(message, { cause: error })
+        onPartRetry(message)
+      }
+    }
+    throw new Error(`reading part ${index} of the pack: no tries`)
+  }
   // The parts asked for and not yet given, in order; the whole pack's body when the store has no ranges.
   const downloading = []
   let whole = null
   let next = 0
   let total = 0
+  const queue = (bytes) => {
+    // Given in order below; one that fails while the ones before it are read is not left unhandled.
+    bytes.catch(() => {})
+    downloading.push(bytes)
+  }
   const more = () => {
     while (downloading.length < atOnce && next < total) {
       const start = next
       next += partBytes
-      const part = get(start, Math.min(start + partBytes, total) - 1).then((response) => response.arrayBuffer())
-      // Given in order below; one that fails while the ones before it are read is not left unhandled.
-      part.catch(() => {})
-      downloading.push(part)
+      queue(part(start, Math.min(start + partBytes, total) - 1))
     }
   }
   return new ReadableStream({
@@ -115,7 +153,7 @@ export function packDownload(url, fetch, { partBytes = PACK_PART_BYTES, atOnce =
       total = Number(/\/(\d+)$/.exec(first.headers.get('content-range') ?? '')?.[1])
       if (!Number.isFinite(total)) throw new Error('reading the pack: the store gave no size')
       next = partBytes
-      downloading.push(first.arrayBuffer())
+      queue(part(0, Math.min(partBytes, total) - 1, first))
       more()
     },
     async pull(controller) {

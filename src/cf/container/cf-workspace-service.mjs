@@ -74,11 +74,40 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     for (let above = parent(rel); above && saved.get(above)?.kind !== 'dir'; above = parent(above)) saved.set(above, seenFolder(null))
   }
 
+  // The entries that can be written where their path says: inside the workspace, and not under a
+  // saved link (writing there would go through the link, possibly out of the workspace). The store's
+  // keys come from this container's own saves, so anything else is left out with a message rather
+  // than trusted. Returns the entries to restore and the paths left out.
+  function confined(entries) {
+    const links = new Set(entries.filter((entry) => entry.kind === 'symlink').map((entry) => entry.path))
+    for (const [rel, known] of saved) if (known.kind === 'symlink') links.add(rel)
+    const kept = []
+    const skipped = []
+    for (const entry of entries) {
+      let why = insideWorkspace(entry.path) ? null : 'not a path inside the workspace'
+      for (let above = why ? '' : parent(entry.path); above; above = parent(above)) {
+        if (links.has(above)) {
+          why = `under the saved link ${above}`
+          break
+        }
+      }
+      if (why) {
+        console.error(`[workspace] left out the saved entry ${JSON.stringify(entry.path)}: ${why}`)
+        skipped.push(entry.path)
+      } else {
+        kept.push(entry)
+      }
+    }
+    return { kept, skipped }
+  }
+
   // Returns the paths whose bytes the store does not have: those files are left out, so one lost file does not keep the agent from starting.
-  async function restore(entries) {
-    const missing = []
+  // Entries whose path cannot be restored safely (confined) are left out and returned too.
+  async function restore(all) {
+    const { kept: entries, skipped } = confined(all)
+    const missing = [...skipped]
     await inPool(entries, async (entry) => {
-      const abs = path.join(WORKSPACE, entry.path)
+      const abs = insideWorkspace(entry.path)
       const kind = entry.kind ?? 'file'
       if (kind === 'dir') {
         await fs.promises.mkdir(abs, { recursive: true, mode: entry.mode })
@@ -138,11 +167,12 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   // are set only where the mount shows another: it shows one mode for every file, and times in whole
   // seconds. Setting them copies no bytes, but it makes the file's entry on the local disk, and a
   // change that then fails for lack of space leaves the bytes it had copied there.
-  async function keepCold(entries) {
+  async function keepCold(all) {
+    const { kept: entries } = confined(all)
     if (!coldMounted) await mountCold(entries)
     coldMounted = true
     await inPool(entries, async (entry) => {
-      const abs = path.join(WORKSPACE, entry.path)
+      const abs = insideWorkspace(entry.path)
       const shown = await fs.promises.stat(abs)
       const otherMode = (shown.mode & 0o777) !== entry.mode
       const otherTime = !!entry.mtimeMs && Math.floor(shown.mtimeMs / 1000) !== Math.floor(entry.mtimeMs / 1000)
@@ -181,9 +211,13 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     if (leave.length) await keepCold(leave)
     const skip = [...changed, ...entries.filter((entry) => entry.packed && named.has(entry.path)).map((entry) => entry.path)]
     let firstError = null
+    const onPartRetry = (message) => {
+      firstError ??= message
+      console.error(`[workspace] ${message}; downloading the part again`)
+    }
     for (let retry = 0; retry <= MAX_PACK_RETRIES; retry++) {
       try {
-        await unpack(packDownload(`${STORE}/pack/${generation}.tar.zst`, fetch), WORKSPACE, skip, packStallMs)
+        await unpack(packDownload(`${STORE}/pack/${generation}.tar.zst`, fetch, { onPartRetry }), WORKSPACE, skip, packStallMs)
         break
       } catch (error) {
         if (retry === MAX_PACK_RETRIES) throw error
@@ -665,7 +699,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
 
   /** The absolute path of a relative path inside the workspace; null for anything else. */
   function insideWorkspace(rel) {
-    if (!rel || rel.includes('\0') || rel.split('/').some((part) => part === '' || part === '.' || part === '..')) return null
+    if (typeof rel !== 'string' || !rel || rel.includes('\0') || rel.split('/').some((part) => part === '' || part === '.' || part === '..')) return null
     return path.join(WORKSPACE, rel)
   }
 

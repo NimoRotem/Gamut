@@ -1,5 +1,5 @@
 import { useId, type ComponentProps, type ReactNode } from 'react'
-import { AlertCircle, CheckCircle, ChevronRight, HelpCircle, Loader2 } from 'lucide-react'
+import { AlertCircle, CheckCircle, ChevronRight, HelpCircle, Loader2, Clock3 } from 'lucide-react'
 import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
 import { cn } from '@shared/lib/utils/cn'
@@ -9,14 +9,6 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@rende
 import { Textarea } from '@renderer/components/ui/textarea'
 
 // The pieces a setup's steps are made of. The frame they sit in is `IntegrationSetupWizard`.
-
-/** An optional extra with its own button, e.g. an icon to download. */
-export function IntegrationSetupAside({ action, children }: { action: ReactNode; children: ReactNode }) {
-  return <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-    <p className="min-w-0 flex-1 basis-56 text-xs leading-relaxed text-muted-foreground [&_strong]:font-normal [&_strong]:text-foreground">{children}</p>
-    {action}
-  </div>
-}
 
 /** A step's instructions as numbered parts, each short enough to follow at a glance. Falsy entries are skipped. */
 export function IntegrationSetupList({ items }: { items: ReactNode[] }) {
@@ -185,8 +177,8 @@ export function IntegrationSetupTextArea({ label, optional, id, hideLabel, ...pr
   </div>
 }
 
-export function IntegrationSetupFeedback({ state, children }: { state: 'error' | 'success' | 'pending'; children: ReactNode }) {
-  const Icon = state === 'error' ? AlertCircle : state === 'success' ? CheckCircle : Loader2
+export function IntegrationSetupFeedback({ state, children }: { state: 'error' | 'success' | 'pending' | 'waiting'; children: ReactNode }) {
+  const Icon = state === 'error' ? AlertCircle : state === 'success' ? CheckCircle : state === 'waiting' ? Clock3 : Loader2
   const colors = state === 'error' ? 'border-red-200 bg-red-50 text-red-600 dark:border-red-900 dark:bg-red-950 dark:text-red-400'
     : state === 'success' ? 'border-green-200 bg-green-50 text-green-600 dark:border-green-900 dark:bg-green-950 dark:text-green-400'
       : 'border-border bg-background text-muted-foreground'

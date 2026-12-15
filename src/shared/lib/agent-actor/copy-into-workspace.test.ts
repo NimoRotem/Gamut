@@ -95,4 +95,103 @@ describe('copyHostDirIntoWorkspace', () => {
 
     expect(Object.keys(files.snapshot()).sort()).toEqual(['demo/SKILL.md', 'demo/scripts/run.sh'])
   })
+
+  describe('links that leave the source root', () => {
+    let outside: string
+    let warn: ReturnType<typeof vi.spyOn>
+
+    beforeEach(async () => {
+      outside = path.join(parent, 'outside')
+      await fs.promises.mkdir(path.join(outside, 'dir'), { recursive: true })
+      await fs.promises.writeFile(path.join(outside, 'secret.txt'), 'host secret\n')
+      await fs.promises.writeFile(path.join(outside, 'dir', 'id_rsa'), 'private key\n')
+      warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    })
+
+    afterEach(() => {
+      warn.mockRestore()
+    })
+
+    async function copiedPaths(options: Parameters<typeof copyHostDirIntoWorkspace>[3] = { followSymlinks: true }, src = source) {
+      const files = new InMemoryFileOps()
+      await copyHostDirIntoWorkspace(files, src, 'demo', options)
+      return files.snapshot()
+    }
+
+    it('skips an absolute link to a host file', async () => {
+      await fs.promises.symlink(path.join(outside, 'secret.txt'), path.join(source, 'secret.txt'))
+      const snapshot = await copiedPaths()
+      expect(Object.keys(snapshot).sort()).toEqual(['demo/SKILL.md', 'demo/scripts/run.sh'])
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('points outside'))
+    })
+
+    it('skips a relative ../ link to a host file, also from a nested directory', async () => {
+      await fs.promises.symlink('../outside/secret.txt', path.join(source, 'secret.txt'))
+      await fs.promises.symlink('../../outside/secret.txt', path.join(source, 'scripts', 'secret.txt'))
+      expect(Object.keys(await copiedPaths()).sort()).toEqual(['demo/SKILL.md', 'demo/scripts/run.sh'])
+    })
+
+    it('skips a link to a host directory', async () => {
+      await fs.promises.symlink(path.join(outside, 'dir'), path.join(source, 'ssh'))
+      expect(Object.keys(await copiedPaths()).sort()).toEqual(['demo/SKILL.md', 'demo/scripts/run.sh'])
+    })
+
+    it('skips a chain of links that ends outside, even when it passes through the root', async () => {
+      await fs.promises.symlink(path.join(outside, 'secret.txt'), path.join(source, 'hop2'))
+      await fs.promises.symlink('hop2', path.join(source, 'hop1'))
+      await fs.promises.symlink(path.join(parent, 'outside'), path.join(source, 'scripts', 'up'))
+      expect(Object.keys(await copiedPaths()).sort()).toEqual(['demo/SKILL.md', 'demo/scripts/run.sh'])
+    })
+
+    it('skips a link to a sibling directory that shares the root name as a prefix', async () => {
+      const sibling = path.join(parent, 'source-evil')
+      await fs.promises.mkdir(sibling)
+      await fs.promises.writeFile(path.join(sibling, 'x.txt'), 'x')
+      await fs.promises.symlink(sibling, path.join(source, 'evil'))
+      expect(Object.keys(await copiedPaths()).sort()).toEqual(['demo/SKILL.md', 'demo/scripts/run.sh'])
+    })
+
+    it('skips dangling links', async () => {
+      await fs.promises.symlink(path.join(source, 'missing'), path.join(source, 'dangling'))
+      await fs.promises.symlink('also-missing', path.join(source, 'scripts', 'dangling'))
+      expect(Object.keys(await copiedPaths()).sort()).toEqual(['demo/SKILL.md', 'demo/scripts/run.sh'])
+    })
+
+    it('still copies relative and absolute links that stay inside the root', async () => {
+      await fs.promises.symlink('../SKILL.md', path.join(source, 'scripts', 'SKILL-link.md'))
+      await fs.promises.symlink(path.join(source, 'scripts', 'run.sh'), path.join(source, 'run-link.sh'))
+      const snapshot = await copiedPaths()
+      expect(Object.keys(snapshot).sort()).toEqual(['demo/SKILL.md', 'demo/run-link.sh', 'demo/scripts/SKILL-link.md', 'demo/scripts/run.sh'])
+    })
+
+    it('follows links to other directories of the repository when confined to the repository root', async () => {
+      const repo = path.join(parent, 'repo')
+      const skill = path.join(repo, 'skills', 'demo')
+      await fs.promises.mkdir(path.join(repo, 'shared'), { recursive: true })
+      await fs.promises.mkdir(skill, { recursive: true })
+      await fs.promises.writeFile(path.join(skill, 'SKILL.md'), '# demo\n')
+      await fs.promises.writeFile(path.join(repo, 'shared', 'lib.sh'), 'echo lib\n')
+      await fs.promises.symlink('../../shared', path.join(skill, 'shared'))
+      await fs.promises.symlink(path.join(outside, 'secret.txt'), path.join(skill, 'secret.txt'))
+
+      expect(Object.keys(await copiedPaths({ followSymlinks: true }, skill)).sort()).toEqual(['demo/SKILL.md'])
+      expect(Object.keys(await copiedPaths({ followSymlinks: true, confineTo: repo }, skill)).sort())
+        .toEqual(['demo/SKILL.md', 'demo/shared/lib.sh'])
+    })
+
+    it('refuses a source root that is a link leaving the confinement root', async () => {
+      const repo = path.join(parent, 'repo')
+      await fs.promises.mkdir(repo)
+      await fs.promises.symlink(path.join(outside, 'dir'), path.join(repo, 'skill'))
+      await expect(copiedPaths({ followSymlinks: true, confineTo: repo }, path.join(repo, 'skill'))).rejects.toThrow(/resolves outside/)
+    })
+
+    it('still accepts a source root that is a link inside the confinement root', async () => {
+      const repo = path.join(parent, 'repo')
+      await fs.promises.mkdir(repo)
+      await fs.promises.symlink(source, path.join(repo, 'skill'))
+      expect(Object.keys(await copiedPaths({ followSymlinks: true, confineTo: parent }, path.join(repo, 'skill'))).sort())
+        .toEqual(['demo/SKILL.md', 'demo/scripts/run.sh'])
+    })
+  })
 })

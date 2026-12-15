@@ -6,7 +6,7 @@ vi.mock('../agent-actor', async (importOriginal) => ({
   agents: { require: () => ({ container: { status: async () => ({ status: 'running' }), fetch: fetchMock } }) },
 }))
 
-const { segments, NoImageError } = await import('./chat-visuals')
+const { segments, segmentsSource, NoImageError } = await import('./chat-visuals')
 
 const shape = (text: string, settledOnly: boolean) => {
   const split = segments(text, { settledOnly })
@@ -66,7 +66,9 @@ describe('segments', () => {
     for (const text of [
       '**See ![a](/workspace/a.png) here**',
       '[See ![a](/workspace/a.png)](https://example.com)',
+      '- one ![a](/workspace/a.png)\n- three',
       '- one\n- ![a](/workspace/a.png)\n- three',
+      '- one\n  - ![a](/workspace/a.png)',
       '> ![a](/workspace/a.png)',
       '# Title ![a](/workspace/a.png)',
       '[![a](/workspace/a.png)][docs]',
@@ -115,6 +117,38 @@ describe('segments', () => {
       { kind: 'text', source: 'Here:\n' },
       { kind: 'visual', source: '```mermaid\nA --> B\n```' },
     ])
+  })
+
+  it("sends a list item's thumbnail after its list, which stays one message, and rejoins it as a picture for a retry", () => {
+    const text = '- ![a](/workspace/a.png) **A** - one\n- **B** - two\n\nNext'
+    expect(shape(text, false).segments).toEqual([
+      { kind: 'text', source: '- **A** - one\n- **B** - two' },
+      { kind: 'visual', source: '![a](/workspace/a.png) ' },
+      { kind: 'text', source: '\n\nNext' },
+    ])
+    expect(segmentsSource(segments(text, { settledOnly: false }).segments)).toBe('- **A** - one\n- **B** - two\n\n![a](/workspace/a.png) \n\nNext')
+    expect(shape('- ![a](/workspace/a.png) ![b](/workspace/b.png) **A**', false).segments.map(({ kind }) => kind)).toEqual(['text', 'visual', 'visual'])
+  })
+
+  it("keeps a list whole around its thumbnails: an item's sub-items stay nested, and a loose list stays one message", () => {
+    expect(shape('- ![a](/workspace/a.png) **A**\n  - fits a shelf\n- **B**', false).segments[0]).toEqual({ kind: 'text', source: '- **A**\n  - fits a shelf\n- **B**' })
+    const loose = '1. ![a](/workspace/a.png) **A**\n\n1. ![b](/workspace/b.png) **B**\n\nNext'
+    expect(shape(loose, false).segments.map(({ kind, source }) => [kind, source])).toEqual([
+      ['text', '1. **A**\n\n1. **B**'],
+      ['visual', '![a](/workspace/a.png) '],
+      ['visual', '![b](/workspace/b.png) '],
+      ['text', '\n\nNext'],
+    ])
+    // A block the list does not take in ends it: an under-indented picture, or another kind of list.
+    expect(shape('- ![a](/workspace/a.png) A\n\n ![b](/workspace/b.png)\n\nDone', false).segments.map(({ source }) => source)).toEqual(['- A', '![a](/workspace/a.png) ', '\n\n ', '![b](/workspace/b.png)', '\n\nDone'])
+    expect(shape('- ![a](/workspace/a.png) A\n\n1. B', false).segments.map(({ source }) => source)).toEqual(['- A', '![a](/workspace/a.png) ', '\n\n1. B'])
+    // An item's indented picture stays in its item, and the item's thumbnail still follows the whole list.
+    expect(shape('1. ![a](/workspace/a.png) **A**\n\n   ![b](/workspace/b.png)\n\n2. **B**', false).segments.map(({ source }) => source)).toEqual(['1. **A**\n\n   ![b](/workspace/b.png)\n\n2. **B**', '![a](/workspace/a.png) '])
+    // An item's indented paragraph is part of the list.
+    expect(shape('- ![a](/workspace/a.png) A\n\n  more\n\n- B\n\nDone', false).segments.map(({ source }) => source)).toEqual(['- A\n\n  more\n\n- B', '![a](/workspace/a.png) ', '\n\nDone'])
+    // Streaming, the list waits until a block that does not continue it settles.
+    expect(shape('1. ![a](/workspace/a.png) **A**\n\n1. **B', true)).toEqual({ segments: [], tail: '1. ![a](/workspace/a.png) **A**\n\n1. **B' })
+    expect(shape('1. ![a](/workspace/a.png) **A**\n\nDone\n\nMore', true).segments.map(({ source }) => source)).toEqual(['1. **A**', '![a](/workspace/a.png) ', '\n\nDone\n\n'])
   })
 
   it('splits two images in a row', () => {

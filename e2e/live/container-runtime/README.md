@@ -39,7 +39,7 @@ agent on completion or failure. The preconfigured provider and app remain.
 Use a clean output directory per run. Docker access, browser sandbox permissions,
 and outbound access to the selected model and public PyPI are required.
 
-The default exact version assertions are Node 22.23.4, Python 3.11.17, uv 0.13.5,
+The default exact version assertions are Node 22.24.0, Python 3.11.17, uv 0.13.5,
 Bun 1.4.3, rclone 1.75.2, global TypeScript 5.9.3, and ts-node 10.9.2. Override them with
 `--node`, `--python`, `--uv`, `--bun`, `--rclone`, `--typescript`, and `--ts-node`
 when intentionally testing another candidate. `--timeout-ms` sets the per-phase

@@ -1,7 +1,6 @@
 import { useEffect } from 'react'
 import { apiFetch } from '@renderer/lib/api'
-
-const INTERVAL_MS = 10 * 60 * 1000 // 10 minutes
+import { DASHBOARD_KEEP_ALIVE_INTERVAL_MS } from '@shared/lib/dashboard-keep-alive'
 
 export function useKeepAlive(agentSlug: string): void {
   useEffect(() => {
@@ -13,7 +12,7 @@ export function useKeepAlive(agentSlug: string): void {
     }
 
     ping()
-    const id = setInterval(ping, INTERVAL_MS)
+    const id = setInterval(ping, DASHBOARD_KEEP_ALIVE_INTERVAL_MS)
     // Browser timers are throttled while a tab is backgrounded. Refresh the
     // lease immediately when the dashboard becomes visible again instead of
     // waiting for whichever interval tick the browser next schedules.

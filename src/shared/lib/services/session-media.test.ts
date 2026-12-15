@@ -16,6 +16,9 @@ import { LocalFileOps } from '@shared/lib/agent-actor/local-file-ops'
 import { transcriptPath } from '@shared/lib/agent-actor/session-store'
 import type { JsonlEntry } from '@shared/lib/types/agent'
 import { createLocalSessionStore } from '@shared/lib/agent-actor/local-session-store'
+import { stopForcingWorkspaceFilesAfterEachTest, workspaceFilesGoByPathInThisTest } from '@shared/lib/workspace-confinement/testing'
+
+stopForcingWorkspaceFilesAfterEachTest()
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 const JPEG_MAGIC = Buffer.from([0xff, 0xd8, 0xff])
@@ -495,6 +498,10 @@ describe('session-media', () => {
     })
 
     it('surfaces storage failures instead of calling the media gone', async () => {
+
+      // Wraps Node's `fs` calls to watch them: by path, which is what goes through `fs`.
+
+      workspaceFilesGoByPathInThisTest()
       // EIO says nothing about whether the image still exists; answering 410
       // would strand the client on a placeholder it never retries.
       const { entry } = await stripRow(

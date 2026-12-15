@@ -11,9 +11,10 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { createTestDatabase, type TestDatabase } from '@shared/lib/db/testing/create-test-database'
 import { backgroundSettled } from '@shared/lib/background'
-import { agents } from '@shared/lib/db/schema'
+import { agents, messageAuthor } from '@shared/lib/db/schema'
 import { runtimeCapabilities } from '@shared/lib/facts/capabilities'
 import { declareServerCapabilities } from '@shared/lib/facts/server-facts'
+import type { TranscriptViewLine } from '@shared/lib/services/x-agent-transcript-view'
 
 let handle: TestDatabase
 vi.mock('@shared/lib/db', () => ({ get db() { return handle.db } }))
@@ -25,7 +26,7 @@ vi.mock('@shared/lib/auth/config', async (original) => ({
 const actors = vi.hoisted(() => {
   type Session = { id: string; name: string; createdAt: Date; lastActivityAt: Date; hidden?: boolean }
   const sessions: Record<string, Session[]> = {}
-  const transcripts: Record<string, Array<{ role: string; content: string; toolName?: string }>> = {}
+  const transcripts: Record<string, TranscriptViewLine[]> = {}
   return { sessions, transcripts }
 })
 vi.mock('@shared/lib/agent-actor/registry', () => ({
@@ -398,6 +399,22 @@ describe('the tools', () => {
     expect(last.next_offset).toBeNull()
     expect((await callTool('read_session', { agent: 'alpha', session_id: 's-new', limit: 201 })).isError).toBe(true)
     expect((await callTool('read_session', { agent: 'alpha', session_id: 'nope' })).content[0].text).toMatch(/list_sessions/)
+  })
+
+  it('read_session returns transcript context in both MCP result formats', async () => {
+    const at = new Date(3_000).toISOString()
+    actors.transcripts['s-new'][0] = { id: 'mcp-prompt', role: 'user', content: 'message 0', at, forked: true }
+    actors.transcripts['s-new'][1] = { id: 'mcp-tool-result', role: 'user', content: '[tool_result] done', kind: 'tool_result' }
+    await handle.db.insert(messageAuthor).values({
+      id: 'mcp-prompt', sessionId: 's-new', agentSlug: 'alpha', authorAgentSlug: 'brain',
+    }).run()
+
+    const result = await callTool('read_session', { agent: 'alpha', session_id: 's-new', limit: 2 })
+    expect(result.structuredContent.messages).toEqual([
+      { index: 0, role: 'user', content: 'message 0', at, forked: true, sender: { kind: 'agent', slug: 'brain' } },
+      { index: 1, role: 'user', content: '[tool_result] done', kind: 'tool_result' },
+    ])
+    expect(JSON.parse(result.content[0].text)).toEqual(result.structuredContent)
   })
 
   it('keeps a page of long messages under the result budget', async () => {
