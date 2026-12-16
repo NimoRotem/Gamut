@@ -26,4 +26,19 @@ export const CREATE_STEP_BOTTOM_SPACER: CSSProperties = { flex: '1 1 0%' }
 export const CREATE_STEP_FADE_MASK =
   'linear-gradient(to bottom, transparent 0, black 32px, black calc(100% - 32px), transparent 100%)'
 
+/** From the top of the add-ons step's content to the top of its channels' third row. */
+const THIRD_ROW_OFFSET_PX = 565
+/** How much of that row shows above the bottom edge (its fade included). */
+const THIRD_ROW_PEEK_PX = 44
+/**
+ * The space above the header on the steps that scroll a list under it
+ * (add-ons, teammates): the scroller's height less the add-ons content above
+ * its third row of channels and that row's peek, as a percentage-height
+ * spacer (the scroller has a definite height), kept between 1rem and 30% so
+ * a short window still shows the header and a tall one does not push it
+ * halfway down. The teammates step takes the same space, so the header stays
+ * where it is from one to the other.
+ */
+export const CREATE_STEP_LIST_TOP_SPACE = `clamp(1rem, calc(100% - ${THIRD_ROW_OFFSET_PX + THIRD_ROW_PEEK_PX}px), 30%)`
+
 export const CREATE_AGENT_ORB_TRANSITION = { viewTransitionName: 'create-agent-orb' } as CSSProperties
