@@ -65,7 +65,8 @@ container through the deploy.
 | `APP_ORIGIN` | variable | The origin browsers use, for example `https://agents.example.com`. Set it when you serve the Worker on your own domain. Unset, the origin of the first request to a deploy is trusted for sign-in. |
 | `STORAGE_LOCATION` | variable | Where the database is, as Cloudflare's location hint, for example `wnam`. New Durable Objects are made near it. Unset: each is made near its first caller. |
 | `SEED_SETTINGS` | variable | Settings a new org starts from, as JSON. Applied once. |
-| `AGENT_INSTANCE_TYPE` | variable | The instance type of each agent's container, which sets its CPU and memory. Unset: `standard-3` (2 vCPU, 8 GiB). The CPU and memory limits in Settings → Container Runtime do not apply on Cloudflare. |
+| `AGENT_INSTANCE_TYPE` | variable | The instance type of each agent's container, which sets its CPU and memory, when `AGENT_RESOURCE_CATALOG` is unset. Unset: `standard-3` (2 vCPU, 8 GiB). The CPU and memory limits in Settings → Container Runtime do not apply on Cloudflare. |
+| `AGENT_RESOURCE_CATALOG` | variable | The resource levels an agent's owner can pick, as a JSON array of `{ id, cpu, memoryMiB, instance, extraCost? }`. The first entry has the id `default`, and each entry needs an `instance` type: an agent's container starts on the instance type of its level. Unset: every agent uses `AGENT_INSTANCE_TYPE`. |
 | `CONTAINER_SNAPSHOT` | variable | A container snapshot agents start from, as JSON (`id`, `name`, `size`). Unset: the image. |
 | `HOST_PUBLIC_URL` | variable | The public URL meeting providers call back, for example `https://agents.example.com`. Without it, meetings are not offered. |
 | `ANTHROPIC_API_KEY` | secret | A model provider key the wizard and Settings use as "Using environment variable" (see Model provider). |

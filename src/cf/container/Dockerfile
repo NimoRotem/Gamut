@@ -5,7 +5,7 @@
 ARG AGENT_IMAGE=superagent-container:linux-amd64
 FROM ${AGENT_IMAGE}
 
-COPY --chown=claude:claude cf-workspace-server.mjs cf-workspace-service.mjs workspace-scan.mjs workspace-pack.mjs cold-files.mjs /opt/gamut/cloudflare/
+COPY --chown=claude:claude cf-workspace-server.mjs cf-workspace-service.mjs workspace-restore.mjs workspace-scan.mjs workspace-pack.mjs cold-files.mjs /opt/gamut/cloudflare/
 
 # Container.start() cannot pick a user, so the image starts as root: cf-workspace-start.sh leaves
 # its mount helper as root, and gamut-start opens /dev/fuse for FUSE mounts, then drops to claude.

@@ -58,6 +58,9 @@ vi.mock('@renderer/hooks/use-session-search', () => ({ useSessionSearch: () => (
 vi.mock('@renderer/components/messages/session-search-bar', () => ({
   SessionSearchBar: () => null,
 }))
+vi.mock('@shared/lib/tools/request-integration-setup/setup-dialog-host', () => ({
+  IntegrationSetupDialogHost: ({ children }: { children: ReactNode }) => children,
+}))
 vi.mock('./session-chat-column', () => ({
   SessionChatColumn: (props: NonNullable<typeof mocks.chatColumnProps>) => {
     mocks.chatColumnProps = props

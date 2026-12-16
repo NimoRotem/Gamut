@@ -2,8 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import type { ApiTarget } from '@renderer/lib/api-target'
 import { useDialogs } from '../context/dialog-context'
+import { useUser } from '../context/user-context'
 import { useOpenCreateAgent } from '../hooks/use-open-create-agent'
 import { useTargetSwitch } from '../hooks/use-target-switch'
+import { useRouteLocation } from '../router/use-route-location'
 
 /**
  * A command from the native application menu / tray / deep links / Spotlight.
@@ -15,6 +17,7 @@ type MenuCommand =
   | { channel: 'navigate-to-agent'; agentSlug: string; sessionId?: string | null; messageUuid?: string }
   | { channel: 'open-settings' }
   | { channel: 'open-create-agent' }
+  | { channel: 'open-new-session' }
   | { channel: 'switch-target'; target: ApiTarget }
 
 /**
@@ -32,6 +35,13 @@ function useMenuCommandDispatch(): (command: MenuCommand) => void {
   const { openSettings } = useDialogs()
   const openCreateAgent = useOpenCreateAgent()
   const { switchTo, ready: canSwitch } = useTargetSwitch()
+  const { canUseAgent } = useUser()
+
+  // New Session starts a session with the agent on screen. Kept in a ref, not
+  // dispatch's deps, so navigating doesn't re-subscribe every listener.
+  const { selectedAgentSlug } = useRouteLocation()
+  const agentOnScreenRef = useRef(selectedAgentSlug)
+  agentOnScreenRef.current = selectedAgentSlug
 
   // The same path as pressing Local/Cloud, checks and banners included. A
   // request replayed on a fresh window's mount arrives before the platform
@@ -66,17 +76,28 @@ function useMenuCommandDispatch(): (command: MenuCommand) => void {
         case 'open-create-agent':
           openCreateAgent({ surface: 'app_menu' })
           break
+        case 'open-new-session': {
+          // ⌘N does nothing with no agent on screen (Home, Settings, Team
+          // Brain), rather than guess which one the person meant, and nothing on
+          // an agent they can only view, whose sidebar row has no new-session
+          // button either.
+          const agentSlug = agentOnScreenRef.current
+          if (agentSlug && canUseAgent(agentSlug)) {
+            void navigate({ to: '/agents/$slug/sessions/new', params: { slug: agentSlug } })
+          }
+          break
+        }
         case 'switch-target':
           setRequestedTarget(command.target)
           break
       }
     },
-    [navigate, openSettings, openCreateAgent],
+    [navigate, openSettings, openCreateAgent, canUseAgent],
   )
 }
 
 /**
- * Routes native application-menu commands (Agents > <name>, Settings, New Agent)
+ * Routes native application-menu commands (Agents > <name>, Settings, New Agent, New Session)
  * into the router. Owns BOTH the live IPC subscriptions and the mount-time flush
  * of commands that fired while the window was closed (SUP-264), dispatching every
  * one through useMenuCommandDispatch. Mounted in RootLayout — inside the
@@ -98,6 +119,7 @@ export function MenuCommandHandler() {
       ),
       api.onOpenSettings?.(() => dispatch({ channel: 'open-settings' })),
       api.onOpenCreateAgent?.(() => dispatch({ channel: 'open-create-agent' })),
+      api.onOpenNewSession?.(() => dispatch({ channel: 'open-new-session' })),
       api.onSwitchTarget?.((target) => dispatch({ channel: 'switch-target', target })),
     ]
     return () => unsubscribers.forEach((unsubscribe) => unsubscribe?.())

@@ -1,6 +1,6 @@
 {
   "name": "superagent",
-  "version": "0.7.8",
+  "version": "0.7.9",
   "description": "AI agent management platform",
   "author": "Datawizz Inc.",
   "license": "MIT",
@@ -112,7 +112,7 @@
     "pngjs": "^7.0.0",
     "semver": "~7.7.3",
     "sherpa-onnx-node": "2.0.4",
-    "tar": "^7.5.24",
+    "tar": "^8.0.2",
     "tldts": "^7.4.24",
     "tokenx": "^2.1.0",
     "unbzip2-stream": "1.4.3",

@@ -192,6 +192,12 @@ export interface StartOptions {
    * the start when absent. Host-side only: never part of the container's env.
    */
   settings?: AppSettings
+  /**
+   * The id of the resource level the agent picked (`resource-levels.ts`).
+   * The runtime turns it into CPU and memory; absent, or an id it does not
+   * list, means its default level.
+   */
+  resourceLevel?: string | null
   /** Sent as SUPERAGENT_VOLUMES. Every run carries `volumeRunFlags()`, and the list is dropped with them when the runtime refuses the flags. */
   volumes?: ContainerVolume[]
   /** The runtime refused the volume flags, so the container started without its volumes and can mount none until a restart. */

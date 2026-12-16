@@ -184,6 +184,19 @@ describe('the cf-workspace-server', () => {
     expect(asked.filter((query) => query.includes('folder='))).toHaveLength(folderRequests)
   })
 
+  it('restores directly from the store and removes entries hidden by a file', async () => {
+    const store = fakeStore()
+    store.files.set('reports/q3.md', { text: 'Old report', version: 'old' })
+    store.files.set('reports', { text: 'Current report', version: 'new' })
+    const { origin } = await running(store)
+
+    const response = await fetch(`${origin}/list`, { method: 'POST', headers: { 'x-restore-budget-ms': '2000' } })
+
+    expect(response.status).toBe(204)
+    expect(await readFile(join(root, 'reports'), 'utf8')).toBe('Current report')
+    expect(store.removals).toEqual([{ key: 'reports/q3.md', version: 'old' }])
+  })
+
   it('restores files, folders and links with their modes and times, and again after a restore that failed halfway', async () => {
     const store = fakeStore()
     store.files.set('reports/q3.md', { text: '# Q3 report' })

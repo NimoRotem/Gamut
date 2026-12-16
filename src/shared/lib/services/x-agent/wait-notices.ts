@@ -87,7 +87,7 @@ export async function openCalleeWait(wait: Omit<SessionWaitData, 'noted'>): Prom
   // Counted when it opens only, as a schedule is when it is created.
   trackServerEvent('session_wait', { outcome: 'opened', agentSlug: wait.waiter.agentSlug, targetAgentSlug: wait.on.agentSlug })
   background(async () => {
-    await announceWaits(wait.waiter)
+    await announceWaits(wait)
     // Idle with a reply newer than the prompt: its settle went out before the row existed, and
     // this look answers it. Idle with none has not started, as session-run.ts's waitForSettle reads it.
     // Running, a reply is not a finish: its own settle is still to come.
@@ -400,23 +400,27 @@ async function retryInWindow(wait: SessionWait): Promise<boolean> {
 }
 
 /**
- * A row opening or closing changes what the waiter's session shows: its view refetches, as for a pending wake.
- * Best effort: a failure here must not undo or cut short what changed the row.
+ * A row opening or closing changes what two sessions show: the waiter's (what
+ * it waits on, refetched as for a pending wake), and the one it waits on,
+ * whose header shows the waiting agent as here. Best effort: a failure here
+ * must not undo or cut short what changed the row.
  */
-async function announceWaits(waiter: SessionRef): Promise<void> {
+async function announceWaits(wait: Pick<SessionWaitData, 'waiter' | 'on'>): Promise<void> {
   try {
-    globalFeed.publish({ type: 'session_updated', agentSlug: waiter.agentSlug, sessionId: waiter.sessionId })
-    await (await agents.get(waiter.agentSlug))?.sessions.broadcastUpdate(waiter.sessionId)
+    globalFeed.publish({ type: 'session_updated', agentSlug: wait.waiter.agentSlug, sessionId: wait.waiter.sessionId })
+    // On the waited-on agent's channel: only people who can open it hear of it.
+    globalFeed.publish({ type: 'session_updated', agentSlug: wait.on.agentSlug, sessionId: wait.on.sessionId })
+    await (await agents.get(wait.waiter.agentSlug))?.sessions.broadcastUpdate(wait.waiter.sessionId)
   } catch (error) {
     captureException(error, { tags: { area: 'x-agent', op: 'announce-wait' } })
   }
 }
 
-/** Deletes the row and tells the waiter's session: true for the one call that deleted it. */
-async function closeWait(wait: Pick<SessionWait, 'id' | 'waiter'>): Promise<boolean> {
+/** Deletes the row and tells both sessions: true for the one call that deleted it. */
+async function closeWait(wait: Pick<SessionWait, 'id' | 'waiter' | 'on'>): Promise<boolean> {
   const closed = await sessionWaits.close(wait.id)
   followed.delete(wait.id)
-  if (closed) await announceWaits(wait.waiter)
+  if (closed) await announceWaits(wait)
   return closed
 }
 

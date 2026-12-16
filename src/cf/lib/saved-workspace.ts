@@ -20,11 +20,9 @@
  */
 import type { R2Bucket, R2Object } from 'cloudflare:workers'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
+import { NEW_FILE_MODE, NEW_FOLDER_MODE, restoreEntries, savedFile } from '../container/workspace-restore.mjs'
 import type { ByteRange, StoredEntry } from '../cloudflare-container-control'
 
-// Modes of a file and of a folder first made while the agent sleeps, and of a file saved with none.
-const NEW_FILE_MODE = 0o644
-const NEW_FOLDER_MODE = 0o755
 // The part size of a streamed write: R2 takes parts of one size, at least 5 MiB, but the last.
 const STREAM_PART_BYTES = 8 * 1024 * 1024
 // R2 takes at most 5 GiB, less 5 MiB, in one put. A file above this goes to R2 in parts.
@@ -59,21 +57,6 @@ export type ListedObject = Pick<R2Object, 'key' | 'size' | 'version' | 'customMe
 function metadataOf(file: Pick<WorkspaceFile, 'mode' | 'mtimeMs' | 'kind' | 'target'>): Record<string, string> {
   if (file.kind === 'symlink') return { link: file.target ?? '' }
   return { mode: file.mode.toString(8), ...(file.mtimeMs ? { mtime: String(Math.round(file.mtimeMs)) } : {}) }
-}
-
-/** The entry an object under the files stands for; `key` is its place there. */
-function savedFile(key: string, object: ListedObject): WorkspaceFile {
-  const { mode, mtime, link } = object.customMetadata ?? {}
-  if (link !== undefined) return { path: key, size: 0, mode: 0o777, kind: 'symlink', target: link, version: object.version }
-  const folder = key.endsWith('/')
-  return {
-    path: folder ? key.slice(0, -1) : key,
-    size: object.size,
-    mode: mode === undefined ? (folder ? NEW_FOLDER_MODE : NEW_FILE_MODE) : parseInt(mode, 8) & 0o7777,
-    ...(mtime === undefined ? {} : { mtimeMs: Number(mtime) }),
-    kind: folder ? 'dir' : 'file',
-    version: object.version,
-  }
 }
 
 /**
@@ -273,14 +256,17 @@ export class SavedWorkspace {
    * the container made of pages (page), in place of one made here.
    */
   async list(listed?: ListedObject[]): Promise<WorkspaceFile[]> {
-    const objects: ListedObject[] = []
-    if (listed) {
-      // In key order, as one listing has them: coldFiles keeps that order among files of one size.
-      objects.push(...listed.map((object) => ({ ...object, key: this.files + object.key })).sort((a, b) => (a.key < b.key ? -1 : 1)))
-    } else {
-      for await (const page of this.pages(this.files)) objects.push(...page.objects)
+    const objects = listed ?? []
+    if (!listed) {
+      for await (const page of this.pages(this.files)) {
+        for (const object of page.objects) objects.push({ ...object, key: object.key.slice(this.files.length) })
+      }
     }
-    return (await this.withoutHidden(objects)).map((object) => savedFile(object.key.slice(this.files.length), object))
+    const { files, hidden } = restoreEntries(objects)
+    for (let i = 0; i < hidden.length; i += DELETE_BATCH) {
+      await this.bucket.delete(hidden.slice(i, i + DELETE_BATCH).map(({ key }) => this.files + key))
+    }
+    return files
   }
 
   /**
@@ -294,27 +280,6 @@ export class SavedWorkspace {
       folders: page.delimitedPrefixes.map((prefix) => prefix.slice(this.files.length)),
       ...(page.truncated ? { cursor: page.cursor } : {}),
     }
-  }
-
-  /**
-   * A container stores an entry before it removes what the entry replaces, so one that ended in
-   * between left both: a file or link at a path, and a folder there with what is under it. The file
-   * wins. When a folder replaced it, the file's removal is the step that completes the folder, so a
-   * folder under a file that is still there is incomplete. When a file replaced a folder, the file
-   * is complete, as R2 stores an object whole. What is under the file is removed here, and left out.
-   */
-  private async withoutHidden(objects: ListedObject[]): Promise<ListedObject[]> {
-    const leaves = new Set(objects.filter((object) => !object.key.endsWith('/')).map((object) => object.key))
-    const hidden = (object: ListedObject) => {
-      for (let slash = object.key.indexOf('/', this.files.length); slash !== -1; slash = object.key.indexOf('/', slash + 1)) {
-        if (leaves.has(object.key.slice(0, slash))) return true
-      }
-      return false
-    }
-    const keys = objects.filter(hidden).map((object) => object.key)
-    if (keys.length === 0) return objects
-    for (let i = 0; i < keys.length; i += DELETE_BATCH) await this.bucket.delete(keys.slice(i, i + DELETE_BATCH))
-    return objects.filter((object) => !hidden(object))
   }
 
   /** The bytes of the object at `key`, as the container reads a file it restores or left in R2. */

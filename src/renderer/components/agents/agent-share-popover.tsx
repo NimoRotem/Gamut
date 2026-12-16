@@ -1,9 +1,6 @@
-import { useAgentMembers } from '@renderer/hooks/use-agent-members'
-import type { AgentMember } from '@shared/lib/agent-members-schema'
 import { AgentShareRows } from './agent-share-rows'
+import { AgentMembersPane } from './agent-members-pane'
 import { forwardRef, useImperativeHandle, useState, useRef, type ReactNode } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { apiFetch } from '@renderer/lib/api'
 import { useUser } from '@renderer/context/user-context'
 import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
@@ -18,20 +15,6 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Tabs, TabsList, TabsTrigger } from '@renderer/components/ui/tabs'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectSeparator,
-  SelectTrigger,
-  SelectValue,
-} from '@renderer/components/ui/select'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from '@renderer/components/ui/tooltip'
 import { formatFileSize } from '@shared/lib/utils/format-file-size'
 import {
   useAgentTemplateStatus,
@@ -53,8 +36,6 @@ import {
   Lock,
   User,
 } from 'lucide-react'
-import type { AgentRole } from '@shared/lib/types/agent'
-import { AccessInvitePicker } from '@renderer/components/sharing/access-invite-picker'
 
 interface AgentSharePopoverProps {
   agentSlug: string
@@ -70,35 +51,6 @@ export interface AgentSharePopoverHandle {
   openExport: () => void
 }
 
-const ROLE_OPTIONS: { value: AgentRole; label: string; description: string }[] = [
-  { value: 'owner', label: 'Owner', description: 'Full control of this agent' },
-  { value: 'user', label: 'User', description: 'Can start sessions and chat' },
-  { value: 'viewer', label: 'Viewer', description: 'Can view sessions only' },
-]
-
-const ROLE_LABELS: Record<AgentRole, string> = Object.fromEntries(
-  ROLE_OPTIONS.map((r) => [r.value, r.label])
-) as Record<AgentRole, string>
-
-/** Sentinel value for the "Remove" item in the per-row role dropdown. */
-const REMOVE_SENTINEL = '__remove__'
-
-/** Two-line role items (label + permission description) shared by both selects. */
-export function RoleSelectItems() {
-  return (
-    <>
-      {ROLE_OPTIONS.map((role) => (
-        <SelectItem key={role.value} value={role.value} className="pr-8 text-[11px]">
-          <div className="flex flex-col items-start gap-0.5">
-            <span>{role.label}</span>
-            <span className="text-[10px] text-muted-foreground">{role.description}</span>
-          </div>
-        </SelectItem>
-      ))}
-    </>
-  )
-}
-
 /**
  * Share button + popover for the agent header, with Notion-style panes:
  * Invite (per-user ACL, auth mode only — the /access endpoints are
@@ -108,12 +60,9 @@ export function RoleSelectItems() {
  */
 export const AgentSharePopover = forwardRef<AgentSharePopoverHandle, AgentSharePopoverProps>(
   function AgentSharePopover({ agentSlug, agentName, trigger, membersOnly }, ref) {
-  const queryClient = useQueryClient()
   const { isAuthMode } = useUser()
   const [open, setOpen] = useState(false)
   const [tab, setTab] = useState<'share' | 'publish' | 'export'>('share')
-  const [error, setError] = useState<string | null>(null)
-  const [inviteRole, setInviteRole] = useState<AgentRole>('user')
   const [publishFlowOpen, setPublishFlowOpen] = useState(false)
   const [exportChoice, setExportChoice] = useState<'template' | 'full'>('template')
   const [confirmFullExportOpen, setConfirmFullExportOpen] = useState(false)
@@ -146,113 +95,14 @@ export const AgentSharePopover = forwardRef<AgentSharePopoverHandle, AgentShareP
     !!hostExportStatus?.inProgress || exportTemplate.isPending || exportFull.isPending
   const canPublish = templateStatus?.type === 'local' && templateStatus.publishable !== false
 
-  const resetInvite = () => {
-    setInviteRole('user')
-    setError(null)
-    // Closing the popover also abandons an in-progress publish flow and
-    // returns to the default tab and export choice, so reopening always
-    // lands on Invite (with the invite input focused in auth mode).
+  // Closing the popover abandons an in-progress publish flow and returns
+  // to the default tab and export choice, so reopening always lands on
+  // Invite (with the invite input focused in auth mode). The Invite pane's
+  // own state goes with the popover's content.
+  const resetPanes = () => {
     setPublishFlowOpen(false)
     setExportChoice('template')
     setTab('share')
-  }
-
-  const invalidateAccess = () => {
-    queryClient.invalidateQueries({ queryKey: ['agent-members', agentSlug] })
-    queryClient.invalidateQueries({ queryKey: ['agent-invite-candidates', agentSlug] })
-    queryClient.invalidateQueries({ queryKey: ['my-agent-roles'] })
-  }
-
-  const { data: accessList, isLoading, isError: membersError, refetch: refetchMembers } = useAgentMembers(agentSlug, open)
-
-  // Change role
-  const changeRole = useMutation({
-    meta: { skipGlobalErrorToast: true },
-    mutationFn: async ({ userId, role }: { userId: string; role: AgentRole }) => {
-      const res = await apiFetch(`/api/agents/${agentSlug}/access/${userId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role }),
-      })
-      if (!res.ok) {
-        const data = await res.json()
-        throw new Error(data.error || 'Failed to change role')
-      }
-    },
-    onMutate: () => setError(null),
-    onSuccess: invalidateAccess,
-    onError: (err: Error) => setError(err.message),
-  })
-
-  // Remove access
-  const removeAccess = useMutation({
-    meta: { skipGlobalErrorToast: true },
-    mutationFn: async (userId: string) => {
-      const res = await apiFetch(`/api/agents/${agentSlug}/access/${userId}`, {
-        method: 'DELETE',
-      })
-      if (!res.ok) {
-        const data = await res.json()
-        throw new Error(data.error || 'Failed to remove access')
-      }
-    },
-    onMutate: () => setError(null),
-    onSuccess: invalidateAccess,
-    onError: (err: Error) => setError(err.message),
-  })
-
-  const ownerCount = accessList?.filter((e) => e.role === 'owner').length ?? 0
-
-  const renderMemberAction = (entry: AgentMember) => {
-    const isLastOwner = entry.role === 'owner' && ownerCount <= 1
-    return (
-      <TooltipProvider>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <span>
-              {/* Remove lives inside the role dropdown (Notion-style);
-                  the sentinel value routes to the delete mutation. */}
-              <Select
-                value={entry.role}
-                onValueChange={(role) => {
-                  if (role === REMOVE_SENTINEL) {
-                    removeAccess.mutate(entry.id)
-                  } else {
-                    changeRole.mutate({ userId: entry.id, role: role as AgentRole })
-                  }
-                }}
-              >
-                <SelectTrigger
-                  className="h-7 w-auto shrink-0 gap-1 border-none bg-transparent px-1.5 text-[11px] text-muted-foreground shadow-none hover:text-foreground focus:ring-0 focus-visible:ring-1 focus-visible:ring-ring"
-                  data-testid={`access-role-${entry.id}`}
-                >
-                  <SelectValue>{ROLE_LABELS[entry.role]}</SelectValue>
-                </SelectTrigger>
-                <SelectContent align="end" className="w-64">
-                  <RoleSelectItems />
-                  <SelectSeparator />
-                  {/* Only Remove is guarded for the last owner — the role
-                      options stay viewable; demotion is server-guarded. */}
-                  <SelectItem
-                    value={REMOVE_SENTINEL}
-                    disabled={isLastOwner}
-                    className="pr-8 text-[11px] text-destructive focus:text-destructive"
-                    data-testid={`access-remove-${entry.id}`}
-                  >
-                    Remove
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </span>
-          </TooltipTrigger>
-          {isLastOwner && (
-            <TooltipContent>
-              Cannot remove the last owner
-            </TooltipContent>
-          )}
-        </Tooltip>
-      </TooltipProvider>
-    )
   }
 
   return (
@@ -261,7 +111,7 @@ export const AgentSharePopover = forwardRef<AgentSharePopoverHandle, AgentShareP
       open={open}
       onOpenChange={(next) => {
         setOpen(next)
-        if (!next) resetInvite()
+        if (!next) resetPanes()
       }}
     >
       <PopoverTrigger asChild>
@@ -551,25 +401,7 @@ export const AgentSharePopover = forwardRef<AgentSharePopoverHandle, AgentShareP
 
         {isAuthMode && (
           <div hidden={tab !== 'share'}>
-            <AccessInvitePicker key={agentSlug}
-              target={{ kind: 'agent', id: agentSlug }} members={accessList ?? []} renderMemberAction={renderMemberAction}
-              additionalMembers={tab === 'share' && <AgentShareRows agentSlug={agentSlug} />}
-              role={inviteRole} inputRef={searchInputRef} onGranted={invalidateAccess} onComplete={resetInvite} error={error}
-              membersStatus={isLoading ? (
-                <div className="flex items-center justify-center py-6"><Loader2 aria-label="Loading members" className="size-4 animate-spin text-muted-foreground" /></div>
-              ) : membersError ? (
-                <div className="px-2 py-4 text-center text-xs text-muted-foreground">
-                  Could not load members. <button type="button" className="underline" onClick={() => void refetchMembers()}>Try again</button>
-                </div>
-              ) : undefined}
-              roleControl={<Select value={inviteRole} onValueChange={v => setInviteRole(v as AgentRole)}>
-                <SelectTrigger className="h-6 w-auto shrink-0 gap-1 border-none bg-transparent px-1 text-[11px] text-muted-foreground shadow-none hover:text-foreground focus:ring-0 focus-visible:ring-1 focus-visible:ring-ring"
-                  aria-label="Invite role" data-testid="invite-role-select">
-                  <SelectValue>{ROLE_LABELS[inviteRole]}</SelectValue>
-                </SelectTrigger>
-                <SelectContent align="end" className="w-64"><RoleSelectItems /></SelectContent>
-              </Select>}
-            />
+            <AgentMembersPane agentSlug={agentSlug} inputRef={searchInputRef} showAgents={tab === 'share'} />
           </div>
         )}
       </PopoverContent>

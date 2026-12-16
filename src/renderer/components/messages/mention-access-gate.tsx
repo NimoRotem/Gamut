@@ -17,7 +17,7 @@ import {
 } from '@renderer/components/ui/dialog'
 import { Label } from '@renderer/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@renderer/components/ui/select'
-import { RoleSelectItems } from '@renderer/components/agents/agent-share-popover'
+import { RoleSelectItems } from '@renderer/components/agents/agent-members-pane'
 import type { ChipContext, ChipSend } from './composer-chips'
 import { agentForSlug } from './mention-chip'
 

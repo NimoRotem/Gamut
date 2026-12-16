@@ -1,6 +1,6 @@
-import { inArray } from 'drizzle-orm'
 import { agents as catalog } from '@shared/lib/agent-actor'
 import { db } from '@shared/lib/db'
+import { inList } from '@shared/lib/db/bound-parameters'
 import { agentAcl } from '@shared/lib/db/schema'
 import type { ApiAgent } from '@shared/lib/types/api'
 import type { AgentRole, SessionMetadataMap } from '@shared/lib/types/agent'
@@ -140,7 +140,7 @@ export async function getInboundXAgentDetails(
           role: agentAcl.role,
         })
         .from(agentAcl)
-        .where(inArray(agentAcl.agentSlug, agentSlugs))
+        .where(inList(agentAcl.agentSlug, agentSlugs))
     : []
 
   // One policy read for every caller, not one per other agent.

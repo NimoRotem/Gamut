@@ -1,5 +1,6 @@
 import type { Context, Next, MiddlewareHandler } from 'hono'
-import { and, eq, inArray } from 'drizzle-orm'
+import { inList } from '@shared/lib/db/bound-parameters'
+import { and, eq } from 'drizzle-orm'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { SESSION_CHALLENGE } from '@shared/lib/auth/session-challenge'
 import { runWithOptionalUser, runWithRequestUser } from '@shared/lib/platform-attribution'
@@ -246,6 +247,20 @@ function resolvedAgentSlug(c: Context): string {
   return (c.get('agentId' as never) as string | undefined) ?? c.req.param('id')!
 }
 
+/** AgentRead for a signed-in account naming an agent in a request body. */
+export async function resolveReadableAgent(c: Context, input: string): Promise<
+  { ok: true; agent: AgentReference } | { ok: false; status: 403 | 404; error: string }
+> {
+  if (getMeetingParticipant(c)) return { ok: false, status: 403, error: 'Forbidden' }
+  const user = getUser(c)
+  const resolved = await resolveAgentRecordWithRole(input, user.id)
+  if (!resolved) return { ok: false, status: 404, error: 'Agent not found' }
+  if (!isAdmin(user) && (!resolved.role || !hasMinRole(resolved.role, 'viewer'))) {
+    return { ok: false, status: 403, error: 'Forbidden' }
+  }
+  return { ok: true, agent: resolved.agent }
+}
+
 /** AgentRead's policy for a collection of already-resolved IDs, in one ACL query. */
 export async function getReadableAgentIds(c: Context, agentIds: readonly string[]): Promise<Set<string>> {
   if (!isAuthMode()) return new Set(agentIds)
@@ -253,7 +268,7 @@ export async function getReadableAgentIds(c: Context, agentIds: readonly string[
   if (isAdmin(user)) return new Set(agentIds)
   if (!agentIds.length) return new Set()
   const rows = await db.select({ agentSlug: agentAcl.agentSlug, role: agentAcl.role }).from(agentAcl)
-    .where(and(eq(agentAcl.userId, user.id), inArray(agentAcl.agentSlug, [...agentIds]))).all()
+    .where(and(eq(agentAcl.userId, user.id), inList(agentAcl.agentSlug, agentIds))).all()
   return new Set(rows.filter(row => hasMinRole(row.role, 'viewer')).map(row => row.agentSlug))
 }
 

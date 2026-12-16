@@ -7,7 +7,7 @@ export const creationDraftSchema = z.object({
   requestId: z.string().uuid().optional(),
   sessionRequestId: z.string().uuid().optional(),
   identity: z.object({ name: z.string(), avatar: agentAvatarSchema }),
-  stage: z.enum(['name', 'describe', 'addons']),
+  stage: z.enum(['name', 'describe', 'addons', 'teammates']),
   prompt: z.string(),
   dreamSelected: z.boolean().optional(),
   runtimeOptions: RuntimeOptionsSchema.optional(),

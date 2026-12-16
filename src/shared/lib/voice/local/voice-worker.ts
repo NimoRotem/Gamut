@@ -14,11 +14,11 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
-import { Transform } from 'node:stream'
-import * as tar from 'tar'
+import { PassThrough, Transform } from 'node:stream'
 import bunzip from 'unbzip2-stream'
 import type { HostToWorker, WorkerModelSpec, WorkerToHost, SttEventType } from './worker-protocol'
 import { background } from '../../background'
+import { extractTarToEnd } from '../../utils/archive-extraction'
 import { STT_INPUT_SAMPLE_RATE, TTS_OUTPUT_SAMPLE_RATE } from './worker-protocol'
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- the native addon is untyped */
@@ -497,14 +497,12 @@ async function extract(message: Extract<HostToWorker, { op: 'extract' }>): Promi
     fs.createReadStream(archive),
     counter,
     bunzip(),
-    tar.x({
+    // unbzip2-stream uses a legacy stream. Bridge its output for async iteration.
+    new PassThrough(),
+    (source) => extractTarToEnd(source[Symbol.asyncIterator](), {
       cwd: dest,
-      strict: true,
       // Only plain files and folders: a model archive has no reason to hold links.
-      filter: (_path, entry) => {
-        const type = (entry as { type?: string }).type
-        return type === 'File' || type === 'OldFile' || type === 'Directory'
-      },
+      filter: (_path, { type }) => type === 'File' || type === 'OldFile' || type === 'Directory',
     }),
   )
   send({ ev: 'done', id })

@@ -119,6 +119,8 @@ vi.mock('fs', () => {
 import * as fs from 'fs'
 import { BaseContainerClient } from './base-container-client'
 import type { ContainerConfig, ContainerInfo } from './types'
+import type { AppSettings } from '@shared/lib/config/settings'
+import { buildResourceLevels, type ResourceLevel } from './resource-levels'
 
 /**
  * Concrete subclass whose health check always fails immediately (no 60s real
@@ -306,6 +308,43 @@ describe('start() beforeRun', () => {
       expect(checks).toEqual([0, 1])
     } finally {
       Object.assign(refused, { flag: '', message: '' })
+    }
+  })
+})
+
+describe('start() resource level', () => {
+  class LeveledClient extends TestContainerClient {
+    protected static runtimeResourceLevels(settings: AppSettings): ResourceLevel[] {
+      return buildResourceLevels(settings, [{ id: 'large', cpu: 4, memoryGiB: 8 }])
+    }
+  }
+
+  const runWith = async (resourceLevel: string | null) => {
+    execCommands.length = 0
+    const client = new LeveledClient({ agentId: 'abc123' } as ContainerConfig)
+    await expect(client.start({ resourceLevel })).rejects.toThrow(/healthy/i)
+    return execCommands.find((c) => /run\s+-d/.test(c))
+  }
+
+  it('runs the container with the CPU and memory of the level picked for the agent', async () => {
+    expect(await runWith('large')).toContain('--cpus=4 --memory=8g')
+  })
+
+  it('runs with the app-wide limit when no level is picked, or the runtime lists none with that id', async () => {
+    expect(await runWith(null)).toContain('--cpus=2 --memory=2g')
+    expect(await runWith('from-another-runtime')).toContain('--cpus=2 --memory=2g')
+  })
+
+  it('uses the deployment catalog in place of the runtime levels when the deployment sets one', async () => {
+    vi.stubEnv('AGENT_RESOURCE_CATALOG', JSON.stringify([
+      { id: 'default', cpu: 1, memoryMiB: 1024 },
+      { id: 'large', cpu: 8, memoryMiB: 16384 },
+    ]))
+    try {
+      expect(await runWith('large')).toContain('--cpus=8 --memory=16g')
+      expect(await runWith(null)).toContain('--cpus=1 --memory=1g')
+    } finally {
+      vi.unstubAllEnvs()
     }
   })
 })

@@ -1,4 +1,4 @@
-import { eq, and, inArray, count, notExists, sql } from 'drizzle-orm'
+import { eq, and, or, inArray, isNotNull, count, notExists, sql } from 'drizzle-orm'
 import crypto from 'node:crypto'
 import { db } from '@shared/lib/db'
 import { changesOf, insertWhere } from '@shared/lib/db/batch'
@@ -31,14 +31,16 @@ async function getIntegration(integrationId: string) {
 }
 
 type ReadIntegration = { id: string; provider: string }
+/** Providers whose owner approves each chat or requester before the agent responds. */
+const APPROVAL_PROVIDERS = new Set(['telegram', 'atlassian'])
 
 /** Whether a row a caller already read says, by itself, if approval gates the chat. */
 function statesApproval(row: ReadIntegration, integrationId: string): row is ReadIntegration & { requireApproval: boolean | null } {
-  return row.id === integrationId && (row.provider !== 'telegram' || 'requireApproval' in row)
+  return row.id === integrationId && (!APPROVAL_PROVIDERS.has(row.provider) || 'requireApproval' in row)
 }
 
 function needsApproval(integration: ReadIntegration & { requireApproval?: boolean | null }): boolean {
-  return integration.provider === 'telegram' && integration.requireApproval === true
+  return APPROVAL_PROVIDERS.has(integration.provider) && integration.requireApproval === true
 }
 
 // `current` is the integration's row when the caller read it for this check:
@@ -71,16 +73,18 @@ export async function decideInboundAccess(args: {
   // so two first messages racing cannot both become the allowed chat
   if (args.chatType === 'private') {
     const now = new Date()
-    const noAllowedChatYet = notExists(
+    // Once anyone was approved, blocking them must not hand the next stranger automatic approval.
+    const neverApproved = notExists(
       db.select({ one: sql`1` }).from(chatIntegrationAccess)
-        .where(and(eq(chatIntegrationAccess.integrationId, args.integrationId), eq(chatIntegrationAccess.status, 'allowed'))),
+        .where(and(eq(chatIntegrationAccess.integrationId, args.integrationId),
+          or(eq(chatIntegrationAccess.status, 'allowed'), isNotNull(chatIntegrationAccess.approvalSource)))),
     )
     const bootstrapped = await insertWhere(chatIntegrationAccess, {
       id: crypto.randomUUID(), integrationId: args.integrationId, externalChatId: args.externalChatId,
       chatType: 'private', status: 'allowed', approvalSource: 'auto_first_contact',
       title: args.chatName ?? null, firstUserId: args.userId ?? null, firstUserName: args.userName ?? null,
       firstMessagePreview: preview(args.preview), requestedAt: now, createdAt: now, updatedAt: now,
-    }, noAllowedChatYet).run()
+    }, neverApproved).run()
     if (changesOf(bootstrapped) === 1) return { action: 'forward', sendNotice: false, status: 'bootstrapped' }
   }
 

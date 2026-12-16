@@ -37,6 +37,7 @@ import { CloudflareBlobStore, CloudflareUploadByteStore } from './cloudflare-hos
 import { CloudflareImageService } from './cloudflare-image-service'
 import { createCloudflareRuleRunner } from './lib/cloudflare-rule-runner'
 import { withoutDefaultCache } from './lib/request-cache'
+import { workerFetch } from './lib/worker-fetch'
 import { createCloudflareErrorReporter } from './lib/cloudflare-error-reporting'
 import { CloudflareKeyManager } from './cloudflare-key-manager'
 import { CloudflareTaskManager, announceSessionStart, decideLoginRequestInTaskManager, runHostToolInTaskManager } from './objects/cloudflare-task-manager'
@@ -165,7 +166,11 @@ export async function migrateDatabase(env: Env): Promise<void> {
 async function start(env: Env): Promise<void> {
   startErrorReporting()
   // Before anything can start a container: how SuperAgent's cloudflare-container runner reaches agents here.
-  installCloudflareContainers(agentContainers(env.AGENT, env.VERSION?.timestamp))
+  installCloudflareContainers({
+    ...agentContainers(env.AGENT, env.VERSION?.timestamp),
+    resourceCatalog: env.AGENT_RESOURCE_CATALOG,
+    instanceType: env.AGENT_INSTANCE_TYPE,
+  })
   installFetch()
   wireAgents(env)
   // A Worker's disk does not outlive a request: blobs and the bytes of uploads in progress live in R2.
@@ -189,34 +194,12 @@ async function start(env: Env): Promise<void> {
   taskManager().register(new PurgeWorkspaceTask((slug) => withAgentObject(env.AGENT, slug, env.VERSION?.timestamp, (agent) => agent.purgeWorkspace())))
 }
 
-/**
- * The one place this isolate's fetch is replaced, so every call goes through errorOnRedirect.
- * The platform attribution that the process setup installs later wraps this fetch.
- */
+// The platform attribution interceptor wraps this fetch later.
 function installFetch(): void {
   if (fetchInstalled) return
   fetchInstalled = true
-  globalThis.fetch = errorOnRedirect(globalThis.fetch)
+  globalThis.fetch = workerFetch(globalThis.fetch)
   globalThis.Request = withoutDefaultCache(globalThis.Request)
-}
-
-/**
- * Workers' fetch refuses `redirect: 'error'` ("use 'manual' and check the response status code"),
- * which SuperAgent's calls to fixed hosts use. The same request goes out with 'manual' here, and a
- * redirect fails it with the TypeError Node's fetch throws.
- */
-function errorOnRedirect(fetch: typeof globalThis.fetch): typeof globalThis.fetch {
-  return async (input, init) => {
-    // The request's own setting counts when the call names none.
-    const redirect = init?.redirect ?? (input instanceof Request ? input.redirect : undefined)
-    if (redirect !== 'error') return fetch(input, init)
-    const response = await fetch(input, { ...init, redirect: 'manual' })
-    if (response.status >= 300 && response.status < 400 && response.headers.has('location')) {
-      await response.body?.cancel()
-      throw new TypeError('fetch failed: the response redirected, and the request asked for redirect: "error"')
-    }
-    return response
-  }
 }
 
 /** What an agent's object in this isolate makes its actor with. */

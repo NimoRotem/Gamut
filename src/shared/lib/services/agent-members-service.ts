@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { and, asc, count, eq, gt, inArray, isNull, ne, or } from 'drizzle-orm'
+import { inList } from '@shared/lib/db/bound-parameters'
 import { db } from '@shared/lib/db'
-import { changesOf } from '@shared/lib/db/batch'
+import { changesOf, insertInBatches } from '@shared/lib/db/batch'
 import { agentAcl, user } from '@shared/lib/db/schema'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { getTeamBrain } from '@shared/lib/config/settings'
@@ -16,7 +17,7 @@ export async function listAgentMembersByAgent(agentSlugs: readonly string[]) {
   const members = new Map(slugs.map(slug => [slug, [] as AgentMember[]]))
   if (!slugs.length) return {}
   const rows = await db.select({ agentSlug: agentAcl.agentSlug, id: agentAcl.userId, role: agentAcl.role }).from(agentAcl)
-    .where(inArray(agentAcl.agentSlug, slugs))
+    .where(inList(agentAcl.agentSlug, slugs))
     // Joining time + stable ID keep faces stationary when names or roles change.
     .orderBy(asc(agentAcl.createdAt), asc(agentAcl.userId)).all()
   const profiles = await getUserSummaries(rows.map(row => row.id))
@@ -112,9 +113,8 @@ export async function addAgentUsers(agentSlug: string, userIds?: readonly string
   const ids = userIds ?? (await db.select({ id: user.id }).from(user).where(eq(user.status, 'active')).all()).map((row) => row.id)
   if (ids.length === 0) return
   const createdAt = new Date()
-  await db.insert(agentAcl)
-    .values(ids.map((userId) => ({ id: randomUUID(), userId, agentSlug, role: 'user' as const, createdAt })))
-    .onConflictDoNothing()
+  const rows = ids.map((userId) => ({ id: randomUUID(), userId, agentSlug, role: 'user' as const, createdAt }))
+  await insertInBatches(rows, 5, (chunk) => db.insert(agentAcl).values(chunk).onConflictDoNothing())
   await notifyAgentMembersChanged(agentSlug)
 }
 

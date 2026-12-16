@@ -580,6 +580,16 @@ settings.put(
   },
 )
 
+// The resource levels of a runner (the configured one unless named), for the picker of the default level.
+settings.get('/resource-levels', async (c) => {
+  const current = await getSettings()
+  const runner = (c.req.query('runner') ?? current.container.containerRunner) as ContainerRunner
+  if (!SUPPORTED_RUNNERS.includes(runner)) {
+    return c.json({ error: `Invalid runner. Must be one of: ${SUPPORTED_RUNNERS.join(', ')}` }, 400)
+  }
+  return c.json(await containerHost.describeResourceLevels(current, runner))
+})
+
 // POST /api/settings/start-runner - Start a container runtime
 settings.post('/start-runner', async (c) => {
   try {

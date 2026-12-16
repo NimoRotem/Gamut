@@ -990,5 +990,21 @@ export const migrationBundle: readonly MigrationMeta[] = [
     "bps": true,
     "folderMillis": 1797271509600,
     "hash": "f128fe33b3e489bdfd1a75909d0a51fc98389dd52c82168fee9dc4360fa687ec"
+  },
+  {
+    "sql": [
+      "CREATE INDEX `message_author_writer_latest_idx` ON `message_author` (`agent_slug`,`session_id`,`user_id`,`author_agent_slug`,\"created_at\" desc,\"id\" desc);"
+    ],
+    "bps": true,
+    "folderMillis": 1797303762570,
+    "hash": "850de8ac056f068be4022cec8f70a82f7b6d56376c114c9851576c512acdd788"
+  },
+  {
+    "sql": [
+      "ALTER TABLE `agents` ADD `resource_level` text;"
+    ],
+    "bps": true,
+    "folderMillis": 1797368211595,
+    "hash": "e4fadad35c864c767bdc500e0ce3cda9955534684f46f91362f9dc68b27b2f93"
   }
 ]

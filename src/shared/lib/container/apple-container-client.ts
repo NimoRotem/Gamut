@@ -2,7 +2,7 @@ import { execSync } from 'child_process'
 import { createHash } from 'crypto'
 import { createReadStream, createWriteStream } from 'fs'
 import { mkdtemp, rm } from 'fs/promises'
-import { tmpdir, freemem, totalmem } from 'os'
+import { tmpdir, freemem, totalmem, cpus } from 'os'
 import { join } from 'path'
 import { Readable, Transform } from 'stream'
 import { pipeline } from 'stream/promises'
@@ -12,6 +12,23 @@ import { isAdminPrivilegeCancelError, runWithAdminPrivileges } from '@shared/lib
 import { captureException, addErrorBreadcrumb } from '@shared/lib/error-reporting'
 import { getAppPort } from '@shared/lib/proxy/host-url'
 import { appleStoppedInspectSchema } from './container-stop-schema'
+import type { AppSettings } from '@shared/lib/config/settings'
+import { buildResourceLevels, overCapacityWarning, type ResourceLevel, type ResourceLevelSize } from './resource-levels'
+import { assessVmMemory } from './vm-memory'
+
+const APPLE_LEVEL_SIZES: readonly ResourceLevelSize[] = [
+  { id: '1c-2g', cpu: 1, memoryGiB: 2 },
+  { id: '2c-4g', cpu: 2, memoryGiB: 4 },
+  { id: '4c-8g', cpu: 4, memoryGiB: 8 },
+  { id: '8c-16g', cpu: 8, memoryGiB: 16 },
+]
+
+/** Each agent's container is its own VM, so a level is sized against the machine, by the rule for any VM on it. */
+function appleLevelWarning(size: ResourceLevelSize): string | undefined {
+  const memory = assessVmMemory(`${size.memoryGiB}GiB`, totalmem())
+  if (memory.level !== 'ok') return memory.message
+  return overCapacityWarning(size, { cpu: cpus().length, memoryBytes: totalmem() }, 'this machine')
+}
 
 export type AppleContainerProvisionProgress = Pick<ImagePullProgress, 'status' | 'percent'>
 
@@ -164,6 +181,14 @@ export const appleContainerProvisionIO = {
  */
 export class AppleContainerClient extends BaseContainerClient {
   static readonly runnerName = 'apple-container'
+
+  protected static runtimeResourceLevels(settings: AppSettings): ResourceLevel[] {
+    return buildResourceLevels(settings, APPLE_LEVEL_SIZES)
+  }
+
+  protected static async describeRuntimeResourceLevels(settings: AppSettings): Promise<ResourceLevel[]> {
+    return buildResourceLevels(settings, APPLE_LEVEL_SIZES, appleLevelWarning)
+  }
 
   constructor(config: ContainerConfig) {
     super(config)

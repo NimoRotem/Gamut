@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowRight, Loader2, Pencil, X } from 'lucide-react'
 import { Button } from '@renderer/components/ui/button'
 import { CreateAgentForm, type CreateAgentFormProps } from '@renderer/components/agents/create-agent-form'
@@ -6,6 +6,7 @@ import { AGENT_IDENTITY_FORM_ID, AgentIdentityStep } from '@renderer/components/
 import { AvatarView, orbRestingPhi } from '@renderer/components/agents/agent-avatar/agent-avatar'
 import { avatarSource } from '@renderer/components/agents/agent-avatar/avatar-source'
 import { AgentAddonsStep } from '@renderer/components/agents/agent-addons-step'
+import { AgentTeammatesStep } from '@renderer/components/agents/agent-teammates-step'
 import { useCreateAgentFlow, type CreateAgentFlow, type CreationOptions } from '@renderer/hooks/use-create-agent-flow'
 import type { ChosenAgentIdentity } from '@renderer/components/agents/creation-draft'
 import { CREATE_AGENT_ORB_TRANSITION } from '@renderer/components/agents/create-agent-layout'
@@ -13,8 +14,8 @@ import { getPlatform, isElectron } from '@renderer/lib/env'
 import { cn } from '@shared/lib/utils/cn'
 
 /**
- * One column for the three steps of naming an agent (name and orb, its job,
- * its add-ons) and for the row of buttons under them, so nothing shifts
+ * One column for the steps of creating an agent (name and orb, its job, its
+ * add-ons, its teammates) and for the row of buttons under them, so nothing shifts
  * sideways from one step to the next and Back and Next sit on the
  * content's own edges. 576px: the orb picker's eight tiles across, and a
  * comfortable line for the composer and the add-on rows. `max-w` is
@@ -47,7 +48,10 @@ export function agentStepWidth(flow: Pick<CreateAgentFlow, 'stage' | 'named'>): 
 /** Under the add-ons question: nothing picked here is final. */
 const ADDONS_SUBTITLE = 'You can always modify later.'
 
-/** The orb beside the job and add-ons steps' questions. */
+/** Under the teammates question: the same promise, for people. */
+const TEAMMATES_SUBTITLE = 'You can always invite more later.'
+
+/** The orb beside the questions of the steps after the name. */
 const IDENTITY_AVATAR_SIZE = 56
 
 type CreateAgentStepProps = CreationOptions & Pick<CreateAgentFormProps, 'onNavigateAway'> & {
@@ -84,8 +88,8 @@ function IdentityHeader({ identity, onEdit, question, subtitle, introduce = fals
         </button>
         <div className="min-w-0">
           <h2 className="text-2xl font-normal">
-            {/* Two sentences, a line each: the hello muted, as the add-ons
-                step's second sentence is, so the question is what stands out.
+            {/* Two sentences, a line each: the hello muted, as the later
+                steps' second sentence is, so the question is what stands out.
                 The space keeps them apart where they are read as one string.
                 A long name wraps, not truncates. */}
             {introduce && <><span className="block break-words text-muted-foreground/60">Hey there! I’m <span data-testid="agent-identity-name-label">{name}</span>.</span>{' '}</>}
@@ -108,8 +112,8 @@ export function CreateAgentStep({
 }: CreateAgentStepProps) {
   const { stage, identity, named } = flow
   // Keep the composer mounted so its draft and model selection survive step
-  // changes. The add-ons footer submits this same composer.
-  const [describeVisited, setDescribeVisited] = useState(stage === 'describe' || stage === 'addons')
+  // changes. The last step's Done submits this same composer.
+  const [describeVisited, setDescribeVisited] = useState(stage !== 'name')
   if (stage === 'describe' && !describeVisited) setDescribeVisited(true)
 
   return (
@@ -163,6 +167,13 @@ export function CreateAgentStep({
           onDreamChange={flow.setDreamSelected}
         />
       )}
+      {stage === 'teammates' && flow.agent && (
+        <AgentTeammatesStep
+          header={<IdentityHeader identity={identity} onEdit={flow.backToName} question="Should we bring in any teammates?" subtitle={TEAMMATES_SUBTITLE} />}
+          agentSlug={flow.agent.slug}
+          invitePendingRef={flow.invitePendingRef}
+        />
+      )}
     </>
   )
 }
@@ -171,7 +182,10 @@ export function CreateAgentStep({
  * The bottom row's forward button, opposite Back (both the create screen's
  * and the full wizard's): Next on the name step, which submits its form
  * so it does what Enter does; Next on the job step, which does what
- * Cmd+Enter in its composer does; Create on the add-ons step.
+ * Cmd+Enter in its composer does; Done on the last step, which is the
+ * teammates step where people can be invited and the add-ons step (then
+ * without a Next) where they cannot. Done, not Create: the agent has existed
+ * since its name was confirmed, and this only starts its first session.
  * Skipping a step is not here: it is a quiet word in the top corner
  * (`CreateAgentSkipButton`), so this row holds only the ways forward and back.
  */
@@ -197,16 +211,24 @@ export function CreateAgentContinueButton({ flow }: { flow: CreateAgentFlow }) {
       </Button>
     )
   }
-  if (flow.stage === 'addons') {
+  if (flow.stage === 'addons' && flow.invitesTeammates) {
+    return (
+      <Button disabled={flow.saving || flow.addonBusy} onClick={flow.continueToTeammates} data-testid="create-agent-addons-continue">
+        Next
+        <ArrowRight className="h-4 w-4 ml-1" />
+      </Button>
+    )
+  }
+  if (flow.stage === 'addons' || flow.stage === 'teammates') {
     return (
       <Button onClick={() => void flow.finish('session')} disabled={flow.saving || flow.addonBusy} data-testid="create-agent-finish">
         {flow.saving ? (
           <>
             <Loader2 className="h-4 w-4 mr-1 animate-spin" />
-            Creating…
+            Finishing…
           </>
         ) : (
-          'Create'
+          'Done'
         )}
       </Button>
     )
@@ -240,7 +262,7 @@ export function CreateAgentSkipButton({ flow }: { flow: CreateAgentFlow }) {
 type CreateAgentScreenProps = Omit<CreateAgentStepProps, 'flow'> & {
   /**
    * The bottom row's leading control: Back. The forward button (Next,
-   * Create) always ends the row.
+   * Done) always ends the row.
    */
   footer: (flow: CreateAgentFlow) => ReactNode
   /** A host's own quiet action for the top corner (the wizard's Skip), left of the step's. */
@@ -268,6 +290,7 @@ interface CreateAgentChromeProps {
  * X, a content column, and a bottom row as wide as it.
  */
 export function CreateAgentChrome({ children, footer, onClose, cornerActions, width = AGENT_STEP_MAX_WIDTH, 'data-testid': testId }: CreateAgentChromeProps) {
+  useEscapeToClose(onClose)
   return (
     <div className="flex h-svh bg-background overflow-hidden" data-testid={testId}>
       {isElectron() && <div className="absolute top-0 left-0 right-0 h-12 app-drag-region z-10" />}
@@ -302,6 +325,28 @@ export function CreateAgentChrome({ children, footer, onClose, cornerActions, wi
       </div>
     </div>
   )
+}
+
+/**
+ * Esc does what the X does, wherever there is an X (the onboarding wizard has
+ * none, so Esc can't drop someone out of setup). An open popover, menu or
+ * dialog takes Esc first, to close itself, as does an IME composing text.
+ */
+function useEscapeToClose(onClose: (() => void) | undefined) {
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+  const enabled = !!onClose
+  useEffect(() => {
+    if (!enabled) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      if (document.querySelector('[data-radix-popper-content-wrapper], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return
+      event.preventDefault()
+      onCloseRef.current?.()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [enabled])
 }
 
 /**

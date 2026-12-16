@@ -231,13 +231,14 @@ export async function scanArtifactsIn(
   // individual probes, not artifacts: wrapping the artifact would let each
   // slot fan out to three probes, and an artifact that gives up early (no
   // package.json) would free its slot while its two siblings still ran.
-  // Result order follows the directory listing, as before.
+  // Results come in slug order: a directory listing promises no order, and clients show this one.
   const limit = pLimit(10)
   // One clock for the whole scan, so two widgets never disagree about staleness.
   const now = Date.now()
   const scanned = await Promise.all(
     entries
       .filter((entry) => entry.kind === 'directory')
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
       .map(async (entry): Promise<{ dashboard: ArtifactInfo | null; widget: ApiAgentWidget | null }> => {
         const nothing = { dashboard: null, widget: null }
         const dir = entry.path

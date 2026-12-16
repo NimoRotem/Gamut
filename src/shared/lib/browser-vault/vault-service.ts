@@ -3,6 +3,7 @@ import { and, asc, desc, eq, gte, inArray, isNull, sql, type SQL } from 'drizzle
 import { alias } from 'drizzle-orm/sqlite-core'
 import { z } from 'zod'
 import { db } from '@shared/lib/db'
+import { inList } from '@shared/lib/db/bound-parameters'
 import { batch, changesOf } from '@shared/lib/db/batch'
 import { agentBrowserAccounts, agents, auditLog, browserAccounts, type BrowserAccount } from '@shared/lib/db/schema'
 import { KeyUnavailableError } from '@shared/lib/keys/key-manager'
@@ -235,7 +236,7 @@ export async function listGrantedAccountIds(agentSlug: string, accountIds: strin
   const rows = await db
     .select({ accountId: agentBrowserAccounts.accountId })
     .from(agentBrowserAccounts)
-    .where(and(eq(agentBrowserAccounts.agentSlug, agentSlug), inArray(agentBrowserAccounts.accountId, accountIds)))
+    .where(and(eq(agentBrowserAccounts.agentSlug, agentSlug), inList(agentBrowserAccounts.accountId, accountIds)))
     .all()
   return rows.map((row) => row.accountId)
 }
@@ -579,7 +580,7 @@ export async function listOwnedAccounts(owner: VaultOwner): Promise<ManagedAccou
     .select({ accountId: agentBrowserAccounts.accountId, slug: agentBrowserAccounts.agentSlug, name: agents.name })
     .from(agentBrowserAccounts)
     .innerJoin(agents, eq(agents.slug, agentBrowserAccounts.agentSlug))
-    .where(inArray(agentBrowserAccounts.accountId, accounts.map((account) => account.id)))
+    .where(inList(agentBrowserAccounts.accountId, accounts.map((account) => account.id)))
     .orderBy(asc(agentBrowserAccounts.createdAt))
     .all()
   return accounts.map((account) => {

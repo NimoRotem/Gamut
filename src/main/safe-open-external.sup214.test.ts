@@ -44,6 +44,7 @@ describe('SUP-214: safeOpenExternal scheme allowlist', () => {
       // x-apple.systempreferences: is first-party-only (app UI). The popup path
       // rejects it even though safeOpenExternalFromApp allows it.
       'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+      'docker-desktop://dashboard/open',
     ]
     for (const url of unsafe) {
       it(`rejects ${url}`, async () => {
@@ -77,6 +78,7 @@ describe('SUP-214: safeOpenExternal scheme allowlist', () => {
       'sms:+15551234&body=%2Fsetup', // iMessage setup link
       'tel:+15551234',
       'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility', // computer-use helper
+      'docker-desktop://dashboard/open', // runtime settings: Docker Desktop's memory limit
     ]
     for (const url of allowed) {
       it(`forwards ${url}`, async () => {

@@ -16,10 +16,8 @@ import { useNavigate } from '@tanstack/react-router'
 import { SessionContextMenu } from '@renderer/components/sessions/session-context-menu'
 import { sortSessionsByActivity, type SessionSortOrder } from '@shared/lib/session-ordering'
 import { UnreadDot } from '@renderer/components/agents/status-indicators'
-import { UserAvatarStack } from '@renderer/components/ui/user-avatar-stack'
-import { cn } from '@shared/lib/utils/cn'
-import type { ApiSession } from '@shared/lib/types/api'
-import type { UserSummary } from '@shared/lib/user-profile-schema'
+import { PresenceRow } from '@renderer/components/presence/presence-row'
+import type { ApiMessageSender, ApiSession, ApiSessionAgent, ApiSessionAgentParticipant, ApiSessionParticipant } from '@shared/lib/types/api'
 
 export interface SessionItem {
   id: string
@@ -31,8 +29,12 @@ export interface SessionItem {
   hasUnreadNotifications?: boolean
   hasUnreadMention?: boolean
   pendingWakeAt?: string
-  /** The people who wrote in it, in the order they first did (auth mode). */
-  participants?: UserSummary[]
+  /** The people who wrote in it, in the order they first did, with their last message (auth mode). */
+  participants?: ApiSessionParticipant[]
+  /** The other agents that wrote in it, likewise. Never the session's own agent. */
+  agentParticipants?: ApiSessionAgentParticipant[]
+  /** The other agents waiting on its answer, as its header shows them (auth mode). */
+  agentsHere?: ApiSessionAgent[]
 }
 
 /** A session from the API as a row. Its dates arrive as JSON strings, though typed as `Date`. */
@@ -48,6 +50,8 @@ export function toSessionItem(s: ApiSession): SessionItem {
     isAwaitingInput: s.isAwaitingInput,
     hasUnreadNotifications: s.hasUnreadNotifications,
     participants: s.participants,
+    agentParticipants: s.agentParticipants,
+    agentsHere: s.agentsHere,
   }
 }
 
@@ -69,15 +73,29 @@ interface RelatedSessionsProps {
   awaitingFirst?: boolean
   /** Shown right under the last row, above the page controls. */
   afterRows?: ReactNode
-  /** Draw each row's participants, as the sidebar draws a shared agent's members. */
-  showParticipants?: boolean
+  /**
+   * Given, each row carries the session header's presence row at `sm`: who
+   * has the session open now and who wrote in it, and the same list behind
+   * it. Only for an agent a second person can open.
+   */
+  presence?: RowPresence
 }
+
+/** What the rows' presence rows need beyond each session's own fields. */
+export interface RowPresence {
+  /** For the list's Invite button, which shares the agent. */
+  agentName: string
+  /** Who has each session open now, by session id: one read for the whole list (`usePeopleHereBySession`). */
+  peopleHereBySession: ReadonlyMap<string, readonly ApiMessageSender[]>
+}
+
+const NOBODY: readonly never[] = []
 
 export type SortOrder = SessionSortOrder
 
 const DEFAULT_PAGE_SIZE = 10
 
-export function RelatedSessions({ sessions, formatDate, className, showIcon = true, title, showHeader = true, agentSlug, searchQuery, sortOrder: sortOrderProp, dateAsTitle = false, formatSubtext, pageSize = DEFAULT_PAGE_SIZE, limit, awaitingFirst = false, afterRows, showParticipants = false }: RelatedSessionsProps) {
+export function RelatedSessions({ sessions, formatDate, className, showIcon = true, title, showHeader = true, agentSlug, searchQuery, sortOrder: sortOrderProp, dateAsTitle = false, formatSubtext, pageSize = DEFAULT_PAGE_SIZE, limit, awaitingFirst = false, afterRows, presence }: RelatedSessionsProps) {
   const [page, setPage] = useState(0)
   const [sortOrderInternal, setSortOrder] = useState<SortOrder>('newest')
   const sortOrder = sortOrderProp ?? sortOrderInternal
@@ -133,7 +151,7 @@ export function RelatedSessions({ sessions, formatDate, className, showIcon = tr
             searchQuery={searchQuery}
             dateAsTitle={dateAsTitle}
             formatSubtext={formatSubtext}
-            showParticipants={showParticipants}
+            presence={presence}
           />
         ))}
       </div>
@@ -171,7 +189,7 @@ export function RelatedSessions({ sessions, formatDate, className, showIcon = tr
   )
 }
 
-function SessionRow({ session, showIcon, formatDate, agentSlug: agentSlugProp, searchQuery, dateAsTitle = false, formatSubtext, showParticipants = false }: { session: SessionItem; showIcon: boolean; formatDate: (date: string) => string; agentSlug?: string; searchQuery?: string; dateAsTitle?: boolean; formatSubtext?: (date: string) => string; showParticipants?: boolean }) {
+function SessionRow({ session, showIcon, formatDate, agentSlug: agentSlugProp, searchQuery, dateAsTitle = false, formatSubtext, presence }: { session: SessionItem; showIcon: boolean; formatDate: (date: string) => string; agentSlug?: string; searchQuery?: string; dateAsTitle?: boolean; formatSubtext?: (date: string) => string; presence?: RowPresence }) {
   const { selectedAgentSlug } = useRouteLocation()
   const navigate = useNavigate()
   const agentSlug = agentSlugProp ?? selectedAgentSlug
@@ -233,8 +251,28 @@ function SessionRow({ session, showIcon, formatDate, agentSlug: agentSlugProp, s
           </div>
         )}
       </div>
-      {showParticipants && !!session.participants?.length && (
-        <ParticipantFaces participants={session.participants} hasMenu={!!agentSlug} sessionId={session.id} />
+      {presence && agentSlug && (
+        // Everything the row shows comes from the session list and from one
+        // presence read for the whole list, not from a read per row: a page of
+        // rows would otherwise ask the server for each session in turn. The
+        // session list already carries who wrote, with their last messages.
+        <PresenceRow
+          agentSlug={agentSlug}
+          agentName={presence.agentName}
+          place={{ kind: 'session', sessionId: session.id }}
+          here={presence.peopleHereBySession.get(session.id) ?? NOBODY}
+          agentsHere={session.agentsHere ?? NOBODY}
+          wrote={{ people: session.participants ?? NOBODY, agents: session.agentParticipants ?? NOBODY }}
+          size="sm"
+          onItsOwnPage={false}
+          testId={`presence-row-session-${session.id}`}
+          // Beside the options button's spot, and they stay there. The faces
+          // open a list, so they do not slide into that spot at rest as
+          // decorative faces may: a pointer coming to click them would make
+          // the row hover, slide them away and show the options button under
+          // the pointer instead.
+          className="mr-7"
+        />
       )}
       {agentSlug && (
         <div className="absolute right-1 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 touch:opacity-100 transition-opacity">
@@ -284,30 +322,5 @@ function SessionRow({ session, showIcon, formatDate, agentSlug: agentSlugProp, s
     >
       {row}
     </SessionContextMenu>
-  )
-}
-
-function participantName(person: UserSummary): string {
-  return person.name || person.email || 'Someone'
-}
-
-function ParticipantFaces({ participants, hasMenu, sessionId }: { participants: UserSummary[]; hasMenu: boolean; sessionId: string }) {
-  const names = participants.map(participantName).join(', ')
-  return (
-    // Laid out beside the options button's spot, so the name truncates before
-    // it either way; at rest the faces slide into that spot, flush right, and
-    // they make room again whenever the button shows (hover, keyboard focus,
-    // or always on touch). Like the sidebar's member faces.
-    <span
-      className={cn(
-        'shrink-0',
-        hasMenu && 'mr-7 translate-x-7 transition-transform duration-200 ease-out group-hover:translate-x-0 group-has-[:focus-visible]:translate-x-0 touch:translate-x-0 motion-reduce:transition-none',
-      )}
-      title={names}
-      data-testid={`session-participants-${sessionId}`}
-    >
-      <UserAvatarStack users={participants} />
-      <span className="sr-only">, with {names}</span>
-    </span>
   )
 }

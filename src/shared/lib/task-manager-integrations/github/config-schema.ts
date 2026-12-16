@@ -1,10 +1,10 @@
 import { z } from 'zod'
 import { integrationRelayConfigShape } from '../../agent-integrations/transport'
+import { integrationMcpToolsSchema } from '../../mcp/connection-schema'
 
 export const githubSlugSchema = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9-]*$/).max(100)
 export const githubSetupInputSchema = z.object({ organization: githubSlugSchema.optional() }).strict()
 export const githubAuthorizationInputSchema = z.object({}).strict()
-export const githubToolsSchema = z.array(z.object({ name: z.string(), description: z.string().optional(), inputSchema: z.record(z.string(), z.unknown()).optional() }))
 export const githubConfigSchema = z.object({
   redirectUri: z.url(),
   organization: githubSlugSchema.optional(),
@@ -21,7 +21,7 @@ export const githubConfigSchema = z.object({
   /** A non-owner asked the organization's owners to install the app. */
   installationRequested: z.boolean().optional(),
   pending: z.object({ stateHash: z.string(), expiresAt: z.number(), phase: z.enum(['manifest', 'installation']), claimed: z.boolean().default(false) }).optional(),
-  mcp: z.object({ available: z.boolean(), checkedAt: z.number(), tools: githubToolsSchema.optional() }).optional(),
+  mcp: z.object({ available: z.boolean(), checkedAt: z.number(), tools: integrationMcpToolsSchema.optional() }).optional(),
 })
 export type GitHubConfig = z.infer<typeof githubConfigSchema>
 

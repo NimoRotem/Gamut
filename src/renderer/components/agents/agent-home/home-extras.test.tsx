@@ -61,6 +61,19 @@ vi.mock('@renderer/hooks/use-agent-preferences', () => ({
   useUpdateAgentPreferences: () => ({ mutate: vi.fn(), isPending: false }),
 }))
 
+vi.mock('@renderer/hooks/use-agent-resource-level', () => ({
+  useAgentResourceLevel: () => ({
+    data: {
+      levelId: 'default',
+      levels: [
+        { id: 'default', label: 'Default', cpu: 2, memory: '4g' },
+        { id: 'large', label: 'Large', cpu: 4, memory: '8g' },
+      ],
+    },
+  }),
+  useUpdateAgentResourceLevel: () => ({ mutate: vi.fn(), isPending: false }),
+}))
+
 vi.mock('@renderer/context/user-context', () => ({
   useUser: () => ({ isAuthMode: false, isAdmin: false, canAdminAgent: () => true }),
 }))
@@ -105,6 +118,7 @@ describe('HomeExtras', () => {
     expect(group.getByTestId('home-default-model-card')).toBeInTheDocument()
     expect(group.getByTestId('home-session-auto-delete-card')).toBeInTheDocument()
     expect(group.getByTestId('home-api-log-auto-delete-card')).toBeInTheDocument()
+    expect(group.getByTestId('home-resource-level-card')).toBeInTheDocument()
     expect(group.getByTestId('home-capability-subagents-card')).toBeInTheDocument()
     expect(group.getByTestId('home-capability-workflows-card')).toBeInTheDocument()
     // The navigation rows are their own card.

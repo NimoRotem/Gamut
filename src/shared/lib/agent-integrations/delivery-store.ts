@@ -1,5 +1,6 @@
 import { and, eq, inArray, lte, sql, asc, or } from 'drizzle-orm'
 import { db } from '../db'
+import { inList } from '../db/bound-parameters'
 import { batch, changesOf, insertWhere } from '../db/batch'
 import { chatIntegrations, chatIntegrationSessions, integrationDeliveries as rows } from '../db/schema'
 import { parseDeliveryEnvelope } from './delivery-schema'
@@ -10,6 +11,12 @@ const waiting = () => or(eq(rows.state, 'pending'), and(eq(rows.state, 'sending'
 const unfinished = ['pending', 'preparing', 'sending'] as const
 const runnable = () => sql`exists (select 1 from ${chatIntegrations} where ${chatIntegrations.id} = ${rows.integrationId} and ${chatIntegrations.status} in ('active', 'error'))`
 export const DELIVERY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
+
+/** The first input may be accepted before the manager creates its session mapping. */
+export async function hasPendingDelivery(integrationId: string, externalId: string): Promise<boolean> {
+  return !!await db.select({ id: rows.id }).from(rows)
+    .where(and(eq(rows.integrationId, integrationId), eq(rows.externalId, externalId), inArray(rows.state, [...unfinished]))).limit(1).get()
+}
 
 export const deliveryStore = {
   async accept(integrationId: string, event: IntegrationInputEvent, route: IntegrationRoute): Promise<Exclude<IntegrationInputResult, 'retry'>> {
@@ -31,14 +38,14 @@ export const deliveryStore = {
   },
   async due(availableIds: readonly string[]) {
     if (!availableIds.length) return []
-    return db.select().from(rows).where(and(runnable(), inArray(rows.integrationId, [...availableIds]), waiting()))
+    return db.select().from(rows).where(and(runnable(), inList(rows.integrationId, availableIds), waiting()))
       // Bursts can share both timestamps. Use database insertion order to break
       // that tie; the random delivery UUID is an identity, not an ordering key.
       .orderBy(asc(rows.nextAttemptAt), asc(rows.createdAt), asc(sql`${rows}.rowid`)).limit(100).all()
   },
   async nextDue(availableIds?: readonly string[]) {
     if (availableIds && !availableIds.length) return undefined
-    return db.select({ at: rows.nextAttemptAt }).from(rows).where(and(runnable(), availableIds ? inArray(rows.integrationId, [...availableIds]) : undefined, waiting()))
+    return db.select({ at: rows.nextAttemptAt }).from(rows).where(and(runnable(), availableIds ? inList(rows.integrationId, availableIds) : undefined, waiting()))
       .orderBy(asc(rows.nextAttemptAt)).limit(1).get()
   },
   async ownsInput(id: string, owner: string) {

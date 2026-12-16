@@ -111,7 +111,7 @@ describe('useRecentSessions', () => {
 })
 
 /**
- * A view that lists every session (the agent's home, its sessions page) keeps
+ * A view that lists every session (expanded Agent Home, its sessions page) keeps
  * the full list live. Its reads carry the slice, which then does not read for
  * itself, and leaving the view shows the newest rows the tab has, not the
  * slice's own older read.

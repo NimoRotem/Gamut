@@ -93,7 +93,8 @@ export class InMemoryFileOps implements StoreFileOps {
       if (remainder.includes('/')) continue
       entries.push({ name: remainder, path: candidate, kind: this.dirs.has(candidate) ? 'directory' : 'file' })
     }
-    return entries
+    // A listing promises no order. Reverse name order makes a caller that assumes one fail here, not in production.
+    return entries.sort((a, b) => (a.name < b.name ? 1 : a.name > b.name ? -1 : 0))
   }
 
   async stat(workspacePath: string): Promise<FileStat | null> {

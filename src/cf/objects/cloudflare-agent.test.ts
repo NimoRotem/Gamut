@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
-import { inactivityTimeoutMs, AgentDurableObject, bridgeWebSocket, coldFiles, restoreBudgetMs, serveWorkspaceRequest } from './cloudflare-agent'
+import { inactivityTimeoutMs, AgentDurableObject, bridgeWebSocket, restoreBudgetMs, serveWorkspaceRequest } from './cloudflare-agent'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
 import { heldObjectActor, objectActor } from './object-actors'
 import { SavedWorkspace, linkTarget, type ListedObject } from '../lib/saved-workspace'
@@ -10,6 +10,7 @@ import { captureException } from '@shared/lib/error-reporting'
 import { describeFileOpsContract } from '@shared/lib/agent-actor/testing/file-ops-contract'
 import { createCloudflareFileOps } from '../cloudflare-file-ops'
 import { sleepingStoreOn } from '../cloudflare-container-control'
+import { coldFiles } from '../container/workspace-restore.mjs'
 import { memoryR2Bucket } from '../testing/memory-r2-bucket'
 
 vi.mock('@shared/lib/error-reporting', () => ({ captureException: vi.fn() }))
@@ -868,6 +869,16 @@ describe('coldFiles', () => {
     expect(paths(coldFiles(files, 2_000))).toEqual(['media/launch.mp4'])
   })
 
+  it('selects the same equal-size files at pack time and wake regardless of input order', () => {
+    const first = sized('reports/a.csv', 60 * MiB)
+    const second = sized('reports/b.csv', 60 * MiB)
+    const atStop = coldFiles([second, first], 1_000)
+    const atWake = coldFiles([first, second], 1_000)
+
+    expect(paths(atStop)).toEqual(['reports/b.csv'])
+    expect(paths(atWake)).toEqual(paths(atStop))
+  })
+
   it('counts each file, so many small files fill the budget too: about 7,500 a second', () => {
     const files = Array.from({ length: 10_000 }, (_, i) => sized(`cache/f${i}`, 1))
 
@@ -935,7 +946,7 @@ describe('bridgeWebSocket', () => {
 
 describe("AgentDurableObject starting its agent's container", () => {
   const SNAPSHOT = { id: 'snap-1', name: 'agent-0.6.11', size: 2254857830 }
-  type Start = { image?: string; containerSnapshot?: unknown; entrypoint: string[]; env: Record<string, string> }
+  type Start = { image?: string; containerSnapshot?: unknown; entrypoint: string[]; env: Record<string, string>; instance: string }
 
   /** The real start code over a container that records each start; `ports` says whether the n-th start's port opens. */
   function starting(variable: string | undefined, ports: boolean[] = [true]) {
@@ -967,7 +978,8 @@ describe("AgentDurableObject starting its agent's container", () => {
         if (!ports[starts.length - 1]) throw new Error("Port 8090 of agent sales agent's container did not open")
       },
     })
-    const start = () => (object as unknown as { startContainer(env: Record<string, string>): Promise<void> }).startContainer({ AGENT_ID: 'sales agent' })
+    const start = (instance = 'standard-3') =>
+      (object as unknown as { startContainer(env: Record<string, string>, instance: string): Promise<void> }).startContainer({ AGENT_ID: 'sales agent' }, instance)
     return { start, starts, calls }
   }
 
@@ -1020,6 +1032,14 @@ describe("AgentDurableObject starting its agent's container", () => {
 
     expect(starts.map((options) => (options.containerSnapshot ? 'snapshot' : 'image'))).toEqual(['image'])
     expect(captureException).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts the snapshot and the image fallback on the instance type picked for the agent', async () => {
+    const { start, starts } = starting(JSON.stringify(SNAPSHOT), [false, true])
+
+    await start('standard-4')
+
+    expect(starts.map((options) => options.instance)).toEqual(['standard-4', 'standard-4'])
   })
 
   it('fails the start when the image does not come up either', async () => {
@@ -1143,6 +1163,20 @@ describe('AgentDurableObject writing a file while its agent sleeps', () => {
     expect(agent.r2.saved()).toEqual(['reports/q3.md'])
   })
 
+  it('lets the container restore in place without returning the full listing', async () => {
+    const agent = runningAgent(false)
+    const requests: Request[] = []
+    Object.assign(agent.object, { containerFetch: async (req: Request) => {
+      requests.push(req)
+      return new Response(null, { status: 204 })
+    } })
+
+    await (agent.object as unknown as { restoreWorkspace(): Promise<void> }).restoreWorkspace()
+
+    expect(requests).toHaveLength(1)
+    expect(requests[0].headers.get('x-restore-budget-ms')).toBe('2000')
+  })
+
   it('restores each entry as it was saved: a file with its mode and time, a folder, a link with its target, each with its version', async () => {
     const agent = runningAgent(false)
     agent.r2.seed('AGENTS.md', 'first', { mode: '600', mtime: String(Date.UTC(2026, 9, 22, 12)) }, { version: 'v1' })
@@ -1188,6 +1222,19 @@ describe('AgentDurableObject writing a file while its agent sleeps', () => {
 
     expect(restore.files.map((entry) => entry.path).sort()).toEqual(['AGENTS.md', 'media/launch.mp4'])
     expect(restore.cold).toEqual(['media/launch.mp4'])
+  })
+
+  it('restores a container listing too large to spread into a single call', async () => {
+    const workspace = new SavedWorkspace(r2Bucket().bucket, OBJECT)
+    const listed: ListedObject[] = Array.from({ length: 200_000 }, (_, i) => ({
+      key: `report-${299_999 - i}.csv`, size: 1, version: 'v1', customMetadata: {},
+    }))
+
+    const files = await workspace.list(listed)
+
+    expect(files).toHaveLength(listed.length)
+    expect(files[0].path).toBe('report-100000.csv')
+    expect(files[files.length - 1].path).toBe('report-299999.csv')
   })
 
   it("takes the container's listing in any order as its own: in key order, and without what a file at a path hides", async () => {

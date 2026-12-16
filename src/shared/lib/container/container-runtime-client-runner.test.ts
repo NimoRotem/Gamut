@@ -59,7 +59,11 @@ vi.mock('@shared/lib/proxy/host-url', () => ({
 vi.mock('@shared/lib/db', () => ({
   db: {
     select: () => ({
-      from: () => ({ innerJoin: () => ({ where: vi.fn().mockResolvedValue([]) }) }),
+      from: () => ({
+        innerJoin: () => ({ where: vi.fn().mockResolvedValue([]) }),
+        // The agent's own row: no resource level picked.
+        where: () => ({ get: async () => undefined }),
+      }),
     }),
   },
 }))
@@ -69,6 +73,7 @@ vi.mock('@shared/lib/db/schema', () => ({
   agentConnectedAccounts: 'agent_connected_accounts_table',
   agentRemoteMcps: 'agent_remote_mcps_table',
   remoteMcpServers: 'remote_mcp_servers_table',
+  agents: { slug: 'slug', resourceLevel: 'resource_level' },
 }))
 
 vi.mock('drizzle-orm', () => ({

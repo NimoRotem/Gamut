@@ -1,4 +1,4 @@
-import { and, eq, notInArray, or, sql, type AnyColumn } from 'drizzle-orm'
+import { and, eq, not, or, sql, type AnyColumn } from 'drizzle-orm'
 import { db } from '@shared/lib/db'
 import { inList } from '@shared/lib/db/bound-parameters'
 import { user } from '@shared/lib/db/schema'
@@ -46,7 +46,7 @@ export async function searchUserSummaries(query: string | undefined, excludeIds:
     sql`${column} LIKE ${`%${escaped}%`} ESCAPE '\\'`
   const profiles = await db.select(userProfileFields()).from(user).where(and(
     // Exclude before limiting, so existing members don't consume result slots.
-    excludeIds.length ? notInArray(user.id, [...excludeIds]) : undefined,
+    excludeIds.length ? not(inList(user.id, excludeIds)) : undefined,
     escaped ? or(matchesQuery(user.name), matchesQuery(user.email)) : undefined,
   )).limit(50).all()
   return profiles.map(toUserProfile)

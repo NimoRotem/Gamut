@@ -43,7 +43,16 @@ export class AgentPage {
     await this.page.locator('[data-testid="create-agent-prompt"]').fill(prompt)
     await this.page.locator('[data-testid="create-agent-continue"]').click()
     await expect(this.page.locator('[data-testid="agent-addons-step"]')).toBeVisible()
-    await this.page.locator('[data-testid="create-agent-finish"]').click()
+    // In Cloud the agent's owner is asked about teammates before Create;
+    // elsewhere add-ons is the last step and Create is already there.
+    const toTeammates = this.page.locator('[data-testid="create-agent-addons-continue"]')
+    const finish = this.page.locator('[data-testid="create-agent-finish"]')
+    await expect(toTeammates.or(finish)).toBeVisible()
+    if (await toTeammates.isVisible()) {
+      await toTeammates.click()
+      await expect(this.page.locator('[data-testid="agent-teammates-step"]')).toBeVisible()
+    }
+    await finish.click()
 
     // Wait for the session before following its breadcrumb back home.
     await expect(this.page.locator('[data-testid="message-list"]')).toBeVisible({ timeout: 15000 })

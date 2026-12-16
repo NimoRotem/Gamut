@@ -1,6 +1,6 @@
-import { and, eq, inArray, ne, sql } from 'drizzle-orm'
+import { and, eq, ne, sql } from 'drizzle-orm'
 import { db } from '../../db'
-import { chatIntegrations, integrationDeliveries } from '../../db/schema'
+import { chatIntegrations } from '../../db/schema'
 import { requireIntegrationReconnect } from '../../agent-integrations/lifecycle'
 import { githubConfigSchema, parseGitHubConfig, type GitHubConfig } from './config-schema'
 
@@ -43,11 +43,4 @@ export async function revokeGitHubAuthorization(id: string, version: string | un
     if (await requireIntegrationReconnect({ integrationId: id, expectedConfig: row.config,
       config: githubConfigSchema.parse({ ...config, authorizationError: message, mcp: undefined }), message })) return
   }
-}
-
-/** The first input may be accepted before the manager creates its session mapping. */
-export async function hasPendingGitHubInput(integrationId: string, taskId: string): Promise<boolean> {
-  return !!await db.select({ id: integrationDeliveries.id }).from(integrationDeliveries)
-    .where(and(eq(integrationDeliveries.integrationId, integrationId), eq(integrationDeliveries.externalId, taskId),
-      inArray(integrationDeliveries.state, ['pending', 'preparing', 'sending']))).limit(1).get()
 }

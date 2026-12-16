@@ -17,6 +17,8 @@
  * the host stay in this isolate, which shares the org's database and AppState. The agent's idle
  * check runs on this object's alarm, which outlives the isolate.
  */
+import { cloudflareInstanceType } from '@shared/lib/container/cloudflare-container-runtime'
+import { deploymentCatalog, resolveResourceLevel } from '@shared/lib/container/resource-levels'
 import { DurableObject, type Container, type DurableObjectState, type SqlStorage, type WorkerWebSocket } from 'cloudflare:workers'
 import { ASLEEP_HEADER, sleepingStoreOn, type AgentCalls, type ByteRange, type StoredEntry, type StoredRefusal } from '../cloudflare-container-control'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
@@ -31,6 +33,7 @@ import { SavedWorkspace, inPool, isSavedKey, type ListedObject, type WorkspaceFi
 import { workspaceMoveSchema, workspacePackManifestSchema, workspacePackPlanSchema, workspacePackSealSchema, workspaceRemovalSchema } from '../lib/saved-workspace-schema'
 import type { Env } from '../index'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
+import { coldFiles } from '../container/workspace-restore.mjs'
 import { nearStorage } from '../lib/object-location'
 
 // The agent server's port: the image's PORT, SuperAgent's CONTAINER_INTERNAL_PORT. Not imported:
@@ -78,9 +81,6 @@ const ASLEEP_LIVE: AgentLiveSummary = {
   openRequests: [],
   pendingReviews: [],
 }
-// 2 vCPU: on standard-1 (1/2 vCPU) creating a session in the container took about 5.7 s, here about 2.5 s.
-// A deployment picks another size with AGENT_INSTANCE_TYPE.
-const INSTANCE = 'standard-3'
 // The hosts the container calls this deploy on: the API, and the saved workspace's bytes.
 const HOST = 'host.internal'
 const WORKSPACE = 'workspace.internal'
@@ -92,18 +92,6 @@ const BYTE_RANGE = /^bytes=(\d+)-(\d+)$/
 // RESTORE_BUDGET_MS, up to the most a start should spend on it.
 const DEFAULT_RESTORE_BUDGET_MS = 2_000
 const MAX_RESTORE_BUDGET_MS = 3_000
-// What a start from the pack spends per file, measured in an agent container (2026-12-07): with the
-// download in parts, a 300 MiB pack restored at 112 to 166 MiB a second, held back by unpacking and
-// writing, not the download; files unpack at about 7,500 a second. A file counts at its own size, not
-// its packed size: text packs smaller, so it costs less than this.
-const RESTORE_BYTES_PER_SECOND = 100 * 1024 ** 2
-const RESTORE_FILES_PER_SECOND = 7_500
-// What the agent reads when it starts: its settings, skills, memory and session records (.claude),
-// its dashboards (artifacts), and the files named here. A start copies these before any other
-// file, so that it reads none of them over the network.
-const READ_AT_START_FOLDERS = ['.claude/', 'artifacts/']
-const READ_AT_START_FILES = ['AGENTS.md', 'CLAUDE.md', '.env', '.superagent-sessions.json', '.superagent-warm-profile.json', '.slash-commands.json', 'bookmarks.json']
-const readAtStart = (path: string) => READ_AT_START_FILES.includes(path) || READ_AT_START_FOLDERS.some((folder) => path.startsWith(folder))
 // The cf-workspace-server serves a cold file's bytes by fetching the store, so a save's reads of
 // cold files and that serving fetch both draw on the libuv thread pool. Sized well above the save
 // scan's read concurrency (container/workspace-scan.mjs inPool, 32, with an incremental save able
@@ -134,29 +122,6 @@ const IDLE_CHECK_RETRY_MAX_MS = 15 * 60_000
 export function restoreBudgetMs(value: string | undefined): number {
   const ms = Number(value?.trim() || NaN)
   return Number.isFinite(ms) && ms >= 0 ? Math.min(ms, MAX_RESTORE_BUDGET_MS) : DEFAULT_RESTORE_BUDGET_MS
-}
-
-/** How long a start takes to copy `file` to its disk, in ms. */
-const restoreCostMs = (file: WorkspaceFile) => (file.size / RESTORE_BYTES_PER_SECOND + 1 / RESTORE_FILES_PER_SECOND) * 1000
-
-/**
- * The files a start leaves in R2 (its cold files). The container copies the others to its disk:
- * first the files the agent reads at its start, then the smallest first, while copying them fits
- * `budgetMs`. Smallest first keeps the most files on the disk for the time, so the fewest are read
- * over the network later.
- */
-export function coldFiles(files: WorkspaceFile[], budgetMs = DEFAULT_RESTORE_BUDGET_MS): WorkspaceFile[] {
-  const cold: WorkspaceFile[] = []
-  let spentMs = 0
-  const copyOrder = files
-    .filter((file) => (file.kind ?? 'file') === 'file')
-    .sort((a, b) => Number(readAtStart(b.path)) - Number(readAtStart(a.path)) || a.size - b.size)
-  for (const file of copyOrder) {
-    const costMs = restoreCostMs(file)
-    if (spentMs + costMs > budgetMs) cold.push(file)
-    else spentMs += costMs
-  }
-  return cold
 }
 
 /**
@@ -534,14 +499,14 @@ export class AgentDurableObject extends DurableObject<Env> {
   // A running container may be in a session, which a restart would cut off from its host.
   private readonly mayRestart = (): boolean => !this.ctx.container?.running
 
-  startAgent(envVars: Record<string, string>): Promise<void> {
-    this.starting ??= this.bootAgent(envVars).finally(() => {
+  startAgent(envVars: Record<string, string>, resourceLevel?: string): Promise<void> {
+    this.starting ??= this.bootAgent(envVars, resourceLevel).finally(() => {
       this.starting = undefined
     })
     return this.starting
   }
 
-  private async bootAgent(envVars: Record<string, string>): Promise<void> {
+  private async bootAgent(envVars: Record<string, string>, resourceLevel?: string): Promise<void> {
     // A start that arrives during a stop runs after it, on a fresh container.
     if (this.stopping) await this.stopping
     if (await this.containerUp()) {
@@ -552,12 +517,15 @@ export class AgentDurableObject extends DurableObject<Env> {
       // Running without a launched agent: it was not started here, so it has neither the env nor the workspace.
       await this.destroy()
     }
-    await this.startContainer(envVars)
+    const catalog = deploymentCatalog(this.env.AGENT_RESOURCE_CATALOG, true)
+    const level = catalog ? resolveResourceLevel(catalog, resourceLevel) : undefined
+    const instance = level?.instance ?? cloudflareInstanceType(this.env.AGENT_INSTANCE_TYPE)
+    await this.startContainer(envVars, instance)
     if (!(await this.withStore(() => this.restoreWorkspace()))) {
       // The pack failed part way: a fresh container copies the files one by one.
       await this.destroy()
       await this.containerExit()
-      await this.startContainer(envVars)
+      await this.startContainer(envVars, instance)
       await this.withStore(() => this.restoreWorkspace())
     }
     await this.containerFetch(new Request('http://container/launch', { method: 'POST' }), WORKSPACE_SERVER_PORT)
@@ -734,26 +702,26 @@ export class AgentDurableObject extends DurableObject<Env> {
 
   // From the deployment's container snapshot when it names one, and from the image when it names
   // none or the snapshot start fails: an agent must start either way.
-  private async startContainer(env: Record<string, string>): Promise<void> {
+  private async startContainer(env: Record<string, string>, instance: string): Promise<void> {
     const snapshot = this.containerSnapshot()
     if (snapshot) {
       try {
-        await this.startFrom({ containerSnapshot: snapshot, entrypoint: snapshotStartCommand(WORKSPACE_SERVER) }, env)
+        await this.startFrom({ containerSnapshot: snapshot, entrypoint: snapshotStartCommand(WORKSPACE_SERVER) }, env, instance)
         console.log(`[AgentDurableObject ${this.agentName()}] container started from snapshot ${snapshot.name}`)
         return
       } catch (error) {
         await this.fallBackToImage(`starting from container snapshot ${snapshot.name} failed`, error, { snapshot: snapshot.name })
       }
     }
-    await this.startFrom({ image: this.container.images.agent, entrypoint: WORKSPACE_SERVER }, env)
+    await this.startFrom({ image: this.container.images.agent, entrypoint: WORKSPACE_SERVER }, env, instance)
   }
 
-  private async startFrom(source: { image: string; entrypoint: string[] } | { containerSnapshot: ContainerSnapshot; entrypoint: string[] }, env: Record<string, string>): Promise<void> {
+  private async startFrom(source: { image: string; entrypoint: string[] } | { containerSnapshot: ContainerSnapshot; entrypoint: string[] }, env: Record<string, string>, instance: string): Promise<void> {
     // Calls to the deploy's hosts are routed before each start, as the container may call them at once:
     // the routes of a container that was destroyed do not carry over to the next one.
     await this.routeContainerCalls()
     this.jobsDone = false
-    this.container.start({ ...source, instance: this.env.AGENT_INSTANCE_TYPE?.trim() || INSTANCE, enableInternet: true, env: { UV_THREADPOOL_SIZE: WORKSPACE_SERVER_THREADPOOL, ...env } })
+    this.container.start({ ...source, instance, enableInternet: true, env: { UV_THREADPOOL_SIZE: WORKSPACE_SERVER_THREADPOOL, ...env } })
     this.watchContainer()
     await this.container.setInactivityTimeout(await this.inactivityTimeout())
     await this.waitForPort(WORKSPACE_SERVER_PORT)
@@ -940,12 +908,17 @@ export class AgentDurableObject extends DurableObject<Env> {
   private async restoreFileByFile(): Promise<void> {
     // The container lists the saved files: this object waits on only 6 R2 requests at a time (a
     // Cloudflare limit), while the container's run side by side.
-    const listing = await this.containerFetch(new Request('http://container/list', { method: 'POST' }), WORKSPACE_SERVER_PORT)
+    const budget = restoreBudgetMs(this.env.RESTORE_BUDGET_MS)
+    const listing = await this.containerFetch(new Request('http://container/list', {
+      method: 'POST', headers: { 'x-restore-budget-ms': String(budget) },
+    }), WORKSPACE_SERVER_PORT)
+    // New containers restore the listing in place. Older snapshots return it for this object to plan.
+    if (listing.status === 204) return
     if (!listing.ok) throw new Error(`Workspace listing failed: ${await listing.text()}`)
     const files = await this.workspace.list((await listing.json()) as ListedObject[])
     if (files.length === 0) return
     // The files the container will keep only in R2, and read there when the agent uses them.
-    const cold = coldFiles(files, restoreBudgetMs(this.env.RESTORE_BUDGET_MS))
+    const cold = coldFiles(files, budget)
     const response = await this.containerFetch(new Request('http://container/restore', { method: 'POST', body: JSON.stringify({ files, cold: cold.map((file) => file.path) }) }), WORKSPACE_SERVER_PORT)
     if (!response.ok) throw new Error(`Workspace restore failed: ${await response.text()}`)
   }

@@ -1,12 +1,64 @@
 import os from 'os'
 import { BaseContainerClient, FUSE_RUN_FLAGS, checkCommandAvailable, execWithPath } from './base-container-client'
 import type { ContainerConfig } from './types'
+import type { AppSettings } from '@shared/lib/config/settings'
+import { GIB, buildResourceLevels, overCapacityWarning, type CapacityManagement, type ResourceLevel, type ResourceLevelSize, type RuntimeCapacity } from './resource-levels'
+
+const DOCKER_LEVEL_SIZES: readonly ResourceLevelSize[] = [
+  { id: '1c-2g', cpu: 1, memoryGiB: 2 },
+  { id: '2c-4g', cpu: 2, memoryGiB: 4 },
+  { id: '4c-8g', cpu: 4, memoryGiB: 8 },
+  { id: '8c-16g', cpu: 8, memoryGiB: 16 },
+]
+
+const DOCKER_INFO_TIMEOUT_MS = 10_000
+
+/** Docker Desktop's name for itself in `docker info`. */
+const DOCKER_DESKTOP = 'Docker Desktop'
+
+/** Docker Desktop has no link to its Resources page: this opens its window, and the hint says where to go. */
+const DOCKER_DESKTOP_MANAGEMENT: CapacityManagement = {
+  label: 'Open Docker Desktop',
+  url: 'docker-desktop://dashboard/open',
+  hint: 'In Docker Desktop: Settings → Resources',
+}
+
+/**
+ * What the Docker daemon has for all its containers: Docker Desktop's VM, or
+ * the machine on native Linux. Absent when the daemon does not answer.
+ */
+async function readDockerCapacity(): Promise<RuntimeCapacity | undefined> {
+  try {
+    const { stdout } = await execWithPath('docker info --format "{{.NCPU}} {{.MemTotal}} {{.OperatingSystem}}"', { timeoutMs: DOCKER_INFO_TIMEOUT_MS })
+    const [cpuText, memoryText, ...operatingSystem] = stdout.trim().split(/\s+/)
+    const cpu = Number(cpuText)
+    const memoryBytes = Number(memoryText)
+    if (!(cpu > 0) || !(memoryBytes > 0)) return undefined
+    // The kernel keeps part of the VM's memory, so an 8 GB VM reports about 7.75 GiB.
+    const manage = operatingSystem.join(' ') === DOCKER_DESKTOP ? DOCKER_DESKTOP_MANAGEMENT : undefined
+    return { cpu, memoryBytes: Math.ceil(memoryBytes / GIB) * GIB, manage }
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * Docker implementation of ContainerClient.
  */
 export class DockerContainerClient extends BaseContainerClient {
   static readonly runnerName = 'docker'
+
+  protected static runtimeResourceLevels(settings: AppSettings): ResourceLevel[] {
+    return buildResourceLevels(settings, DOCKER_LEVEL_SIZES)
+  }
+
+  protected static async describeRuntimeResourceLevels(settings: AppSettings, capacity?: RuntimeCapacity): Promise<ResourceLevel[]> {
+    return buildResourceLevels(settings, DOCKER_LEVEL_SIZES, (size) => capacity ? overCapacityWarning(size, capacity, 'Docker') : undefined)
+  }
+
+  protected static describeResourceCapacity() {
+    return readDockerCapacity()
+  }
 
   constructor(config: ContainerConfig) {
     super(config)
