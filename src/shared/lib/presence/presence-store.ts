@@ -12,13 +12,15 @@
  * Expiry runs nothing: a tab that is not renewed just stops counting, and a
  * reader leaves it out by the clock.
  */
-import { appState, defineNamespace, reduceRecord } from '@shared/lib/app-state'
+import { randomBytes } from 'node:crypto'
+import { appState, defineNamespace, defineTopic, reduceRecord } from '@shared/lib/app-state'
+import { background } from '@shared/lib/background'
 import { captureMessage } from '@shared/lib/error-reporting'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import {
   PRESENCE_CHANGED_EVENT, PRESENCE_MIN_RENEW_MS, PRESENCE_TABS_PER_PERSON_MAX, PRESENCE_TTL_MS,
-  presenceDetailsKey, presenceLocationAgent, presenceLocationKey, presencePlaceOf, presenceUserRecordSchema,
-  type PresenceDetails, type PresencePlace, type PresenceReport, type PresenceTab,
+  presenceChangedEventSchema, presenceMoveSchema, presenceDetailsKey, presenceLocationAgent, presenceLocationKey, presencePlaceOf, presenceUserRecordSchema,
+  type PresenceDetails, type PresenceMove, type PresencePlace, type PresenceReport, type PresenceTab,
 } from './presence-schema'
 
 /**
@@ -79,6 +81,9 @@ export interface PresenceReportOutcome {
    * changes both, and a page outside any agent changes none.
    */
   readonly changedAgents: readonly string[]
+  readonly move?: PresenceMove
+  /** Only a sequenced report that won its write may steer this tab’s stream. */
+  readonly acceptedUntil?: number
 }
 
 /**
@@ -110,11 +115,15 @@ export async function reportPresence(userId: string, report: PresenceReport): Pr
     const others = live.filter(tab => tab !== mine)
 
     let next: PresenceTab[]
+    let move: PresenceMove | undefined
     if (report.state === 'left') {
       next = others
     } else {
       const sameLocation = !!mine && presenceLocationKey(mine.location) === presenceLocationKey(report.location)
+      const version = sameLocation && mine.version && presenceDetailsKey(mine.details) === presenceDetailsKey(report.details)
+        ? mine.version : randomBytes(12).toString('base64url')
       const tab: PresenceTab = {
+        version,
         tabId: report.tabId,
         sequence: report.sequence,
         location: report.location,
@@ -122,6 +131,15 @@ export async function reportPresence(userId: string, report: PresenceReport): Pr
         // When the tab came to this location: a reader lists people in the order they arrived.
         since: sameLocation ? mine.since : now,
         expiresAt: now + PRESENCE_TTL_MS,
+      }
+      // Other tabs on this agent can keep the old place occupied, supply
+      // details or change first arrival. Include expired tabs in this guard:
+      // a reader may still have one in its snapshot.
+      const location = report.location
+      if (!sameLocation && mine?.version && !mine.details && !report.details && location.kind !== 'app'
+        && presenceLocationAgent(mine.location) === location.agentSlug
+        && !stored.some(other => other !== mine && presenceLocationAgent(other.location) === location.agentSlug)) {
+        move = { userId, previous: mine.version, version, since: tab.since, place: presencePlaceOf(location) }
       }
       if (mine || others.length < PRESENCE_TABS_PER_PERSON_MAX) {
         next = [...others, tab]
@@ -142,7 +160,13 @@ export async function reportPresence(userId: string, report: PresenceReport): Pr
     const nothingToDo = (report.state === 'left' && !mine) || renewedJustNow
     if (report.sequence === undefined && changedAgents.length === 0 && nothingToDo && live.length === stored.length) return { result: { changedAgents } }
     if (next.length === 0 && departures.length === 0) return { result: { changedAgents }, value: null }
-    return { result: { changedAgents }, value: { tabs: next, ...(departures.length ? { departures } : {}) } }
+    // Expiry elsewhere can cause a second announcement. Never attach
+    // one agent's move to another agent's channel.
+    const result = move && changedAgents.length === 1 ? { changedAgents, move } : { changedAgents }
+    return {
+      result: report.sequence === undefined ? result : { ...result, acceptedUntil: now + PRESENCE_TTL_MS },
+      value: { tabs: next, ...(departures.length ? { departures } : {}) },
+    }
   })
 }
 
@@ -150,6 +174,8 @@ export async function reportPresence(userId: string, report: PresenceReport): Pr
 export interface PersonOnAgent {
   readonly userId: string
   readonly place: PresencePlace
+  readonly since: number
+  readonly version?: string
   readonly details?: PresenceDetails
 }
 
@@ -170,28 +196,31 @@ export async function readPresence(audience: ReadonlyMap<string, readonly string
   const tabsOf = new Map(userIds.map((userId, index) => [userId, records[index]?.value.tabs ?? []]))
   const now = Date.now()
   return new Map([...audience].map(([agentSlug, people]) => {
-    const found: (PersonOnAgent & { since: number })[] = []
+    const found: PersonOnAgent[] = []
     for (const userId of new Set(people)) {
       const live = (tabsOf.get(userId) ?? []).filter(tab => tab.expiresAt > now && presenceLocationAgent(tab.location) === agentSlug)
       for (const tab of visibleLocations(live).values()) {
         if (tab.location.kind === 'app') continue
-        found.push({ userId, place: presencePlaceOf(tab.location), details: tab.details, since: tab.since })
+        found.push({ userId, place: presencePlaceOf(tab.location), details: tab.details, since: tab.since, version: tab.version })
       }
     }
-    const here = found
-      .sort((a, b) => a.since - b.since || a.userId.localeCompare(b.userId))
-      .map(({ userId, place, details }): PersonOnAgent => ({ userId, place, ...(details ? { details } : {}) }))
-    return [agentSlug, here]
+    found.sort((a, b) => a.since - b.since || a.userId.localeCompare(b.userId))
+    return [agentSlug, found]
   }))
 }
 
-/**
- * Tells the agent's members to read its presence again. On the agent's feed
- * channel, which only the streams of people who can open the agent follow, and
- * which re-checks access on every event. It carries no names and no places.
- */
-export function announcePresenceChanged(agentSlug: string): void {
-  globalFeed.publish({ type: PRESENCE_CHANGED_EVENT, agentSlug })
+// Old SSE servers forward every field on the agent channel using a cached
+// access list. Only streams with the fresh access check follow this channel.
+export const presenceMoves = defineTopic({
+  name: 'events:feed:presence',
+  schema: presenceChangedEventSchema.extend({ move: presenceMoveSchema }),
+})
+
+export function announcePresenceChanged(agentSlug: string, move?: PresenceMove): void {
+  const hint = { type: PRESENCE_CHANGED_EVENT, agentSlug } as const
+  if (!move) return globalFeed.publish(hint)
+  globalFeed.publish({ ...hint, legacyOnly: true })
+  background(appState().publish(presenceMoves.channel(agentSlug), { ...hint, move }), { name: 'presence.publish-move' })
 }
 
 /**

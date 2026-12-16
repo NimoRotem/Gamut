@@ -1,3 +1,4 @@
+import { TAB_ID } from '@renderer/lib/presence-tab'
 import { useEffect } from 'react'
 import { useUser } from '@renderer/context/user-context'
 import { getApiBaseUrl } from '@renderer/lib/env'
@@ -10,9 +11,13 @@ export interface PreopenedNotificationStream {
 
 let held: (PreopenedNotificationStream & { release: () => void }) | null = null
 
+export function openNotificationStream() {
+  return new EventSource(`${getApiBaseUrl()}/api/notifications/stream?presenceTab=${encodeURIComponent(TAB_ID)}`)
+}
+
 export function preopenNotificationStream(): void {
   if (held) return
-  const es = new EventSource(`${getApiBaseUrl()}/api/notifications/stream`)
+  const es = openNotificationStream()
   const stream = { es, requestedAt: Date.now(), frames: [] as MessageEvent[], release: () => {} }
   const keepFrame = (event: MessageEvent) => { stream.frames.push(event) }
   // The browser asks again after an error, so the next connect counts from here.

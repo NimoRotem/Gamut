@@ -116,7 +116,9 @@ describe('presence store: writing your own record', () => {
 
   it('moves a tab within an agent in one write', async () => {
     await here('sam', '1', session('s1'))
-    expect(await here('sam', '1', dashboard('revenue'))).toEqual({ changedAgents: ['agent-a'] })
+    expect(await here('sam', '1', dashboard('revenue'))).toMatchObject({
+      changedAgents: ['agent-a'], move: { userId: 'sam', place: { kind: 'dashboard', dashboardSlug: 'revenue' } },
+    })
     expect(await present()).toEqual(['sam@revenue'])
   })
 
@@ -219,7 +221,7 @@ describe('presence store: reading an agent', () => {
     await here('priya', '1', session('s1', 'agent-x'))
     await here('priya', '2', session('secret-plan', 'agent-y'))
     const read = await readPresence(new Map([['agent-x', ['priya']]]))
-    expect(read.get('agent-x')).toEqual([{ userId: 'priya', place: { kind: 'session', sessionId: 's1' } }])
+    expect(read.get('agent-x')).toEqual([{ since: expect.any(Number), version: expect.any(String), userId: 'priya', place: { kind: 'session', sessionId: 's1' } }])
     expect(JSON.stringify([...read])).not.toMatch(/secret-plan|agent-y/)
   })
 
@@ -228,8 +230,8 @@ describe('presence store: reading an agent', () => {
     await here('maya', '1', session('s9', 'agent-b'))
     const read = await readPresence(new Map([['agent-a', ['sam', 'maya']], ['agent-b', ['maya']], ['agent-c', []]]))
     expect([...read.keys()]).toEqual(['agent-a', 'agent-b', 'agent-c'])
-    expect(read.get('agent-a')).toEqual([{ userId: 'sam', place: { kind: 'session', sessionId: 's1' } }])
-    expect(read.get('agent-b')).toEqual([{ userId: 'maya', place: { kind: 'session', sessionId: 's9' } }])
+    expect(read.get('agent-a')).toEqual([{ since: expect.any(Number), version: expect.any(String), userId: 'sam', place: { kind: 'session', sessionId: 's1' } }])
+    expect(read.get('agent-b')).toEqual([{ since: expect.any(Number), version: expect.any(String), userId: 'maya', place: { kind: 'session', sessionId: 's9' } }])
     expect(read.get('agent-c')).toEqual([])
   })
 
@@ -246,7 +248,7 @@ describe('presence store: reading an agent', () => {
     vi.setSystemTime(T0 + 1000)
     await here('sam', '2', session('s1'), { typing: true })
     const read = await readPresence(new Map([['agent-a', ['sam']]]))
-    expect(read.get('agent-a')).toEqual([{ userId: 'sam', place: { kind: 'session', sessionId: 's1' }, details: { typing: true } }])
+    expect(read.get('agent-a')).toEqual([{ since: expect.any(Number), version: expect.any(String), userId: 'sam', place: { kind: 'session', sessionId: 's1' }, details: { typing: true } }])
   })
 })
 
@@ -285,6 +287,19 @@ describe('presence signals', () => {
       level: 'warning',
       tags: { service: 'presence', operation: 'report', reason: 'write-contended', agentSlug: 'agent-a' },
     })
+  })
+
+  it('sends older feed servers a compatibility hint without location data', async () => {
+    const seen: unknown[] = []
+    const subscription = await globalFeed.subscribe([agentFeedChannel('agent-a')], event => seen.push(event))
+    try {
+      await here('sam', '1', session('s1'))
+      const { move } = await here('sam', '1', session('s2'))
+      expect(move).toBeDefined()
+      announcePresenceChanged('agent-a', move)
+      await backgroundSettled()
+      expect(seen).toEqual([{ type: 'agent_presence_changed', agentSlug: 'agent-a', legacyOnly: true }])
+    } finally { await subscription.unsubscribe() }
   })
 
   it('announces a change on the agent\'s feed channel, as a hint with no names', async () => {

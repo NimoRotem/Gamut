@@ -20,8 +20,9 @@ import {
 } from '@shared/lib/services/notification-service'
 import { notificationTypesQuerySchema, readAllNotificationsBodySchema } from '@shared/lib/notifications/notification-filters'
 import { isAuthMode } from '@shared/lib/auth/mode'
-import { Authenticated, HasNotificationAccess, getNotificationAccess } from '../middleware/auth'
+import { Authenticated, HasNotificationAccess, getNotificationAccess, getRequestSessionId } from '../middleware/auth'
 import { waitForClientGone } from '../lib/wait-for-client-gone'
+import { tabIdSchema } from '@shared/lib/presence/presence-schema'
 import { openNotificationsFeed } from '../lib/notifications-feed'
 import { createSseFrameQueue } from '../lib/sse-frame-queue'
 
@@ -76,10 +77,13 @@ notificationsRouter.get('/stream', async (c) => {
       // accessible agent's): the client refetches on it, so whatever changed
       // before it is in the refetch and whatever changes after it arrives
       // here.
-      frames.push({ type: 'connected' })
+      const tabId = tabIdSchema.safeParse(c.req.query('presenceTab')).data
+      frames.push({ type: 'connected', ...(tabId ? { presenceInterest: true } : {}) })
       let loadFailed = false
       await openNotificationsFeed({
         user,
+        sessionId: getRequestSessionId(c),
+        tabId,
         deliver: (event) => frames.push(event),
         signal: feed.signal,
         onLoadError: () => {
