@@ -11,6 +11,7 @@ import { WebSocketServer, WebSocket } from 'ws'
 
 import { agents, type WebSocketTarget } from '@shared/lib/agent-actor'
 import { captureException } from '@shared/lib/error-reporting'
+import { dashboardUpstreamHeader } from '../api/dashboard-runtime'
 import { authenticateAgentWebSocket, type UpgradeRequest } from './agent-websocket-auth'
 
 export interface ArtifactWebSocketRoute {
@@ -94,7 +95,8 @@ export function artifactWebSocketForwardHeaders(
   const headers: Record<string, string> = {}
   for (const [name, value] of Object.entries(request.headers)) {
     if (value === undefined || SKIP_UPSTREAM_HEADERS.has(name.toLowerCase())) continue
-    headers[name] = Array.isArray(value) ? value.join(', ') : value
+    const forwarded = dashboardUpstreamHeader(name, Array.isArray(value) ? value.join(', ') : value)
+    if (forwarded !== undefined) headers[name] = forwarded
   }
   headers['x-forwarded-prefix'] = publicBasePath.slice(0, -1)
   headers['x-forwarded-host'] = request.headers['x-forwarded-host']?.toString()

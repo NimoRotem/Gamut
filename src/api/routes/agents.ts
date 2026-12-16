@@ -44,6 +44,7 @@ import { getDashboardInspectorJs } from '../dashboard-inspector'
 import {
   dashboardMountPath,
   dashboardResponseHeaders,
+  dashboardUpstreamHeader,
   injectDashboardRuntime,
 } from '../dashboard-runtime'
 import { parsePagination } from '../pagination'
@@ -8147,7 +8148,8 @@ async function proxyArtifactRequest(c: any) {
       !skipProxyRequestHeaders.has(normalizedKey)
       && !(isDocumentRequest && conditionalRequestHeaders.has(normalizedKey))
     ) {
-      headers[key] = reqHeaders[key]
+      const value = dashboardUpstreamHeader(key, reqHeaders[key])
+      if (value !== undefined) headers[key] = value
     }
   }
   headers['accept-encoding'] = 'identity'

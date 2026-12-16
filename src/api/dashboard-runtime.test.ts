@@ -5,9 +5,12 @@ import {
   DASHBOARD_DISPATCH_REQUEST_TYPE,
   DASHBOARD_DISPATCH_RESULT_TYPE,
 } from '@shared/lib/dashboard-dispatch-schema'
+import { getCookies } from 'better-auth/cookies'
+import { MEETING_PARTICIPANT_COOKIE } from '@shared/lib/meeting-integrations/participant-credential'
 import {
   dashboardMountPath,
   dashboardResponseHeaders,
+  dashboardUpstreamHeader,
   getDashboardRuntimeJs,
   injectDashboardRuntime,
   rewriteDashboardCookiePath,
@@ -326,5 +329,20 @@ describe('dashboard response scoping', () => {
     expect(result.has('etag')).toBe(false)
     expect(result.get('location')).toBe('/api/agents/a/artifacts/slides/login')
     expect(result.get('set-cookie')).toContain('Path=/api/agents/a/artifacts/slides/')
+  })
+})
+
+describe('dashboardUpstreamHeader', () => {
+  it('drops every Gamut sign-in cookie and Authorization, and keeps the dashboard\'s own cookies', () => {
+    const signIn = [false, true].flatMap((secure) =>
+      Object.values(getCookies({ advanced: { useSecureCookies: secure } })).map((cookie) => cookie.name))
+    const sessionData = getCookies({ advanced: { useSecureCookies: true } }).sessionData.name
+    const viewer = [...signIn, `${sessionData}.0`, `${sessionData}.1`, MEETING_PARTICIPANT_COOKIE]
+    expect(viewer).toContain('__Secure-better-auth.session_token')
+
+    const cookie = ['dash_own=keep', ...viewer.map((name) => `${name}=viewer`), 'better-authority=dark'].join('; ')
+    expect(dashboardUpstreamHeader('Cookie', cookie)).toBe('dash_own=keep; better-authority=dark')
+    expect(dashboardUpstreamHeader('cookie', viewer.map((name) => `${name}=viewer`).join('; '))).toBeUndefined()
+    expect(dashboardUpstreamHeader('Authorization', 'Bearer viewer')).toBeUndefined()
   })
 })

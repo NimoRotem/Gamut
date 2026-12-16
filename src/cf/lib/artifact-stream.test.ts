@@ -54,7 +54,7 @@ function socket() {
 }
 
 const upgrade = (path = '/api/agents/sales-agent/artifacts/sales-board/', search = '') =>
-  new Request(`https://org.example.com${path}${search}`, { headers: { Upgrade: 'websocket', cookie: 'session=abc', 'Sec-WebSocket-Protocol': 'vite-hmr', 'x-forwarded-for': '203.0.113.7' } })
+  new Request(`https://org.example.com${path}${search}`, { headers: { Upgrade: 'websocket', cookie: '__Secure-better-auth.session_token=viewer; dash_own=keep', authorization: 'Bearer viewer', 'Sec-WebSocket-Protocol': 'vite-hmr', 'x-forwarded-for': '203.0.113.7' } })
 
 describe('serveArtifactStream', () => {
   let upstream: ReturnType<typeof socket>
@@ -92,7 +92,7 @@ describe('serveArtifactStream', () => {
     expect(deps.webSocketTarget).not.toHaveBeenCalled()
   })
 
-  it("opens the dashboard's socket in the container under its public path, with the protocol it picked", async () => {
+  it("opens the dashboard's socket in the container under its public path, with the protocol it picked and without the viewer's sign-in", async () => {
     deps.roles.add('viewer')
     const response = await open('/api/agents/sales-agent/artifacts/sales-board/', '?token=hmr-1')
 
@@ -105,8 +105,11 @@ describe('serveArtifactStream', () => {
         'x-forwarded-prefix': '/api/agents/sales-agent/artifacts/sales-board',
         'x-forwarded-proto': 'https',
         'x-forwarded-for': '203.0.113.7',
+        cookie: 'dash_own=keep',
       }),
     }))
+    const [, target] = deps.webSocketTarget.mock.calls[0] as unknown as [string, { headers: Record<string, string> }]
+    expect(target.headers).not.toHaveProperty('authorization')
     const [reached, init] = deps.reach.mock.calls[0] as [string, RequestInit]
     expect(reached).toBe('http://agent-container.internal/sales-agent/artifacts/sales-board/')
     expect(Object.fromEntries(new Headers(init.headers))).toEqual({ authorization: 'Bearer host-token', upgrade: 'websocket', 'sec-websocket-protocol': 'vite-hmr' })

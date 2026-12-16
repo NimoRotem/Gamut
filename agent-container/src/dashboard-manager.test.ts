@@ -230,6 +230,7 @@ describe('DashboardManager log stream lifecycle', () => {
     }>
     stopDashboard(slug: string): Promise<boolean>
     stopAll(): Promise<void>
+    createDashboard(slug: string, name: string, description: string): Promise<void>
     getDashboardStatus(slug: string): string | null
     getDashboardPort(slug: string): number | null
     waitForStartupOutcome(slug: string, timeoutMs: number): Promise<void>
@@ -426,6 +427,20 @@ describe('DashboardManager log stream lifecycle', () => {
 
     expect(Date.now() - startedAt).toBeLessThan(5_000)
     expect(info.status).not.toBe('running')
+  })
+
+  it('scaffolds a plain dashboard that writes its name and description as text, not markup or script', async () => {
+    process.env.GAMUT_PLUGIN_DIR = path.resolve(__dirname, '..', 'plugin')
+    try {
+      await manager.createDashboard('escaped', 'Probe </title><img src=x onerror=alert(1)> ` \\ $', '<b>bold</b>')
+    } finally {
+      delete process.env.GAMUT_PLUGIN_DIR
+    }
+
+    const indexJs = await fs.promises.readFile(path.join(testDir, 'escaped', 'index.js'), 'utf8')
+    expect(indexJs).toContain('<title>Probe &#60;/title&#62;&#60;img src=x onerror=alert(1)&#62; &#96; &#92; &#36;</title>')
+    expect(indexJs).toContain('<p style="margin: 0">&#60;b&#62;bold&#60;/b&#62;</p>')
+    expect(indexJs).not.toContain('<img')
   })
 
   describe('the restart after a crash', () => {
