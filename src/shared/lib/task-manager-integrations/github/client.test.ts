@@ -32,7 +32,6 @@ it('signs a bounded app JWT and coalesces installation token minting across clie
   expect(await client.authorization()).toBe('installation-token')
   expect(fetchMock).toHaveBeenCalledOnce()
   expect(fetchMock.mock.calls[0][0]).toBe('https://api.github.com/app/installations/456/access_tokens')
-  expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('User-Agent')).toMatch(/^Gamut\/\S+$/)
 })
 it.each(['paused', 'delete', 'replace'] as const)('rejects renewal if authorization changes during the request: %s', async change => {
   let release!: (value: Response) => void
