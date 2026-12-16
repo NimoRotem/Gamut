@@ -1,5 +1,6 @@
 import { sign } from 'node:crypto'
 import type { z } from 'zod'
+import { APP_VERSION } from '../../config/version'
 import { defineLease } from '../../app-state'
 import { githubTokenSchema } from './api-schema'
 import type { GitHubConfig } from './config-schema'
@@ -20,7 +21,7 @@ export async function githubRequest<T>(path: string, schema: z.ZodType<T>, token
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
   const response = await fetch(`${API}${path}`, {
     method: body === undefined ? 'GET' : 'POST', redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28',
+    headers: { 'User-Agent': `Gamut/${APP_VERSION}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28',
       ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   })
