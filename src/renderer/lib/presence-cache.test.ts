@@ -3,6 +3,10 @@ import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createInvalidationCoalescer } from './invalidation-coalescer'
 import { agentPresenceQueryKey, handlePresenceChange, presenceRefetchInterval } from './presence-cache'
+import { apiFetch } from './api'
+import { loadAgentPresence } from './presence-loader'
+
+vi.mock('./api', () => ({ apiFetch: vi.fn() }))
 
 const queryKey = agentPresenceQueryKey('agent')
 const hint = { type: 'agent_presence_changed', agentSlug: 'agent' }
@@ -27,6 +31,55 @@ beforeEach(() => {
 afterEach(() => {
   client.clear()
   vi.useRealTimers()
+})
+
+it('recovers from a stalled poll with 65 queued moves and no more notifications', async () => {
+  // Native AbortSignal.timeout runs outside Vitest's clock.
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(new DOMException('Timeout', 'TimeoutError')), ms)
+    return controller.signal
+  })
+  const stalled = Promise.withResolvers<Response>()
+  const roster = (n: number) => Response.json({
+    agent: { status: 200, here: [{ ...person(n), email: 'sam@example.test', image: null }] },
+  })
+  const fetch = vi.mocked(apiFetch).mockReset()
+    .mockReturnValueOnce(stalled.promise)
+    .mockImplementation(async () => roster(65))
+  client.setQueryData(queryKey, [person(0)])
+  const observer = new QueryObserver(client, {
+    queryKey, queryFn: ({ signal }) => loadAgentPresence(client, 'agent', signal),
+    refetchInterval: presenceRefetchInterval, staleTime: 30_000, retry: 1,
+  })
+  const stop = observer.subscribe(() => {})
+  try {
+    await vi.advanceTimersByTimeAsync(60_010)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    for (let i = 1; i <= 65; i++) receive(move(i))
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(true)
+    expect(client.getQueryData(queryKey)).toMatchObject([person(65)])
+    stalled.resolve(roster(0))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(client.getQueryData(queryKey)).toMatchObject([person(65)])
+  } finally { stop(); timeout.mockRestore() }
+})
+
+it('keeps the shared request alive when just one roster is canceled', async () => {
+  const pending = Promise.withResolvers<Response>()
+  const fetch = vi.mocked(apiFetch).mockReset().mockReturnValueOnce(pending.promise)
+  const first = new AbortController()
+  const other = new AbortController()
+  const canceled = loadAgentPresence(client, 'agent', first.signal)
+  const active = loadAgentPresence(client, 'other', other.signal)
+  await vi.advanceTimersByTimeAsync(1)
+  first.abort()
+  await expect(canceled).rejects.toBe(first.signal.reason)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(false)
+  pending.resolve(Response.json({ other: { status: 200, here: [] } }))
+  await expect(active).resolves.toEqual([])
 })
 
 it.each(['initial load', 'periodic refresh'])('keeps an 800 ms %s moving forward during ten seconds of moves', async phase => {
