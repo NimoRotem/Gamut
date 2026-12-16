@@ -280,6 +280,14 @@ function nativeCode(error: unknown): string | undefined {
 }
 
 /** A confined call that found nothing: absent, a file in a directory's place, a link loop. */
+/**
+ * How many times `resolve` opens a name whose file keeps losing its location
+ * between the open and the question (see `resolveConfined`). Each look is two
+ * short calls, and three in a row landing on a replacement is a file being
+ * rewritten without pause.
+ */
+const RESOLVE_LOOKS = 3
+
 function isNativeAbsence(error: unknown): boolean {
   const code = nativeCode(error)
   return code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP'
@@ -636,15 +644,23 @@ export class LocalFileOps implements StoreFileOps {
     try {
       return await this.inRoot(root, async (held) => {
         if (rel === '') return ''
-        const fd = await openBeneath(beneath, held.fd, rel, calls.LOOK_ONLY, undefined, 'realpath')
-        try {
-          // Both are waited for before `fd` is closed below, also when one of them fails.
-          const [real, realRoot] = await settleAll([calls.pathOf(fd), held.realPath(calls.pathOf)])
-          // Opened beneath the root, so it is inside it; a location that says otherwise is not believed.
-          if (!isPathWithinDir(realRoot, real)) throw new WorkspaceFileError('outside-workspace')
-          return toWorkspacePath(path.relative(realRoot, real))
-        } finally {
-          await calls.close(fd)
+        for (let look = 1; ; look++) {
+          const fd = await openBeneath(beneath, held.fd, rel, calls.LOOK_ONLY, undefined, 'realpath')
+          try {
+            // Both are waited for before `fd` is closed below, also when one of them fails.
+            const [real, realRoot] = await settleAll([calls.pathOf(fd), held.realPath(calls.pathOf)])
+            // Opened beneath the root, so it is inside it; a location that says otherwise is not believed.
+            if (!isPathWithinDir(realRoot, real)) throw new WorkspaceFileError('outside-workspace')
+            return toWorkspacePath(path.relative(realRoot, real))
+          } catch (error) {
+            // It was there to open and is nowhere a moment later: replaced or removed in between. A save
+            // replaces a file by renaming a new one over it, which leaves the old one open here and without
+            // a location, while the name still leads to a file. So the name is looked at again. A file that
+            // was removed fails the next open instead, and one replaced on every look is reported absent.
+            if (!isNativeAbsence(error) || look >= RESOLVE_LOOKS) throw error
+          } finally {
+            await calls.close(fd)
+          }
         }
       })
     } catch (error) {
