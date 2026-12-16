@@ -29,7 +29,7 @@ describe('form-data shim', () => {
 
     expect(type).toMatch(/^multipart\/form-data; boundary=/)
     expect(body).toContain('name="channel_id"\r\n\r\nC123')
-    expect(body).toContain('name="file"; filename="report.pdf"')
+    expect(body).toContain('name="file"; filename="report.pdf"\r\nContent-Type: application/pdf')
     expect(body).toContain('%PDF-1.7 quarterly report')
   })
 
