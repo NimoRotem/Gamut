@@ -19,6 +19,8 @@ export function presenceRefetchInterval({ state }: { state: { dataUpdatedAt: num
 
 function applyMove(here: PresentPerson[], move: PresenceMove): SnapshotChange<PresentPerson[]> {
   const matches = here.filter(person => person.id === move.userId)
+  // The last departure removes the row that carried its sequence.
+  if (!matches.length && !move.places.length) return { action: 'ignore' }
   const prior = matches[0]?.order
   if (!prior || prior.generation !== move.order.generation
     || matches.some(row => row.details || !samePresenceOrder(row.order, prior))

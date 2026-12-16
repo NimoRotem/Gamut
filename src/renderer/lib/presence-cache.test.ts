@@ -92,6 +92,27 @@ it('drops queued moves if a query is replaced before the read settles', async ()
   expect(client.getQueryState(queryKey)?.isInvalidated).toBe(false)
 })
 
+it.each(['idle', 'pending'])('ignores a repeated last departure with the roster %s without delaying another person', async phase => {
+  const roster = [person(0), { ...person(0), id: 'lee', name: 'Lee' }]
+  client.setQueryData(queryKey, roster)
+  const snapshot = Promise.withResolvers<typeof roster>()
+  const read = vi.fn(() => snapshot.promise)
+  const observer = new QueryObserver(client, { queryKey, queryFn: read, staleTime: 30_000 })
+  const stop = observer.subscribe(() => {})
+  try {
+    const pending = phase === 'pending' ? observer.refetch() : undefined
+    const left = { ...hint, move: { ...move(1).move, userId: 'lee', places: [] } }
+    receive(left)
+    receive(left)
+    receive(move(2))
+    snapshot.resolve(roster)
+    await pending
+    expect(client.getQueryData(queryKey)).toEqual([person(2)])
+    await vi.advanceTimersByTimeAsync(600)
+    expect(read).toHaveBeenCalledTimes(phase === 'pending' ? 1 : 0)
+  } finally { stop() }
+})
+
 it('ignores a duplicate already covered by the response and applies the next move', async () => {
   const pending = Promise.withResolvers<ReturnType<typeof person>[]>()
   const result = client.fetchQuery({ queryKey, queryFn: () => pending.promise })
