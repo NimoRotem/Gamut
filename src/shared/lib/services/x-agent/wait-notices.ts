@@ -82,6 +82,7 @@ export async function openCalleeWait(wait: Omit<SessionWaitData, 'noted'>): Prom
     followed.add((await sessionWaits.open({ ...wait, noted: [] })).id)
   } catch (error) {
     captureException(error, { tags: { area: 'x-agent', op: 'open-wait' } })
+    trackServerEvent('session_wait', { outcome: 'open_failed', agentSlug: wait.waiter.agentSlug, targetAgentSlug: wait.on.agentSlug })
     return false
   }
   // Counted when it opens only, as a schedule is when it is created.

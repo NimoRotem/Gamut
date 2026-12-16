@@ -70,6 +70,7 @@ import { DeliveryError } from '@shared/lib/agent-actor/delivery-errors'
 import { LOST_AFTER_MS, sessionIdsInWaits, sessionWaits } from '@shared/lib/session-waits'
 import { sessionWaits as sessionWaitsTable } from '../../db/schema'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
+import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
 import { afterCalleeEvent, afterCalleeSettled, cancelSweep, closeWaitsOf, openCalleeWait, recheckWaiter, stopWaitsOf, sweepWaits } from './wait-notices'
 
 const A = { agentSlug: 'a', sessionId: 's1' }
@@ -122,6 +123,17 @@ afterEach(async () => {
 })
 
 describe('a session waiting on the session it invoked', () => {
+  it('is counted when its row opens, and as open_failed when the row cannot be written', async () => {
+    await openWait()
+    expect(trackServerEvent).toHaveBeenCalledWith('session_wait', { outcome: 'opened', agentSlug: 'a', targetAgentSlug: 'b' })
+
+    vi.mocked(trackServerEvent).mockClear()
+    vi.spyOn(sessionWaits, 'open').mockRejectedValueOnce(new Error('database busy'))
+    expect(await openCalleeWait({ waiter: waiter(A), on: on(B), since: Date.now(), cardsBefore: [] })).toBe(false)
+    expect(trackServerEvent).toHaveBeenCalledOnce()
+    expect(trackServerEvent).toHaveBeenCalledWith('session_wait', { outcome: 'open_failed', agentSlug: 'a', targetAgentSlug: 'b' })
+  })
+
   it('hears once when it settles, in a turn, with its last message quoted, and keeps its other requests', async () => {
     await openWait()
     calleeRunning = false
