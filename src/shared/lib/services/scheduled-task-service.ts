@@ -8,9 +8,10 @@ import { storedRuntimeOptionsUpdate, type StoredRuntimeOptions } from '@shared/l
  */
 
 import { db } from '@shared/lib/db'
+import { inList } from '@shared/lib/db/bound-parameters'
 import { batch, changesOf } from '@shared/lib/db/batch'
 import { scheduledTasks, type ScheduledTask, type NewScheduledTask } from '@shared/lib/db/schema'
-import { eq, and, lte, inArray, isNotNull, isNull, desc, sql } from 'drizzle-orm'
+import { eq, and, lte, isNotNull, isNull, desc, sql } from 'drizzle-orm'
 import { getNextCronTime, parseAtSyntax } from './schedule-parser'
 import { trackServerEvent } from '../analytics/server-analytics'
 import { serializeByKey } from '@shared/lib/utils/keyed-queue'
@@ -377,7 +378,7 @@ export async function listPendingScheduledTasks(agentSlug: string): Promise<Sche
     .where(
       and(
         eq(scheduledTasks.agentSlug, agentSlug),
-        inArray(scheduledTasks.status, ['pending', 'paused'])
+        inList(scheduledTasks.status, ['pending', 'paused'])
       )
     )
 }
@@ -393,8 +394,8 @@ export async function listPendingScheduledTasksByAgents(agentSlugs: string[]): P
     .select()
     .from(scheduledTasks)
     .where(and(
-      inArray(scheduledTasks.agentSlug, agentSlugs),
-      inArray(scheduledTasks.status, ['pending', 'paused'])
+      inList(scheduledTasks.agentSlug, agentSlugs),
+      inList(scheduledTasks.status, ['pending', 'paused'])
     ))
 
   const result = new Map<string, ScheduledTask[]>()
@@ -476,7 +477,7 @@ export async function cancelScheduledTask(taskId: string): Promise<boolean> {
     .where(
       and(
         eq(scheduledTasks.id, taskId),
-        inArray(scheduledTasks.status, ['pending', 'paused'])
+        inList(scheduledTasks.status, ['pending', 'paused'])
       )
     )
 
@@ -722,7 +723,7 @@ export async function patchScheduledTask(
     .set(updates)
     .where(and(
       eq(scheduledTasks.id, taskId),
-      inArray(scheduledTasks.status, ['pending', 'paused']),
+      inList(scheduledTasks.status, ['pending', 'paused']),
     ))
 
   const patched = changesOf(result) > 0

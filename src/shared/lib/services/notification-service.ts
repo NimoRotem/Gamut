@@ -164,7 +164,7 @@ export async function createNotification(
 
 /** Narrow a query to some notification types; undefined (no filter) adds no condition. */
 function ofTypes(types: readonly NotificationType[] | undefined) {
-  return types && types.length > 0 ? inArray(notifications.type, [...types]) : undefined
+  return types && types.length > 0 ? inList(notifications.type, types) : undefined
 }
 
 /**
@@ -173,7 +173,7 @@ function ofTypes(types: readonly NotificationType[] | undefined) {
  * old `session_scheduled` / `session_webhook`), which no one sees.
  */
 function visibleRows(userId: string | undefined) {
-  const current = inArray(notifications.type, [...NOTIFICATION_TYPES])
+  const current = inList(notifications.type, NOTIFICATION_TYPES)
   return userId ? and(current, inArray(notifications.agentSlug, accessibleAgents(userId)), visibleTo(userId)) : current
 }
 
@@ -246,7 +246,7 @@ export async function getSessionIdsWithUnreadNotifications(agentSlug: string, us
   const conditions = [
     eq(notifications.agentSlug, agentSlug),
     eq(notifications.isRead, false),
-    inArray(notifications.type, [...USER_ACTIONABLE_NOTIFICATION_TYPES]),
+    inList(notifications.type, USER_ACTIONABLE_NOTIFICATION_TYPES),
     visibleTo(viewerId),
   ]
 
@@ -271,9 +271,9 @@ export async function getUnreadNotificationsByAgents(agentSlugs: string[], viewe
     .select({ agentSlug: notifications.agentSlug, sessionId: notifications.sessionId })
     .from(notifications)
     .where(and(
-      inArray(notifications.agentSlug, agentSlugs),
+      inList(notifications.agentSlug, agentSlugs),
       eq(notifications.isRead, false),
-      inArray(notifications.type, [...USER_ACTIONABLE_NOTIFICATION_TYPES]),
+      inList(notifications.type, USER_ACTIONABLE_NOTIFICATION_TYPES),
       visibleTo(viewerId),
     ))
 
@@ -311,9 +311,9 @@ export async function getUnreadNotificationPreviewsByAgents(agentSlugs: string[]
     })
     .from(notifications)
     .where(and(
-      inArray(notifications.agentSlug, agentSlugs),
+      inList(notifications.agentSlug, agentSlugs),
       eq(notifications.isRead, false),
-      inArray(notifications.type, [...USER_ACTIONABLE_NOTIFICATION_TYPES]),
+      inList(notifications.type, USER_ACTIONABLE_NOTIFICATION_TYPES),
       visibleTo(viewerId),
     ))
     .orderBy(desc(notifications.createdAt))
@@ -351,7 +351,7 @@ export async function getUnreadMentionsByAgents(agentSlugs: string[], viewerId: 
   const rows = await db
     .select({ agentSlug: notifications.agentSlug, sessionId: notifications.sessionId })
     .from(notifications)
-    .where(and(inArray(notifications.agentSlug, agentSlugs), unreadMentionsOf(viewerId)))
+    .where(and(inList(notifications.agentSlug, agentSlugs), unreadMentionsOf(viewerId)))
   const result = new Map<string, Set<string>>()
   for (const row of rows) {
     let set = result.get(row.agentSlug)

@@ -15,7 +15,7 @@ export async function listAgentShares(targets: string[], viewerId: string | null
   const rows = await db.select({
     caller: policies.callerAgentSlug, target: policies.targetAgentSlug, operation: policies.operation, decision: policies.decision,
   }).from(policies).where(and(
-    inArray(policies.operation, ['read', 'invoke']),
+    inList(policies.operation, ['read', 'invoke']),
     or(inList(policies.targetAgentSlug, targets), isNull(policies.targetAgentSlug)),
     viewerId === null ? undefined : inArray(policies.callerAgentSlug,
       db.select({ slug: agentAcl.agentSlug }).from(agentAcl).where(eq(agentAcl.userId, viewerId))),
@@ -67,7 +67,7 @@ export async function changeAgentShare(caller: string, target: string, role: Mem
   const pair = and(eq(policies.callerAgentSlug, caller), eq(policies.targetAgentSlug, target))
   const allowed = and(pair, eq(policies.decision, 'allow'))
   if (role === 'remove') {
-    await db.delete(policies).where(and(allowed, inArray(policies.operation, ['read', 'invoke']))).run()
+    await db.delete(policies).where(and(allowed, inList(policies.operation, ['read', 'invoke']))).run()
     return
   }
   const now = new Date()

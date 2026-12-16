@@ -4,6 +4,7 @@ import { getAgentIntegration } from '../services/agent-integration-service'
 import { parseEmailConfig, parseEmailIntegrationConfig } from './config-schema'
 import { and, eq, inArray, or, isNull } from 'drizzle-orm'
 import { db } from '../db'
+import { inList } from '../db/bound-parameters'
 import { agentAcl, user } from '../db/schema'
 import { isAuthMode } from '../auth/mode'
 import { getPlatformAuthStatus, getPlatformAccessToken } from '../services/platform-auth-service'
@@ -22,7 +23,7 @@ export async function agentUserEmails(agentSlug: string): Promise<Set<string>> {
   }
   const rows = await db.select({ email: user.email }).from(user).where(and(
     eq(user.emailVerified, true), or(eq(user.banned, false), isNull(user.banned)), eq(user.status, 'active'),
-    or(eq(user.role, 'admin'), inArray(user.id, db.select({ id: agentAcl.userId }).from(agentAcl).where(and(eq(agentAcl.agentSlug, agentSlug), inArray(agentAcl.role, ['owner', 'user']))))),
+    or(eq(user.role, 'admin'), inArray(user.id, db.select({ id: agentAcl.userId }).from(agentAcl).where(and(eq(agentAcl.agentSlug, agentSlug), inList(agentAcl.role, ['owner', 'user']))))),
   )).all()
   return new Set(rows.map(row => row.email.toLowerCase()))
 }

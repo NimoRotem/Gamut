@@ -13,9 +13,10 @@ import { parseConnectionJson } from './connection-schema'
 import { randomUUID } from 'node:crypto'
 import { legacyLlmProviderId, providerCredentialFields } from './provider-settings'
 import { changesOf } from '../db/batch'
-import { sql, eq, inArray, isNull, or, and } from 'drizzle-orm'
+import { sql, eq, isNull, or, and } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '../db'
+import { inList } from '../db/bound-parameters'
 import {
   llmConnections,
   user,
@@ -601,7 +602,7 @@ export async function resolveGlobalSelection(read?: ReadConnections, settings?: 
       // The candidates not read yet (two at most) in one statement, not one
       // each, and only once a candidate already read did not answer.
       const unread = [...ids].filter((candidate) => !known.has(candidate))
-      const rows = await db.select().from(llmConnections).where(inArray(llmConnections.id, unread)).all()
+      const rows = await db.select().from(llmConnections).where(inList(llmConnections.id, unread)).all()
       for (const candidate of unread) known.set(candidate, rows.find((row) => row.id === candidate) ?? null)
     }
     const row = known.get(id)

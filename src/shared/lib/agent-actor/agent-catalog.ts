@@ -16,7 +16,7 @@ import { randomUUID } from 'node:crypto'
 import { batch } from '@shared/lib/db/batch'
 import { agentCreationReceiptSchema } from '@shared/lib/app-records/record-schemas'
 import { serializeRecordValue } from '@shared/lib/app-records/records'
-import { and, desc, eq, inArray } from 'drizzle-orm'
+import { and, desc, eq } from 'drizzle-orm'
 import { db } from '@shared/lib/db'
 import { inList } from '@shared/lib/db/bound-parameters'
 import { agentAcl, agents as agentRows, appRecords, type AgentRow } from '@shared/lib/db/schema'
@@ -94,7 +94,7 @@ export async function resolveAgentRecordWithRole(input: string, userId: string):
     .select({ agent: agentRows, role: agentAcl.role })
     .from(agentRows)
     .leftJoin(agentAcl, and(eq(agentAcl.agentSlug, agentRows.slug), eq(agentAcl.userId, userId)))
-    .where(slugs.length === 1 ? eq(agentRows.slug, slugs[0]) : inArray(agentRows.slug, slugs))
+    .where(slugs.length === 1 ? eq(agentRows.slug, slugs[0]) : inList(agentRows.slug, slugs))
     .all()
   const row = firstNamed(slugs, rows, (candidate) => candidate.agent.slug)
   return row === undefined ? null : { agent: toReference(row.agent), role: row.role }
@@ -140,7 +140,7 @@ export function createAgentCatalog(): AgentCatalog {
     const slugs = slugsNamedBy(input)
     if (slugs.length === 0) return undefined
     if (slugs.length === 1) return rowFor(slugs[0])
-    const rows = await db.select().from(agentRows).where(inArray(agentRows.slug, slugs)).all()
+    const rows = await db.select().from(agentRows).where(inList(agentRows.slug, slugs)).all()
     return firstNamed(slugs, rows, (row) => row.slug)
   }
 

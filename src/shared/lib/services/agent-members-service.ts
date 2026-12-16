@@ -38,7 +38,7 @@ export type AgentRole = AgentMember['role']
 export async function countMembersWithMinRole(agentSlug: string, minRole: AgentRole): Promise<number> {
   const roles = agentAcl.role.enumValues.filter(role => hasMinRole(role, minRole))
   const row = await db.select({ n: count() }).from(agentAcl)
-    .where(and(eq(agentAcl.agentSlug, agentSlug), inArray(agentAcl.role, roles))).get()
+    .where(and(eq(agentAcl.agentSlug, agentSlug), inList(agentAcl.role, roles))).get()
   return row?.n ?? 0
 }
 
@@ -51,7 +51,7 @@ export async function countMembersWithMinRole(agentSlug: string, minRole: AgentR
 export async function countOtherMembers(agentSlug: string, userId: string | null): Promise<number> {
   const roles = agentAcl.role.enumValues.filter(role => hasMinRole(role, 'user'))
   const members = db.select({ id: agentAcl.userId }).from(agentAcl)
-    .where(and(eq(agentAcl.agentSlug, agentSlug), inArray(agentAcl.role, roles)))
+    .where(and(eq(agentAcl.agentSlug, agentSlug), inList(agentAcl.role, roles)))
   const row = await db.select({ n: count() }).from(user).where(and(
     or(eq(user.role, 'admin'), inArray(user.id, members)),
     or(eq(user.banned, false), isNull(user.banned)),

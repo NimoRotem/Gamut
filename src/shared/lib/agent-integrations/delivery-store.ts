@@ -1,5 +1,6 @@
-import { and, eq, inArray, lte, sql, asc, or } from 'drizzle-orm'
+import { and, eq, lte, sql, asc, or } from 'drizzle-orm'
 import { db } from '../db'
+import { inList } from '../db/bound-parameters'
 import { batch, changesOf, insertWhere } from '../db/batch'
 import { chatIntegrations, chatIntegrationSessions, integrationDeliveries as rows } from '../db/schema'
 import { parseDeliveryEnvelope } from './delivery-schema'
@@ -14,7 +15,7 @@ export const DELIVERY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
 /** The first input may be accepted before the manager creates its session mapping. */
 export async function hasPendingDelivery(integrationId: string, externalId: string): Promise<boolean> {
   return !!await db.select({ id: rows.id }).from(rows)
-    .where(and(eq(rows.integrationId, integrationId), eq(rows.externalId, externalId), inArray(rows.state, [...unfinished]))).limit(1).get()
+    .where(and(eq(rows.integrationId, integrationId), eq(rows.externalId, externalId), inList(rows.state, unfinished))).limit(1).get()
 }
 
 export const deliveryStore = {
@@ -37,19 +38,19 @@ export const deliveryStore = {
   },
   async due(availableIds: readonly string[]) {
     if (!availableIds.length) return []
-    return db.select().from(rows).where(and(runnable(), inArray(rows.integrationId, [...availableIds]), waiting()))
+    return db.select().from(rows).where(and(runnable(), inList(rows.integrationId, availableIds), waiting()))
       // Bursts can share both timestamps. Use database insertion order to break
       // that tie; the random delivery UUID is an identity, not an ordering key.
       .orderBy(asc(rows.nextAttemptAt), asc(rows.createdAt), asc(sql`${rows}.rowid`)).limit(100).all()
   },
   async nextDue(availableIds?: readonly string[]) {
     if (availableIds && !availableIds.length) return undefined
-    return db.select({ at: rows.nextAttemptAt }).from(rows).where(and(runnable(), availableIds ? inArray(rows.integrationId, [...availableIds]) : undefined, waiting()))
+    return db.select({ at: rows.nextAttemptAt }).from(rows).where(and(runnable(), availableIds ? inList(rows.integrationId, availableIds) : undefined, waiting()))
       .orderBy(asc(rows.nextAttemptAt)).limit(1).get()
   },
   async ownsInput(id: string, owner: string) {
     return !!await db.select({ id: rows.id }).from(rows).where(and(eq(rows.id, id), eq(rows.owner, owner),
-      inArray(rows.state, ['preparing', 'sending']), runnable())).get()
+      inList(rows.state, ['preparing', 'sending']), runnable())).get()
   },
   async ownsNotice(id: string, owner: string) {
     return !!await db.select({ id: rows.id }).from(rows).where(and(eq(rows.id, id), eq(rows.owner, owner),
@@ -76,17 +77,17 @@ export const deliveryStore = {
     await db.update(rows).set({ state: 'cancelled', noticeState: 'none', owner: null, envelope: null, updatedAt: new Date() })
       .where(and(eq(rows.integrationId, integrationId), externalId === undefined ? undefined : eq(rows.externalId, externalId),
         exceptId ? sql`${rows.id} != ${exceptId}` : undefined,
-        or(inArray(rows.state, unfinished), inArray(rows.noticeState, ['pending', 'sending'])))).run()
+        or(inList(rows.state, unfinished), inList(rows.noticeState, ['pending', 'sending'])))).run()
   },
   /** Cancels an integration's unfinished work while it takes no input (its authorization was lost), but not once it is active again. */
   async cancelStopped(integrationId: string) {
     await db.update(rows).set({ state: 'cancelled', noticeState: 'none', owner: null, envelope: null, updatedAt: new Date() })
       .where(and(eq(rows.integrationId, integrationId), sql`not (${runnable()})`,
-        or(inArray(rows.state, unfinished), inArray(rows.noticeState, ['pending', 'sending'])))).run()
+        or(inList(rows.state, unfinished), inList(rows.noticeState, ['pending', 'sending'])))).run()
   },
   async cancelSession(rowId: string) {
     await db.update(rows).set({ state: 'cancelled', noticeState: 'none', owner: null, envelope: null, updatedAt: new Date() })
-      .where(and(or(inArray(rows.state, unfinished), inArray(rows.noticeState, ['pending', 'sending'])),
+      .where(and(or(inList(rows.state, unfinished), inList(rows.noticeState, ['pending', 'sending'])),
         sql`exists (select 1 from ${chatIntegrationSessions} where ${chatIntegrationSessions.id} = ${rowId}
           and ${chatIntegrationSessions.integrationId} = ${rows.integrationId} and ${chatIntegrationSessions.externalChatId} = ${rows.externalId})`)).run()
   },
@@ -98,13 +99,13 @@ export const deliveryStore = {
       db.update(rows).set({ noticeState: 'pending', owner: null }).where(eq(rows.noticeState, 'sending')),
       db.update(rows).set({ owner: null }).where(eq(rows.state, 'sending')),
       db.update(rows).set({ state: 'cancelled', noticeState: 'none', owner: null, envelope: null, updatedAt: new Date() })
-        .where(and(sql`not (${runnable()})`, or(inArray(rows.state, unfinished), inArray(rows.noticeState, ['pending', 'sending'])))),
+        .where(and(sql`not (${runnable()})`, or(inList(rows.state, unfinished), inList(rows.noticeState, ['pending', 'sending'])))),
     ])
     await this.prune()
   },
   async prune() {
     await db.delete(rows).where(and(lte(rows.updatedAt, new Date(Date.now() - DELIVERY_RETENTION_MS)),
-      inArray(rows.state, ['delivered', 'failed', 'uncertain', 'cancelled']), inArray(rows.noticeState, ['none', 'sent', 'failed']))).run()
+      inList(rows.state, ['delivered', 'failed', 'uncertain', 'cancelled']), inList(rows.noticeState, ['none', 'sent', 'failed']))).run()
   },
   async adopt(row: DeliveryRecord, owner: string) {
     const result = await db.update(rows).set({ owner }).where(and(eq(rows.id, row.id), eq(rows.state, 'sending'), sql`${rows.owner} is null`, runnable())).run()

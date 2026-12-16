@@ -8,6 +8,7 @@ import { storedRuntimeOptionsUpdate, type StoredRuntimeOptions } from '@shared/l
  */
 
 import { db } from '@shared/lib/db'
+import { inList } from '@shared/lib/db/bound-parameters'
 import { changesOf } from '@shared/lib/db/batch'
 import {
   webhookTriggers,
@@ -16,7 +17,7 @@ import {
   type WebhookTrigger,
   type NewWebhookTrigger,
 } from '@shared/lib/db/schema'
-import { eq, and, inArray, isNotNull, sql, count, desc } from 'drizzle-orm'
+import { eq, and, isNotNull, sql, count, desc } from 'drizzle-orm'
 import { captureException, captureMessage } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
 import { trackServerEvent } from '../analytics/server-analytics'
@@ -73,7 +74,7 @@ export async function getDistinctPlatformMemberIdsForActiveTriggers(): Promise<s
     })
     .from(webhookTriggers)
     .leftJoin(connectedAccounts, eq(connectedAccounts.id, webhookTriggers.connectedAccountId))
-    .where(inArray(webhookTriggers.status, ['active', 'paused']))
+    .where(inList(webhookTriggers.status, ['active', 'paused']))
     .all()
 
   const ids = new Set<string>()
@@ -131,7 +132,7 @@ export async function getSubscribedComposioTriggerIds(): Promise<string[]> {
     .from(webhookTriggers)
     .where(
       and(
-        inArray(webhookTriggers.status, ['active', 'paused']),
+        inList(webhookTriggers.status, ['active', 'paused']),
         isNotNull(webhookTriggers.composioTriggerId),
       ),
     )
@@ -264,7 +265,7 @@ export async function countActiveTriggersForComposioId(composioTriggerId: string
     .where(
       and(
         eq(webhookTriggers.composioTriggerId, composioTriggerId),
-        inArray(webhookTriggers.status, ['active', 'paused'])
+        inList(webhookTriggers.status, ['active', 'paused'])
       )
     )
   return result.value
@@ -273,9 +274,9 @@ export async function countActiveTriggersForComposioId(composioTriggerId: string
 // TODO: In multi-tenant (auth) mode, callers must pass accountIds to scope results.
 // Without accountIds, this returns counts across ALL accounts (fine for single-user mode).
 export async function countActiveTriggersPerAccount(accountIds?: string[]): Promise<Record<string, number>> {
-  const conditions = [inArray(webhookTriggers.status, ['active', 'paused'])]
+  const conditions = [inList(webhookTriggers.status, ['active', 'paused'])]
   if (accountIds && accountIds.length > 0) {
-    conditions.push(inArray(webhookTriggers.connectedAccountId, accountIds))
+    conditions.push(inList(webhookTriggers.connectedAccountId, accountIds))
   }
   const rows = await db
     .select({
@@ -324,14 +325,14 @@ export async function listActiveWebhookTriggers(agentSlug?: string): Promise<Web
       .where(
         and(
           eq(webhookTriggers.agentSlug, agentSlug),
-          inArray(webhookTriggers.status, ['active', 'paused'])
+          inList(webhookTriggers.status, ['active', 'paused'])
         )
       )
   }
   return db
     .select()
     .from(webhookTriggers)
-    .where(inArray(webhookTriggers.status, ['active', 'paused']))
+    .where(inList(webhookTriggers.status, ['active', 'paused']))
 }
 
 /**
@@ -347,8 +348,8 @@ export async function listActiveWebhookTriggersByAgents(
     .from(webhookTriggers)
     .where(
       and(
-        inArray(webhookTriggers.agentSlug, agentSlugs),
-        inArray(webhookTriggers.status, ['active', 'paused'])
+        inList(webhookTriggers.agentSlug, agentSlugs),
+        inList(webhookTriggers.status, ['active', 'paused'])
       )
     )
 
@@ -375,7 +376,7 @@ export async function cancelWebhookTrigger(triggerId: string): Promise<boolean> 
     .where(
       and(
         eq(webhookTriggers.id, triggerId),
-        inArray(webhookTriggers.status, ['active', 'paused'])
+        inList(webhookTriggers.status, ['active', 'paused'])
       )
     )
 
@@ -637,7 +638,7 @@ export async function cancelTriggersForConnectedAccount(connectedAccountId: stri
     .where(
       and(
         eq(webhookTriggers.connectedAccountId, connectedAccountId),
-        inArray(webhookTriggers.status, ['active', 'paused'])
+        inList(webhookTriggers.status, ['active', 'paused'])
       )
     )
 

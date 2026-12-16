@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNull, or } from 'drizzle-orm'
 import pLimit from 'p-limit'
 import { db } from '../db'
+import { inList } from '../db/bound-parameters'
 import { notifications } from '../db/schema'
 import { agents as catalog } from '../agent-actor'
 import { agentNotificationPreview } from '../notifications/agent-notification-preview'
@@ -15,7 +16,7 @@ import { isHiddenAutomatedSession } from './session-visibility'
 /** Resolve affected agents on the server; never trust a client's list of slugs. */
 export async function notificationReadAgentSlugs(target: NotificationReadTarget, viewerId?: string): Promise<string[]> {
   const rows = await db.selectDistinct({ slug: notifications.agentSlug }).from(notifications).where(and(
-    target.kind === 'all' ? and(eq(notifications.isRead, false), target.types ? inArray(notifications.type, [...target.types]) : undefined)
+    target.kind === 'all' ? and(eq(notifications.isRead, false), target.types ? inList(notifications.type, target.types) : undefined)
       : target.kind === 'session' ? eq(notifications.sessionId, target.sessionId)
         : eq(notifications.id, target.id),
     viewerId ? inArray(notifications.agentSlug, accessibleAgents(viewerId)) : undefined,

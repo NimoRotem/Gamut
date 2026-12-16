@@ -2,6 +2,7 @@ import { and, eq, gte, inArray, sql, type SQL } from 'drizzle-orm'
 import type { SQLiteColumn } from 'drizzle-orm/sqlite-core'
 import type { AgentSlug, SessionOps } from '@shared/lib/agent-actor'
 import { db } from '@shared/lib/db'
+import { inList } from '@shared/lib/db/bound-parameters'
 import {
   agentConnectedAccounts,
   agentRemoteMcps,
@@ -188,7 +189,7 @@ function auditDayExpr(createdAt: SQLiteColumn, tzOffsetMinutes: number): SQL<str
 function auditOutcomeExpr(table: typeof proxyAuditLog | typeof mcpAuditLog): SQL<string> {
   return sql<string>`case
     when ${table.errorMessage} is not null and ${table.errorMessage} <> '' then 'failed'
-    when ${inArray(table.policyDecision, [...FAILURE_POLICY_DECISIONS])} then 'failed'
+    when ${inList(table.policyDecision, FAILURE_POLICY_DECISIONS)} then 'failed'
     when ${table.statusCode} is null then 'failed'
     when ${table.statusCode} >= 200 and ${table.statusCode} < 400 then 'succeeded'
     else 'failed'
