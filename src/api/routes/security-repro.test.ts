@@ -103,7 +103,8 @@ vi.mock('@shared/lib/db/schema', () => ({
   agentAcl: {}, user: {}, messageAuthor: {}, apiScopePolicies: {}, mcpToolPolicies: {},
 }))
 
-vi.mock('drizzle-orm', () => ({
+vi.mock('drizzle-orm', async (importOriginal) => ({
+  sql: (await importOriginal<typeof import('drizzle-orm')>()).sql,
   eq: (col: string, val: string) => ({ col, val }),
   desc: (col: string) => ({ desc: col }),
   and: (...args: unknown[]) => args,
