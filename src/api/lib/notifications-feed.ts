@@ -131,7 +131,7 @@ export async function openNotificationsFeed(options: {
     },
     deliver(event) {
       if (event.type !== PRESENCE_CHANGED_EVENT) return deliver(event)
-      if (control && event.legacyOnly === true) return
+      if (control && event.legacyOnly === 'state') return
       const parsed = presenceChangedEventSchema.safeParse(event)
       if (!parsed.success) return
       const { agentSlug, move } = parsed.data

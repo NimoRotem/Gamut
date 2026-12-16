@@ -6,13 +6,12 @@ import { agentPresenceQueryKey, handlePresenceChange, presenceRefetchInterval } 
 
 const queryKey = agentPresenceQueryKey('agent')
 const hint = { type: 'agent_presence_changed', agentSlug: 'agent' }
-const version = (n: number) => String(n).padStart(16, '0')
 const person = (n: number) => ({
-  id: 'sam', name: 'Sam', version: version(n), since: n, place: { kind: 'session', sessionId: 's' + n },
+  id: 'sam', name: 'Sam', order: { generation: 'aaaaaaaaaaaaaaaa', sequence: n }, since: n, place: { kind: 'session', sessionId: 's' + n },
 })
 const move = (n: number) => {
-  const { id, version, since, place } = person(n)
-  return { ...hint, move: { userId: id, previous: person(n - 1).version, version, since, place } }
+  const { id, order, since, place } = person(n)
+  return { ...hint, move: { userId: id, order, places: [{ since, place }] } }
 }
 
 let client: QueryClient
@@ -59,7 +58,7 @@ it.each(['initial load', 'periodic refresh'])('keeps an 800 ms %s moving forward
   } finally { stop() }
 })
 
-it.each(['legacy', 'gap', 'overflow'])('coalesces one follow-up read after a pending snapshot with %s events', async reason => {
+it.each(['legacy', 'overflow'])('coalesces one follow-up read after a pending snapshot with %s events', async reason => {
   const pending = Promise.withResolvers<ReturnType<typeof person>[]>()
   const read = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue([person(65)])
   const observer = new QueryObserver(client, { queryKey, queryFn: read })
@@ -68,7 +67,7 @@ it.each(['legacy', 'gap', 'overflow'])('coalesces one follow-up read after a pen
     if (reason === 'overflow') {
       for (let i = 1; i <= 65; i++) receive(move(i))
     } else {
-      receive(reason === 'legacy' ? hint : move(2))
+      receive(hint)
       receive(move(3))
     }
     await vi.advanceTimersByTimeAsync(800)
@@ -119,4 +118,54 @@ it.each(['failure', 'cancellation'])('leaves the previous roster stale after a p
   expect(read).toHaveBeenCalledTimes(1)
   expect(client.getQueryData(queryKey)).toEqual([person(0)])
   expect(client.getQueryState(queryKey)?.isInvalidated).toBe(true)
+})
+
+it('holds the last snapshot when an old move follows a return hint during the confirmation delay', async () => {
+  const read = vi.fn().mockResolvedValue([person(3)])
+  const observer = new QueryObserver(client, { queryKey, initialData: [person(1)], queryFn: read, staleTime: Infinity })
+  const stop = observer.subscribe(() => {})
+  try {
+    receive(hint)
+    await vi.advanceTimersByTimeAsync(30)
+    receive(move(2))
+    expect(client.getQueryData(queryKey)).toEqual([person(1)])
+    expect(client.getQueryState(queryKey)?.isInvalidated).toBe(true)
+    await vi.advanceTimersByTimeAsync(470)
+    expect(client.getQueryData(queryKey)).toEqual([person(3)])
+    expect(read).toHaveBeenCalledTimes(1)
+  } finally { stop() }
+})
+
+it.each(['completed', 'pending'])('does not restart a %s remount read for a prior confirmation', async state => {
+  client.setQueryData(queryKey, [person(1)])
+  receive(hint)
+  const pending = Promise.withResolvers<ReturnType<typeof person>[]>()
+  const read = vi.fn(() => pending.promise)
+  const observer = new QueryObserver(client, { queryKey, queryFn: read, staleTime: Infinity })
+  const stop = observer.subscribe(() => {})
+  try {
+    expect(read).toHaveBeenCalledTimes(1)
+    if (state === 'completed') pending.resolve([person(3)])
+    await vi.advanceTimersByTimeAsync(600)
+    pending.resolve([person(3)])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(client.getQueryData(queryKey)).toEqual([person(3)])
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(client.getQueryState(queryKey)?.isInvalidated).toBe(false)
+  } finally { stop() }
+})
+
+it('treats old random versions, invalid counters and duplicate places as plain hints', () => {
+  const { move: change } = move(2)
+  for (const invalid of [
+    { userId: change.userId, previous: 'aaaaaaaaaaaa0000', version: 'aaaaaaaaaaaa0001', ...change.places[0] },
+    { ...change, order: { ...change.order, sequence: -1 } },
+    { ...change, order: { ...change.order, sequence: Number.MAX_SAFE_INTEGER + 1 } },
+    { ...change, places: [...change.places, ...change.places] },
+  ]) {
+    client.setQueryData(queryKey, [person(1)])
+    receive({ ...hint, move: invalid })
+    expect(client.getQueryData(queryKey)).toEqual([person(1)])
+    expect(client.getQueryState(queryKey)?.isInvalidated).toBe(true)
+  }
 })

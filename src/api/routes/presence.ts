@@ -124,11 +124,11 @@ export const agentPresenceBatch = new Hono().post('/',
     const readable = await getReadableAgentIds(c, ids)
     const presence = await readPresence(await peopleWhoCanOpen([...readable]))
     const profiles = await getUserSummaries([...presence.values()].flatMap(here => here.map(entry => entry.userId)))
-    const hereIn = (id: string): PresentPerson[] => (presence.get(id) ?? []).flatMap(({ userId, place, details, since, version }) => {
+    const hereIn = (id: string): PresentPerson[] => (presence.get(id) ?? []).flatMap(({ userId, place, details, since, order }) => {
       // A person deleted since their last report has no profile, and is not here.
       const profile = profiles.get(userId)
       return profile
-        ? [{ id: profile.id, name: profile.name, email: profile.email, image: profile.image, avatarColor: profile.avatarColor, place, since, version, ...(details ? { details } : {}) }]
+        ? [{ id: profile.id, name: profile.name, email: profile.email, image: profile.image, avatarColor: profile.avatarColor, place, since, order, ...(details ? { details } : {}) }]
         : []
     })
     return c.json(presenceBatchResponseSchema.parse(Object.fromEntries(resolved.map(([slug, id]) => [

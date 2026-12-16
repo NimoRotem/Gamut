@@ -2,14 +2,14 @@ import type { InvalidateQueryFilters, QueryClient, QueryKey } from '@tanstack/re
 
 export interface InvalidationCoalescer {
   /** Queue an invalidation; it runs with the rest of the batch. `exact` leaves out the keys this one prefixes. */
-  invalidate(queryKey: QueryKey, options?: { exact?: boolean }): void
+  invalidate(queryKey: QueryKey, options?: Pick<InvalidateQueryFilters, 'exact' | 'predicate'>): void
   /** Run whatever is queued now and stop the timer. */
   flush(): void
 }
 
 /**
  * Collects query invalidations and runs them together once `delayMs` after the
- * first one is queued, each key once however often it was asked for. Bursty
+ * first one is queued, each key once using the latest filters. Bursty
  * event streams use it for refetches that only confirm an already-applied
  * local update: one refetch per burst instead of one per event.
  */
@@ -28,7 +28,7 @@ export function createInvalidationCoalescer(queryClient: QueryClient, delayMs: n
   return {
     invalidate(queryKey, options) {
       const exact = options?.exact === true
-      pending.set(JSON.stringify([queryKey, exact]), exact ? { queryKey, exact } : { queryKey })
+      pending.set(JSON.stringify([queryKey, exact]), { queryKey, ...options })
       if (!timer) timer = setTimeout(flush, delayMs)
     },
     flush,

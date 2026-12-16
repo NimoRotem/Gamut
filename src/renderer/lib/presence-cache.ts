@@ -1,6 +1,6 @@
 import type { Query, QueryClient } from '@tanstack/react-query'
 import {
-  PRESENCE_HEARTBEAT_MS, presenceChangedEventSchema,
+  PRESENCE_HEARTBEAT_MS, presenceChangedEventSchema, samePresenceOrder,
   type PresenceMove, type PresentPerson,
 } from '@shared/lib/presence/presence-schema'
 import type { InvalidationCoalescer } from './invalidation-coalescer'
@@ -19,19 +19,15 @@ export function presenceRefetchInterval({ state }: { state: { dataUpdatedAt: num
 
 function applyMove(here: PresentPerson[], move: PresenceMove): SnapshotChange<PresentPerson[]> {
   const matches = here.filter(person => person.id === move.userId)
-  if (matches.length !== 1) return { action: 'refetch' }
-  const [person] = matches
-  if (person.version === move.version) return { action: 'ignore' }
-  // A gap, a late move or an older server. Never compare opaque versions
-  // by order, or recreate a missing person from an event.
-  if (person.version !== move.previous || person.details || here.some(row => row.since === undefined)) {
-    return { action: 'refetch' }
-  }
-  const moved = { ...person, place: move.place, since: move.since, version: move.version }
-  const value = here.filter(row => row !== person)
-  const index = value.findIndex(row => row.since! > moved.since
-    || (row.since === moved.since && row.id.localeCompare(moved.id) > 0))
-  value.splice(index < 0 ? value.length : index, 0, moved)
+  const prior = matches[0]?.order
+  if (!prior || prior.generation !== move.order.generation
+    || matches.some(row => row.details || !samePresenceOrder(row.order, prior))
+    || here.some(row => row.since === undefined)) return { action: 'refetch' }
+  // Each move replaces all this person's places on this agent, so gaps are safe.
+  if (move.order.sequence <= prior.sequence) return { action: 'ignore' }
+  const value = here.filter(row => row.id !== move.userId)
+  for (const place of move.places) value.push({ ...matches[0], ...place, order: move.order })
+  value.sort((a, b) => a.since! - b.since! || a.id.localeCompare(b.id))
   return { action: 'patch', value }
 }
 
@@ -42,10 +38,18 @@ const pendingMoves = new WeakMap<Promise<unknown>, PresenceMove[] | null>()
 
 function reconcile(client: QueryClient, query: Query, confirmations: InvalidationCoalescer, moves: PresenceMove[] | null) {
   const { data, status, isInvalidated, dataUpdatedAt } = query.state
-  const refresh = () => confirmations.invalidate(query.queryKey, { exact: true })
+  const refresh = () => {
+    // Don't let a delayed move update this snapshot while its replacement is queued.
+    query.invalidate()
+    confirmations.invalidate(query.queryKey, {
+      exact: true,
+      // A remount or focus may already have started or completed the read.
+      predicate: current => current === query && current.state.isInvalidated && current.state.fetchStatus === 'idle',
+    })
+  }
   if (!moves || status !== 'success' || isInvalidated || Date.now() - dataUpdatedAt >= REFRESH_MS) return refresh()
 
-  // Commit once, and only if every transition agrees with the snapshot.
+  // Commit once, and only if every change is compatible with the snapshot.
   let here = data as PresentPerson[]
   for (const move of moves) {
     const change = applyMove(here, move)

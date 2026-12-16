@@ -99,7 +99,7 @@ const sessionPlace = { kind: 'session', sessionId: KNOWN_SESSION }
 const hereAt = (name: string, location: unknown, details?: unknown) => post(name, { state: 'here', tabId: tab(name), location, ...(details ? { details } : {}) })
 const hereIn = (name: string, slug = agentSlug) => hereAt(name, sessionOn(slug))
 const leave = (name: string) => post(name, { state: 'left', tabId: tab(name) })
-type PersonRead = { version?: string; since?: number; id: string; name: string; avatarColor: string; place: unknown; details?: unknown }
+type PersonRead = { order?: { generation: string; sequence: number }; since?: number; id: string; name: string; avatarColor: string; place: unknown; details?: unknown }
 async function batch(name: string | null, agentSlugs: string[]) {
   const response = await app.request('/api/agents/presence/batch', { method: 'POST', headers: headers(name), body: JSON.stringify({ agentSlugs }) })
   return { status: response.status, body: response.ok ? await response.json() as Record<string, { status: number; here?: PersonRead[] }> : null }
@@ -126,7 +126,7 @@ async function openFeed(name: string, token = people[name].token, tabId?: string
 describe('POST /api/presence', () => {
   it.each(['owner', 'user', 'viewer', 'admin'])('shows a %s who has the session open, to anyone who can open the agent', async (name) => {
     expect((await hereIn(name)).status).toBe(200)
-    expect(await hereOn('viewer')).toContainEqual({ id: people[name].id, name, email: `${name}@example.test`, image: null, avatarColor: expect.any(String), place: sessionPlace, since: expect.any(Number), version: expect.any(String) })
+    expect(await hereOn('viewer')).toContainEqual({ id: people[name].id, name, email: `${name}@example.test`, image: null, avatarColor: expect.any(String), place: sessionPlace, since: expect.any(Number), order: expect.objectContaining({ generation: expect.any(String) }) })
     expect((await leave(name)).status).toBe(200)
     expect((await hereOn('viewer')).some(person => person.id === people[name].id)).toBe(false)
   })
@@ -300,11 +300,11 @@ describe('the presence hint on the notifications stream', () => {
       await hereAt('user', { kind: 'dashboard', agentSlug, dashboardSlug: 'board' })
       await backgroundSettled()
       const [after] = await hereOn('viewer')
-      expect(before.version).toEqual(expect.any(String))
-      expect(after.version).not.toEqual(before.version)
+      expect(before.order).toBeDefined()
+      expect(after.order).toEqual({ generation: before.order!.generation, sequence: before.order!.sequence + 1 })
       expect(viewer.presenceHints()).toEqual([{
         type: 'agent_presence_changed', agentSlug,
-        move: { userId: before.id, previous: before.version, version: after.version, since: after.since, place: after.place },
+        move: { userId: before.id, order: after.order, places: [{ since: after.since, place: after.place }] },
       }])
       expect(outsider.presenceHints()).toEqual([])
       expect(await hereOn('admin')).toEqual([after])
@@ -316,7 +316,7 @@ describe('the presence hint on the notifications stream', () => {
     }
   })
 
-  it('keeps slug-only hints for multiple tabs, details and crossing agents', async () => {
+  it('shares only this agent’s places, with plain hints for details and crossing agents', async () => {
     await hereIn('user')
     await post('user', { state: 'here', tabId: tab('second'), location: sessionOn(agentSlug) })
     const viewer = await openFeed('viewer')
@@ -326,7 +326,11 @@ describe('the presence hint on the notifications stream', () => {
       await hereIn('user', otherAgent)
       await hereAt('user', sessionOn(agentSlug), { typing: true })
       await backgroundSettled()
-      expect(viewer.presenceHints()).toEqual(Array(3).fill({ type: 'agent_presence_changed', agentSlug }))
+      expect(viewer.presenceHints()).toHaveLength(3)
+      expect(viewer.presenceHints().filter(e => !e.move)).toHaveLength(2)
+      expect(viewer.presenceHints().find(e => e.move)?.move).toMatchObject({
+        places: expect.arrayContaining([expect.objectContaining({ place: sessionPlace }), expect.objectContaining({ place: { kind: 'agent', page: 'home' } })]),
+      })
     } finally { viewer.close() }
   })
 
@@ -337,7 +341,7 @@ describe('the presence hint on the notifications stream', () => {
     const viewer = await openFeed('viewer')
     const check = vi.spyOn(audience, 'authorizedPresenceMovers')
     try {
-      const move = { previous: 'aaaaaaaaaaaaaaaa', version: 'bbbbbbbbbbbbbbbb', since: Date.now(), place: { kind: 'session' as const, sessionId: KNOWN_SESSION } }
+      const move = { order: { generation: 'bbbbbbbbbbbbbbbb', sequence: 1 }, places: [{ since: Date.now(), place: { kind: 'session' as const, sessionId: KNOWN_SESSION } }] }
       for (const name of ['user', 'admin', 'outsider']) announcePresenceChanged(agentSlug, { ...move, userId: people[name].id })
       await backgroundSettled()
       expect(check).toHaveBeenCalledTimes(1)
@@ -402,7 +406,7 @@ describe('the presence hint on the notifications stream', () => {
     try {
       await hereIn('user')
       await backgroundSettled()
-      await vi.waitFor(() => expect(viewer.presenceHints()).toEqual([{ type: 'agent_presence_changed', agentSlug }]))
+      await vi.waitFor(() => expect(viewer.presenceHints()).toMatchObject([{ type: 'agent_presence_changed', agentSlug, move: { userId: people.user.id, order: { sequence: 0 } } }]))
       expect(outsider.presenceHints()).toEqual([])
 
       // A renewal changes nothing anyone can see: no second hint.
@@ -468,7 +472,7 @@ describe('the presence hint on the notifications stream', () => {
       const before = viewer.presenceHints().length
       await hereIn('user')
       await backgroundSettled()
-      await vi.waitFor(() => expect(owner.presenceHints().at(-1)).toEqual({ type: 'agent_presence_changed', agentSlug }))
+      await vi.waitFor(() => expect(owner.presenceHints().at(-1)).toMatchObject({ type: 'agent_presence_changed', agentSlug, move: { userId: people.user.id } }))
       expect(viewer.presenceHints()).toHaveLength(before)
       expect((await hereIn('viewer')).status).toBe(403)
     } finally {
@@ -488,8 +492,8 @@ describe('heartbeat interest', () => {
   async function change() {
     const { announcePresenceChanged } = await import('@shared/lib/presence/presence-store')
     announcePresenceChanged(agentSlug, {
-      userId: people.owner.id, previous: 'aaaaaaaaaaaaaaaa', version: 'bbbbbbbbbbbbbbbb',
-      since: Date.now(), place: { kind: 'session', sessionId: KNOWN_SESSION },
+      userId: people.owner.id, order: { generation: 'bbbbbbbbbbbbbbbb', sequence: 1 },
+      places: [{ since: Date.now(), place: { kind: 'session', sessionId: KNOWN_SESSION } }],
     })
     await backgroundSettled()
   }
@@ -607,8 +611,8 @@ describe('heartbeat interest', () => {
       await backgroundSettled()
       const before = watcher.presenceHints().length
       for (let i = 0; i < 65; i++) announcePresenceChanged(agentSlug, {
-        userId: people.owner.id, previous: 'aaaaaaaaaaaaaaaa', version: 'bbbbbbbbbbbbbbbb',
-        since: Date.now(), place: { kind: 'session', sessionId: KNOWN_SESSION },
+        userId: people.owner.id, order: { generation: 'bbbbbbbbbbbbbbbb', sequence: 1 },
+        places: [{ since: Date.now(), place: { kind: 'session', sessionId: KNOWN_SESSION } }],
       })
       await backgroundSettled()
       expect(watcher.presenceHints().slice(before)).toEqual([plain])
@@ -638,8 +642,8 @@ describe('heartbeat interest', () => {
       // A slow socket holds its first frame while both streams keep receiving
       // the same moves. The healthy stream should collapse batches of 65.
       for (let i = 0; i < SSE_FRAME_QUEUE_LIMITS.maxFrames + 100; i++) announcePresenceChanged(agentSlug, {
-        userId: people.owner.id, previous: 'aaaaaaaaaaaaaaaa', version: 'bbbbbbbbbbbbbbbb',
-        since: Date.now(), place: { kind: 'session', sessionId: KNOWN_SESSION },
+        userId: people.owner.id, order: { generation: 'bbbbbbbbbbbbbbbb', sequence: 1 },
+        places: [{ since: Date.now(), place: { kind: 'session', sessionId: KNOWN_SESSION } }],
       })
       await vi.waitFor(() => expect(overflow).toHaveBeenCalledTimes(1))
       release.resolve()

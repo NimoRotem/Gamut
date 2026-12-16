@@ -181,7 +181,7 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
       for (let i = 0; i < 3; i++) simulateSSEMessage(getLatestEventSource(), { type: 'agent_presence_changed', agentSlug: 'shared-agent' })
       simulateSSEMessage(getLatestEventSource(), { type: 'agent_presence_changed', agentSlug: 42 })
       vi.advanceTimersByTime(1000)
-      expect(invalidate.mock.calls).toEqual([[{ queryKey: ['agent-presence', 'shared-agent'], exact: true }]])
+      expect(invalidate.mock.calls).toMatchObject([[{ queryKey: ['agent-presence', 'shared-agent'], exact: true }]])
       expect(queryClient.getQueryState(['agent-presence', 'other-agent'])?.isInvalidated).toBe(false)
     } finally {
       vi.useRealTimers()
@@ -189,9 +189,9 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
   })
 
   const rosterKey = ['agent-presence', 'shared-agent']
-  const sam = { id: 'sam', name: 'Sam', version: 'aaaaaaaaaaaaaaaa', since: 1, place: { kind: 'session', sessionId: 'a' } }
+  const sam = { id: 'sam', name: 'Sam', order: { generation: 'aaaaaaaaaaaaaaaa', sequence: 0 }, since: 1, place: { kind: 'session', sessionId: 'a' } }
   const maya = { ...sam, id: 'maya', name: 'Maya', since: 2 }
-  const move = { userId: 'sam', previous: sam.version, version: 'bbbbbbbbbbbbbbbb', since: 3, place: { kind: 'session', sessionId: 'b' } }
+  const move = { userId: 'sam', order: { ...sam.order, sequence: 1 }, places: [{ since: 3, place: { kind: 'session', sessionId: 'b' } }] }
   const hint = { type: 'agent_presence_changed', agentSlug: 'shared-agent', move }
 
   it('patches once in arrival order, preserves snapshot age and ignores duplicates', () => {
@@ -204,7 +204,7 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
       simulateSSEMessage(getLatestEventSource(), hint)
       simulateSSEMessage(getLatestEventSource(), hint)
       vi.advanceTimersByTime(600)
-      expect(queryClient.getQueryData(rosterKey)).toEqual([maya, { ...sam, place: move.place, since: 3, version: move.version }])
+      expect(queryClient.getQueryData(rosterKey)).toEqual([maya, { ...sam, place: move.places[0].place, since: 3, order: move.order }])
       expect(queryClient.getQueryState(rosterKey)).toMatchObject({ dataUpdatedAt: before.dataUpdatedAt, dataUpdateCount: before.dataUpdateCount + 1 })
       expect(invalidate).not.toHaveBeenCalled()
     } finally { vi.useRealTimers() }
@@ -214,7 +214,7 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
     vi.useFakeTimers()
     try {
       render(<QueryClientProvider client={queryClient}><GlobalNotificationHandler /></QueryClientProvider>)
-      for (const roster of [[], [maya], [{ ...sam, version: undefined }], [{ ...sam, version: 'cccccccccccccccc' }], [sam, { ...sam, place: move.place }]]) {
+      for (const roster of [[], [maya], [{ ...sam, order: undefined }], [{ ...sam, order: { ...sam.order, generation: 'cccccccccccccccc' } }], [sam, { ...sam, place: move.places[0].place, order: { ...sam.order, generation: 'cccccccccccccccc' } }]]) {
         queryClient.setQueryData(rosterKey, roster)
         simulateSSEMessage(getLatestEventSource(), hint)
         vi.advanceTimersByTime(600)
@@ -222,7 +222,7 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
         expect(queryClient.getQueryState(rosterKey)?.isInvalidated).toBe(true)
       }
       queryClient.setQueryData(rosterKey, [sam])
-      simulateSSEMessage(getLatestEventSource(), { ...hint, move: { ...move, place: { kind: 'app' } } })
+      simulateSSEMessage(getLatestEventSource(), { ...hint, move: { ...move, places: [{ since: 3, place: { kind: 'app' } }] } })
       vi.advanceTimersByTime(600)
       expect(queryClient.getQueryData(rosterKey)).toEqual([sam])
       expect(queryClient.getQueryState(rosterKey)?.isInvalidated).toBe(true)
@@ -276,7 +276,7 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
       simulateSSEMessage(getLatestEventSource(), hint)
       pending.resolve([sam])
       await waitFor(() => expect(queryClient.getQueryData(rosterKey)).toEqual([
-        { ...sam, place: move.place, version: move.version, since: move.since },
+        { ...sam, place: move.places[0].place, order: move.order, since: move.places[0].since },
       ]))
       expect(read).toHaveBeenCalledTimes(1)
     } finally { stop() }
