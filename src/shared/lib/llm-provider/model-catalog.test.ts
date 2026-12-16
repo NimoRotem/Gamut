@@ -460,7 +460,7 @@ describe('getProviderCatalog', () => {
       supportsWebFetch: false,
       supportsImageInput: true,
       contextWindow: 1_040_000,
-      pricing: { inputPerMtok: 0.3, outputPerMtok: 1.2, cacheReadPerMtok: 0.006 },
+      pricing: { inputPerMtok: 0.15, outputPerMtok: 0.6, cacheReadPerMtok: 0.003 },
     })
     expect(catalog.find((m) => m.id === 'deepseek-v4.1-flash')!.supportedSpeeds).toBeUndefined()
     // MiniMax rides Fireworks' Anthropic-compatible wire; no fast router, so no speeds.
