@@ -3,7 +3,7 @@
  * open it now. Presence is stored per person, so "who is on agent X" starts
  * from X's people, not from a record of X.
  */
-import { and, eq, gt, isNull, or, sql } from 'drizzle-orm'
+import { and, eq, isNull, or, sql } from 'drizzle-orm'
 import { db } from '@shared/lib/db'
 import { inList } from '@shared/lib/db/bound-parameters'
 import { agentAcl, authSession, user } from '@shared/lib/db/schema'
@@ -50,15 +50,21 @@ export function presenceAudienceQuery(slugs: readonly string[]) {
  * and a direct grant. An implicit admin can report even without a grant.
  */
 export async function authorizedPresenceMovers(agentSlug: string, reader: string, sessionId: string, reporters: readonly string[]): Promise<Set<string>> {
-  const rows = await db.select({ id: user.id, grant: agentAcl.role }).from(user)
-    .innerJoin(authSession, and(eq(authSession.id, sessionId), eq(authSession.userId, reader), gt(authSession.expiresAt, new Date())))
-    .leftJoin(agentAcl, and(eq(agentAcl.userId, user.id), eq(agentAcl.agentSlug, agentSlug)))
-    .where(and(
-      inList(user.id, [reader, ...reporters]),
-      eq(user.status, 'active'),
-      or(isNull(user.banned), eq(user.banned, false)),
-      or(eq(agentAcl.agentSlug, agentSlug), eq(user.role, 'admin')),
-    )).all()
-  if (!rows.some(row => row.id === reader && row.grant)) return new Set()
-  return new Set(rows.map(row => row.id))
+  try {
+    const rows = await db.select({ id: user.id, grant: agentAcl.role, expiresAt: authSession.expiresAt }).from(user)
+      .innerJoin(authSession, and(eq(authSession.id, sessionId), eq(authSession.userId, reader)))
+      .leftJoin(agentAcl, and(eq(agentAcl.userId, user.id), eq(agentAcl.agentSlug, agentSlug)))
+      .where(and(
+        inList(user.id, [reader, ...reporters]),
+        eq(user.status, 'active'),
+        or(isNull(user.banned), eq(user.banned, false)),
+        or(eq(agentAcl.agentSlug, agentSlug), eq(user.role, 'admin')),
+      )).all()
+    // A slow query can outlive the login that opened the stream.
+    if (!rows.some(row => row.id === reader && row.grant && row.expiresAt.getTime() > Date.now())) return new Set()
+    return new Set(rows.map(row => row.id))
+  } catch {
+    // Drizzle errors can include session and participant IDs in the bound parameters.
+    throw new Error('Presence authorization query failed')
+  }
 }

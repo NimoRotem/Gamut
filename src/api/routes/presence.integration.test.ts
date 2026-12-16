@@ -621,6 +621,32 @@ describe('heartbeat interest', () => {
     } finally { watcher.close() }
   })
 
+  it('keeps one authorization in flight across repeated overflows and resumes after recovery', async () => {
+    const { announcePresenceChanged } = await import('@shared/lib/presence/presence-store')
+    const audience = await import('@shared/lib/presence/presence-audience')
+    const watcher = await connect()
+    const pending = Promise.withResolvers<Set<string>>()
+    const check = vi.spyOn(audience, 'authorizedPresenceMovers')
+    try {
+      await report(1)
+      await backgroundSettled()
+      check.mockClear().mockReturnValueOnce(pending.promise)
+      const before = watcher.presenceHints().length
+      const delayed = change()
+      await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(1))
+      for (let i = 0; i < 132; i++) announcePresenceChanged(agentSlug, {
+        userId: people.owner.id, order: { generation: 'bbbbbbbbbbbbbbbb', sequence: i + 2 },
+        places: [{ since: Date.now(), place: { kind: 'session', sessionId: KNOWN_SESSION } }],
+      })
+      pending.resolve(new Set([people.owner.id]))
+      await delayed
+      expect(check).toHaveBeenCalledTimes(1)
+      expect(watcher.presenceHints().slice(before)).toEqual([plain])
+      await change()
+      expect(watcher.presenceHints().at(-1)?.move).toBeDefined()
+    } finally { pending.resolve(new Set()); check.mockRestore(); watcher.close() }
+  })
+
   it('disconnects a stalled idle stream without taking down a watcher during a flood', async () => {
     const { createSseFrameQueue, SSE_FRAME_QUEUE_LIMITS } = await import('../lib/sse-frame-queue')
     const { announcePresenceChanged } = await import('@shared/lib/presence/presence-store')

@@ -28,6 +28,20 @@ describe('presence audience', () => {
     expect(await check('reader')).toEqual(new Set(['reader', 'other']))
     expect(await check('other')).toEqual(new Set())
     expect(await check('expired')).toEqual(new Set())
+
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const pending = check('reader')
+      vi.setSystemTime(Date.now() + 61_000)
+      expect(await pending).toEqual(new Set())
+    } finally { vi.useRealTimers() }
+  })
+
+  it('keeps query parameters out of authorization errors sent to background reporting', async () => {
+    await handle.db.run(sql`drop table session`)
+    const check = authorizedPresenceMovers('agent-id', 'reader-id', 'login-id', ['mover-id'])
+    await expect(check).rejects.toMatchObject({ message: 'Presence authorization query failed' })
+    await expect(check).rejects.not.toHaveProperty('cause')
   })
 
   it.each([1, 100])('looks up memberships by agent for a batch of %i', async (count) => {

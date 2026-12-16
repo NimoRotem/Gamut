@@ -62,7 +62,8 @@ export async function openNotificationsFeed(options: {
   let interest: ReturnType<typeof interestSchema.parse> | undefined
   const watching = (slug: string) => interest?.agent === slug && interest.until > Date.now()
   const plain = (agentSlug: string) => deliver({ type: PRESENCE_CHANGED_EVENT, agentSlug })
-  const pendingMoves = new Map<string, PresenceMove[]>()
+  type MoveQueue = { moves: PresenceMove[] | null }
+  const pendingMoves = new Map<string, MoveQueue>()
   // The agent channels followed, by slug. Changed only by the gate's loads,
   // which run one at a time.
   const following = new Map<string, Promise<Subscription>>()
@@ -92,14 +93,13 @@ export async function openNotificationsFeed(options: {
     if (!sessionId) return
     const pending = pendingMoves.get(agentSlug)
     if (pending) {
-      // Bound work behind a slow database. One plain hint covers the backlog.
-      if (pending.length === 64) {
-        pendingMoves.delete(agentSlug)
-        plain(agentSlug)
-      } else pending.push(move)
+      // Keep the slot while a lookup is in flight. On overflow discard
+      // its result and cover all subsequent moves with one trailing hint.
+      if (pending.moves?.length === 64) pending.moves = null
+      else pending.moves?.push(move)
       return
     }
-    const queue = [move]
+    const queue: MoveQueue = { moves: [move] }
     pendingMoves.set(agentSlug, queue)
     const current = () => !signal.aborted && pendingMoves.get(agentSlug) === queue
     background(async () => {
@@ -107,18 +107,21 @@ export async function openNotificationsFeed(options: {
         // A short wait within this stream collects simultaneous reports
         // across requests. Nothing is shared between readers or agents.
         await scheduler.wait(100)
-        while (current() && queue.length) {
+        while (current() && queue.moves?.length) {
           if (!watching(agentSlug)) return plain(agentSlug)
-          const batch = queue.splice(0)
+          const batch = queue.moves.splice(0)
           const allowed = await authorizedPresenceMovers(agentSlug, userId, sessionId, batch.map(entry => entry.userId))
-          if (!current()) return
+          if (!current() || !queue.moves) return
           if (!watching(agentSlug)) return plain(agentSlug)
           for (const entry of batch) {
             if (allowed.has(entry.userId)) deliver({ type: PRESENCE_CHANGED_EVENT, agentSlug, move: entry })
           }
         }
       } finally {
-        if (current()) pendingMoves.delete(agentSlug)
+        if (current()) {
+          pendingMoves.delete(agentSlug)
+          if (!queue.moves) plain(agentSlug)
+        }
       }
     }, { name: 'presence.authorize-moves' })
   }
