@@ -1,7 +1,6 @@
-import { and, desc, eq } from 'drizzle-orm'
+import { and, desc, eq, inArray } from 'drizzle-orm'
 import { createHash, randomBytes } from 'node:crypto'
 import { db } from '../db'
-import { inList } from '../db/bound-parameters'
 import { agentIntegrationMeetings, type AgentIntegrationMeeting } from '../db/schema'
 import { changesOf } from '../db/batch'
 import { meetingPlatformSchema, type MeetingPlatform } from './meeting-url'
@@ -60,7 +59,7 @@ export async function listMeetings(integrationId: string, limit = 20): Promise<M
 export async function listOpenMeetings(integrationId: string): Promise<MeetingRecord[]> {
   const open = meetingStatusSchema.options.filter(status => !isTerminalMeetingStatus(status))
   const rows = await db.select().from(agentIntegrationMeetings)
-    .where(and(eq(agentIntegrationMeetings.integrationId, integrationId), inList(agentIntegrationMeetings.status, open)))
+    .where(and(eq(agentIntegrationMeetings.integrationId, integrationId), inArray(agentIntegrationMeetings.status, open)))
     .orderBy(desc(agentIntegrationMeetings.requestedAt)).all()
   return rows.map(fromRow)
 }

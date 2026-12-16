@@ -9,7 +9,7 @@
  */
 
 import pLimit from 'p-limit'
-import { and, eq, isNull } from 'drizzle-orm'
+import { and, eq, inArray, isNull } from 'drizzle-orm'
 import type { AgentOperations } from '@shared/lib/agent-actor'
 import { db } from '@shared/lib/db'
 import { inList } from '@shared/lib/db/bound-parameters'
@@ -42,7 +42,7 @@ async function listCardCrons(agentSlugs: string[]) {
     .from(scheduledTasks)
     .where(and(
       inList(scheduledTasks.agentSlug, agentSlugs),
-      inList(scheduledTasks.status, ['pending', 'paused']),
+      inArray(scheduledTasks.status, ['pending', 'paused']),
       eq(scheduledTasks.scheduleType, 'cron'),
       // Session wake timers are `at` tasks today, but keep the explicit guard
       // so they cannot accidentally become homepage charts if that changes.
@@ -61,7 +61,7 @@ async function listCardWebhooks(agentSlugs: string[]) {
     .from(webhookTriggers)
     .where(and(
       inList(webhookTriggers.agentSlug, agentSlugs),
-      inList(webhookTriggers.status, ['active', 'paused']),
+      inArray(webhookTriggers.status, ['active', 'paused']),
     ))
 }
 

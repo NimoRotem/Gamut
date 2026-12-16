@@ -1,7 +1,6 @@
-import { eq, and, or, isNotNull, count, notExists, sql } from 'drizzle-orm'
+import { eq, and, or, inArray, isNotNull, count, notExists, sql } from 'drizzle-orm'
 import crypto from 'node:crypto'
 import { db } from '@shared/lib/db'
-import { inList } from '@shared/lib/db/bound-parameters'
 import { changesOf, insertWhere } from '@shared/lib/db/batch'
 import { chatIntegrationAccess, chatIntegrations } from '@shared/lib/db/schema'
 import type { ChatIntegrationAccess } from '@shared/lib/db/schema'
@@ -91,7 +90,7 @@ export async function decideInboundAccess(args: {
 
   // not bootstrapped → record pending unless capped
   const nonAllowed = (await db.select({ value: count() }).from(chatIntegrationAccess)
-    .where(and(eq(chatIntegrationAccess.integrationId, args.integrationId), inList(chatIntegrationAccess.status, ['pending', 'denied']))).get())?.value ?? 0
+    .where(and(eq(chatIntegrationAccess.integrationId, args.integrationId), inArray(chatIntegrationAccess.status, ['pending', 'denied']))).get())?.value ?? 0
   if (nonAllowed >= NONALLOWED_CAP) return { action: 'blocked', sendNotice: false, status: 'pending' }
 
   const now = new Date()
@@ -126,12 +125,12 @@ export async function markNoticeSent(id: string): Promise<void> {
 export async function approveChatAccess(id: string, by: string): Promise<boolean> {
   return changesOf(await db.update(chatIntegrationAccess)
     .set({ status: 'allowed', approvalSource: 'owner', decidedByUserId: by, decidedAt: new Date(), updatedAt: new Date() })
-    .where(and(eq(chatIntegrationAccess.id, id), inList(chatIntegrationAccess.status, ['pending', 'denied']))).run()) > 0
+    .where(and(eq(chatIntegrationAccess.id, id), inArray(chatIntegrationAccess.status, ['pending', 'denied']))).run()) > 0
 }
 export async function denyChatAccess(id: string, by: string): Promise<boolean> {
   return changesOf(await db.update(chatIntegrationAccess)
     .set({ status: 'denied', decidedByUserId: by, decidedAt: new Date(), updatedAt: new Date() })
-    .where(and(eq(chatIntegrationAccess.id, id), inList(chatIntegrationAccess.status, ['pending', 'allowed']))).run()) > 0
+    .where(and(eq(chatIntegrationAccess.id, id), inArray(chatIntegrationAccess.status, ['pending', 'allowed']))).run()) > 0
 }
 export async function revokeChatAccess(id: string, by: string): Promise<boolean> {
   return changesOf(await db.update(chatIntegrationAccess)

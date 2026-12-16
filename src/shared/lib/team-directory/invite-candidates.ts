@@ -1,6 +1,5 @@
-import { sql } from 'drizzle-orm'
+import { inArray, sql } from 'drizzle-orm'
 import { db } from '@shared/lib/db'
-import { inList } from '@shared/lib/db/bound-parameters'
 import { user } from '@shared/lib/db/schema'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { searchUserSummaries } from '@shared/lib/services/user-profile-service'
@@ -16,7 +15,7 @@ const FIRST_LISTING_WAIT_MS = 2_500
 async function emailsWithAccounts(emails: string[]): Promise<ReadonlySet<string>> {
   if (!emails.length) return new Set()
   const lowered = sql<string>`lower(${user.email})`
-  const rows = await db.select({ email: lowered }).from(user).where(inList(lowered, emails)).all()
+  const rows = await db.select({ email: lowered }).from(user).where(inArray(lowered, emails)).all()
   return new Set(rows.map((row) => row.email))
 }
 

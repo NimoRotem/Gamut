@@ -1,10 +1,9 @@
-import { and, desc, eq, isNull, max, or, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, max, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/sqlite-core'
 import { z } from 'zod'
 import { appState, defineNamespace, digestKeyPart } from '../app-state'
 import { outboundSessionFlagPath } from '../agent-integrations/delivery-schema'
 import { db } from '../db'
-import { inList } from '../db/bound-parameters'
 import { batch, changesOf } from '../db/batch'
 import { chatIntegrations as installations, chatIntegrationSessions as sessions, integrationDeliveries as deliveries } from '../db/schema'
 import { teamsExternalId, teamsChatScope, teamsScopeId, teamsThreadRoot, type TeamsActivity } from './teams-activity'
@@ -105,7 +104,7 @@ export class TeamsConversationStore {
     // Acknowledgements, pre-session notices, and the very first reply can precede creation of the session row.
     const pending = await db.select({ ref: pendingReference }).from(deliveries).where(and(eq(deliveries.integrationId, this.integrationId),
       eq(deliveries.externalId, chatId), this.sameIdentity(pendingReference),
-      or(inList(deliveries.state, unfinished), inList(deliveries.noticeState, ['pending', 'sending']))))
+      or(inArray(deliveries.state, unfinished), inArray(deliveries.noticeState, ['pending', 'sending']))))
       .orderBy(desc(deliveries.createdAt)).limit(1).get()
     if (pending) return parseTeamsData(teamsReferenceSchema, pending.ref)
     const scope = teamsChatScope(chatId)
@@ -175,7 +174,7 @@ export class TeamsConversationStore {
         .where(and(eq(sessions.integrationId, this.integrationId), matches(sessionReference))),
       db.update(deliveries).set({ state: 'cancelled', owner: null, noticeState: 'none', envelope: null, updatedAt: new Date() })
         .where(and(eq(deliveries.integrationId, this.integrationId), matches(pendingReference),
-          or(inList(deliveries.state, unfinished), inList(deliveries.noticeState, ['pending', 'sending'])))),
+          or(inArray(deliveries.state, unfinished), inArray(deliveries.noticeState, ['pending', 'sending'])))),
     ])
   }
 }

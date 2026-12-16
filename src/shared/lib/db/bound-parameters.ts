@@ -3,7 +3,7 @@
  * `openDatabase()` sets it from the driver before migrations run, so code that
  * splits a write into statements reads it here instead of knowing the driver.
  */
-import { sql, type Column, type SQL } from 'drizzle-orm'
+import { inArray, sql, type Column, type SQL } from 'drizzle-orm'
 
 /** SQLite's own limit (SQLITE_MAX_VARIABLE_NUMBER) since 3.32. */
 const SQLITE_MAX_BOUND_PARAMETERS = 32766
@@ -26,6 +26,6 @@ export function setMaxBoundParameters(value: number | undefined): void {
  * Use it for any list that can grow, so no caller has to split it by
  * {@link maxBoundParameters}.
  */
-export function inList(column: Column | SQL<string | number>, values: readonly (string | number)[]): SQL {
-  return sql`${column} in (select value from json_each(${JSON.stringify(values)}))`
+export function inList(column: Column, values: readonly (string | number)[]): SQL {
+  return inArray(column, sql`(select value from json_each(${JSON.stringify(values)}))`)
 }

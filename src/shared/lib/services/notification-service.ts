@@ -164,7 +164,7 @@ export async function createNotification(
 
 /** Narrow a query to some notification types; undefined (no filter) adds no condition. */
 function ofTypes(types: readonly NotificationType[] | undefined) {
-  return types && types.length > 0 ? inList(notifications.type, types) : undefined
+  return types && types.length > 0 ? inArray(notifications.type, [...types]) : undefined
 }
 
 /**
@@ -173,7 +173,7 @@ function ofTypes(types: readonly NotificationType[] | undefined) {
  * old `session_scheduled` / `session_webhook`), which no one sees.
  */
 function visibleRows(userId: string | undefined) {
-  const current = inList(notifications.type, NOTIFICATION_TYPES)
+  const current = inArray(notifications.type, [...NOTIFICATION_TYPES])
   return userId ? and(current, inArray(notifications.agentSlug, accessibleAgents(userId)), visibleTo(userId)) : current
 }
 
@@ -246,7 +246,7 @@ export async function getSessionIdsWithUnreadNotifications(agentSlug: string, us
   const conditions = [
     eq(notifications.agentSlug, agentSlug),
     eq(notifications.isRead, false),
-    inList(notifications.type, USER_ACTIONABLE_NOTIFICATION_TYPES),
+    inArray(notifications.type, [...USER_ACTIONABLE_NOTIFICATION_TYPES]),
     visibleTo(viewerId),
   ]
 
@@ -273,7 +273,7 @@ export async function getUnreadNotificationsByAgents(agentSlugs: string[], viewe
     .where(and(
       inList(notifications.agentSlug, agentSlugs),
       eq(notifications.isRead, false),
-      inList(notifications.type, USER_ACTIONABLE_NOTIFICATION_TYPES),
+      inArray(notifications.type, [...USER_ACTIONABLE_NOTIFICATION_TYPES]),
       visibleTo(viewerId),
     ))
 
@@ -313,7 +313,7 @@ export async function getUnreadNotificationPreviewsByAgents(agentSlugs: string[]
     .where(and(
       inList(notifications.agentSlug, agentSlugs),
       eq(notifications.isRead, false),
-      inList(notifications.type, USER_ACTIONABLE_NOTIFICATION_TYPES),
+      inArray(notifications.type, [...USER_ACTIONABLE_NOTIFICATION_TYPES]),
       visibleTo(viewerId),
     ))
     .orderBy(desc(notifications.createdAt))

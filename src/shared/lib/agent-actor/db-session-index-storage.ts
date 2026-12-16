@@ -7,11 +7,11 @@
  * on the handle a data migration is given, before the app's own is published.
  * On the app's handle, activity on several sessions is stored as one batch.
  */
-import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import { db } from '@shared/lib/db'
 import type { AppDatabase } from '@shared/lib/db'
 import { batch, changesOf } from '@shared/lib/db/batch'
-import { inList, maxBoundParameters } from '@shared/lib/db/bound-parameters'
+import { maxBoundParameters } from '@shared/lib/db/bound-parameters'
 import { agentSessions } from '@shared/lib/db/schema'
 import { sessionMetadataSchema } from '@shared/lib/services/session-metadata-schema'
 import type { SessionMetadata } from '@shared/lib/types/agent'
@@ -166,7 +166,7 @@ export function createDbSessionIndexStorage(slug: AgentSlug, given?: SessionInde
 
     delete: async (sessionIds) => {
       for (const chunk of chunks(sessionIds)) {
-        await database().delete(agentSessions).where(and(ofAgent(), inList(agentSessions.sessionId, chunk))).run()
+        await database().delete(agentSessions).where(and(ofAgent(), inArray(agentSessions.sessionId, chunk))).run()
       }
     },
   }

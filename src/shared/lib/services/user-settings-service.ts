@@ -1,9 +1,9 @@
 import { z } from 'zod'
 import { creationDraftSchema } from '@shared/lib/types/creation-draft'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, inArray } from 'drizzle-orm'
 import { db } from '@shared/lib/db'
 import { changesOf } from '@shared/lib/db/batch'
-import { inList, maxBoundParameters } from '@shared/lib/db/bound-parameters'
+import { maxBoundParameters } from '@shared/lib/db/bound-parameters'
 import { serializeByKey } from '@shared/lib/utils/keyed-queue'
 import { userSettings } from '@shared/lib/db/schema'
 import { getSettings } from '@shared/lib/config/settings'
@@ -353,7 +353,7 @@ export async function getUserSettingsForUsers(
     const rows = await db
       .select({ userId: userSettings.userId, settings: userSettings.settings })
       .from(userSettings)
-      .where(inList(userSettings.userId, ids.slice(i, i + perStatement)))
+      .where(inArray(userSettings.userId, ids.slice(i, i + perStatement)))
       .all()
     for (const row of rows) stored.set(row.userId, row.settings)
   }

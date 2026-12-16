@@ -226,7 +226,7 @@ describe('GET /api/runtime-status reads', () => {
     const lists = issued.connections().filter(({ sql }) => / in \(/.test(sql))
     const single = issued.connections().filter(({ sql }) => !/ in \(/.test(sql))
     expect(single.length).toBeLessThanOrEqual(1)
-    expect(lists.map(({ params }) => params)).toEqual(together ? [[JSON.stringify(together)]] : [])
+    expect(lists.map(({ params }) => params)).toEqual(together ? [together] : [])
     expect(issued.count()).toBe(1 + single.length + lists.length)
   })
 
@@ -304,7 +304,7 @@ describe('resolveGlobalSelection with rows already read', () => {
     const root = await resolveGlobalSelection(new Map([[personal.id, personal]]), settings)
     expect(root?.llmProviderId).toBe('migrated')
     expect(issued.count()).toBe(1)
-    expect(issued.connections()[0].params).toEqual([JSON.stringify(['migrated', 'legacy-anthropic'])])
+    expect(issued.connections()[0].params).toEqual(['migrated', 'legacy-anthropic'])
   })
 
   it('does not change the map it was given', async () => {

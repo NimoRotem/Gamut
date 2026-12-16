@@ -1,6 +1,5 @@
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { db } from '@shared/lib/db'
-import { inList } from '@shared/lib/db/bound-parameters'
 import { batch } from '@shared/lib/db/batch'
 import {
   agentConnectedAccounts,
@@ -16,7 +15,7 @@ import {
   messageAuthor,
   proxyRules,
 } from '@shared/lib/db/schema'
-import { eq, and } from 'drizzle-orm'
+import { eq, and, inArray } from 'drizzle-orm'
 import { cancelWebhookTriggerWithCleanup } from '@shared/lib/services/webhook-trigger-service'
 import { unlinkAgentStatements } from '@shared/lib/services/todo-service'
 import { invalidateRuleCache } from '@shared/lib/proxy/rules/store'
@@ -75,7 +74,7 @@ async function cleanupWebhookTriggers(agentSlug: string): Promise<void> {
     .where(
       and(
         eq(webhookTriggers.agentSlug, agentSlug),
-        inList(webhookTriggers.status, ['active', 'paused']),
+        inArray(webhookTriggers.status, ['active', 'paused']),
       ),
     )
     .all()

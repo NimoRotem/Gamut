@@ -4,7 +4,7 @@ import type { StoredRuntimeOptions } from '@shared/lib/container/runtime-options
  * Agent integration persistence. Physical table names are retained for upgrades.
  */
 
-import { eq, and, count, ne, notExists, sql, type SQL } from 'drizzle-orm'
+import { eq, and, inArray, count, ne, notExists, sql, type SQL } from 'drizzle-orm'
 import { db } from '@shared/lib/db'
 import { inList } from '@shared/lib/db/bound-parameters'
 import { changesOf, insertWhere } from '@shared/lib/db/batch'
@@ -194,7 +194,7 @@ export async function listAgentIntegrations(agentSlug?: string, status?: string,
  */
 export async function listStartupAgentIntegrations(): Promise<ChatIntegration[]> {
   const rows = await db.select().from(chatIntegrations)
-    .where(inList(chatIntegrations.status, ['active', 'error']))
+    .where(inArray(chatIntegrations.status, ['active', 'error']))
     .all()
 
   const byKey = new Map<string, ChatIntegration>()

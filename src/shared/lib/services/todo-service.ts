@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto'
-import { and, desc, eq, isNotNull, isNull, lt, ne, notExists, or } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, notExists, or } from 'drizzle-orm'
 import { db } from '@shared/lib/db'
 import { batch, changesOf, insertWhere } from '@shared/lib/db/batch'
 import { inList } from '@shared/lib/db/bound-parameters'
@@ -257,7 +257,7 @@ export async function setTodoStatus(userId: string, id: string, status: TodoStat
     .where(and(
       eq(todos.id, id),
       eq(todos.userId, userId),
-      inList(todos.status, TODO_TRANSITIONS[status]),
+      inArray(todos.status, [...TODO_TRANSITIONS[status]]),
       // A draft that is starting can't be archived out from under it.
       unclaimed(now),
       // Only started work can be finished: a draft that lost its session
