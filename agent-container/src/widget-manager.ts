@@ -414,12 +414,10 @@ class WidgetManager {
     })
   }
 
-  async getWidgetLogs(slug: string, clear = false): Promise<string> {
+  async getWidgetLogs(slug: string): Promise<string> {
     const logPath = path.join(this.artifactDir(slug), WIDGET_LOG_FILENAME)
     try {
-      const content = await fs.promises.readFile(logPath, 'utf-8')
-      if (clear) await fs.promises.writeFile(logPath, '')
-      return content
+      return await fs.promises.readFile(logPath, 'utf-8')
     } catch (error: any) {
       if (error.code === 'ENOENT') return ''
       throw error

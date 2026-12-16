@@ -595,52 +595,6 @@ app.get('/artifacts', (c) => {
   return c.json(dashboards);
 });
 
-// POST /artifacts/:slug/create - Scaffold a new dashboard
-app.post('/artifacts/:slug/create', async (c) => {
-  try {
-    const slug = c.req.param('slug');
-    const body = await c.req.json<{
-      name: string;
-      description?: string;
-      framework?: 'plain' | 'react';
-    }>();
-
-    if (!body.name) {
-      return c.json({ error: 'name is required' }, 400);
-    }
-
-    await dashboardManager.createDashboard(
-      slug,
-      body.name,
-      body.description || '',
-      body.framework || 'plain'
-    );
-
-    return c.json({ success: true, slug, path: `/workspace/artifacts/${slug}` });
-  } catch (error: any) {
-    console.error('[Artifacts] Error creating dashboard:', error);
-    return c.json({ error: error.message || 'Failed to create dashboard' }, 500);
-  }
-});
-
-// POST /artifacts/:slug/start - Start or restart a dashboard
-app.post('/artifacts/:slug/start', async (c) => {
-  try {
-    const slug = c.req.param('slug');
-    const info = await dashboardManager.startDashboard(slug);
-    return c.json({
-      success: true,
-      slug: info.slug,
-      name: info.name,
-      status: info.status,
-      port: info.port,
-    });
-  } catch (error: any) {
-    console.error('[Artifacts] Error starting dashboard:', error);
-    return c.json({ error: error.message || 'Failed to start dashboard' }, 500);
-  }
-});
-
 // DELETE /artifacts/:slug - Stop dashboard process and clean up
 app.delete('/artifacts/:slug', async (c) => {
   try {
@@ -653,22 +607,9 @@ app.delete('/artifacts/:slug', async (c) => {
   }
 });
 
-// GET /artifacts/:slug/logs - Get dashboard logs
-app.get('/artifacts/:slug/logs', async (c) => {
-  try {
-    const slug = c.req.param('slug');
-    const clear = c.req.query('clear') === 'true';
-    const logs = await dashboardManager.getDashboardLogs(slug, clear);
-    return c.text(logs);
-  } catch (error: any) {
-    console.error('[Artifacts] Error getting logs:', error);
-    return c.json({ error: error.message || 'Failed to get logs' }, 500);
-  }
-});
-
 // ============================================================
 // Widgets — an artifact's static snapshot, refreshed by a script, no server.
-// Registered before the dashboard proxy so /artifacts/:slug/widget/* never
+// Registered before the dashboard proxy so /artifacts/:slug/widget/refresh never
 // reaches a dashboard process.
 // ============================================================
 
@@ -688,17 +629,6 @@ app.post('/artifacts/:slug/widget/refresh', async (c) => {
   } catch (error: any) {
     console.error('[Widgets] Error refreshing widget:', error);
     return c.json({ error: error.message || 'Failed to refresh widget' }, 500);
-  }
-});
-
-// GET /artifacts/:slug/widget/logs - Refresh script stdout/stderr
-app.get('/artifacts/:slug/widget/logs', async (c) => {
-  try {
-    const slug = c.req.param('slug');
-    const clear = c.req.query('clear') === 'true';
-    return c.text(await widgetManager.getWidgetLogs(slug, clear));
-  } catch (error: any) {
-    return c.json({ error: error.message || 'Failed to get widget logs' }, 500);
   }
 });
 
@@ -4906,9 +4836,6 @@ console.log('  POST   /inputs/:toolUseId/reject');
 console.log('  GET    /inputs/pending');
 console.log('  POST   /env');
 console.log('  GET    /artifacts');
-console.log('  POST   /artifacts/:slug/create');
-console.log('  POST   /artifacts/:slug/start');
-console.log('  GET    /artifacts/:slug/logs');
 console.log('  ALL    /artifacts/:slug/*');
 console.log('  GET    /browser/status');
 console.log('  POST   /browser/open');
