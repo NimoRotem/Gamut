@@ -6,6 +6,9 @@ import { AGENT_IDENTITY_FORM_ID, AgentIdentityStep } from '@renderer/components/
 import { AvatarView, orbRestingPhi } from '@renderer/components/agents/agent-avatar/agent-avatar'
 import { avatarSource } from '@renderer/components/agents/agent-avatar/avatar-source'
 import { AgentAddonsStep } from '@renderer/components/agents/agent-addons-step'
+import { AgentSharePopover } from '@renderer/components/agents/agent-share-popover'
+import { SidebarMemberIndicator } from '@renderer/components/agents/sidebar-member-indicator'
+import { useUser } from '@renderer/context/user-context'
 import { useCreateAgentFlow, type CreateAgentFlow, type CreationOptions } from '@renderer/hooks/use-create-agent-flow'
 import type { ChosenAgentIdentity } from '@renderer/components/agents/creation-draft'
 import { CREATE_AGENT_ORB_TRANSITION } from '@renderer/components/agents/create-agent-layout'
@@ -61,7 +64,7 @@ type CreateAgentStepProps = CreationOptions & Pick<CreateAgentFormProps, 'onNavi
  * that is the one place its name is written. The orb is also the way back to
  * change name and orb.
  */
-function IdentityHeader({ identity, onEdit, question, subtitle, introduce = false }: { identity: ChosenAgentIdentity; onEdit: () => void; question: string; subtitle?: string; introduce?: boolean }) {
+function IdentityHeader({ identity, onEdit, question, subtitle, introduce = false, aside }: { identity: ChosenAgentIdentity; onEdit: () => void; question: string; subtitle?: string; introduce?: boolean; aside?: ReactNode }) {
   const name = identity.name.trim()
   return (
     <div className="shrink-0 pb-8">
@@ -95,6 +98,7 @@ function IdentityHeader({ identity, onEdit, question, subtitle, introduce = fals
             {subtitle && <>{' '}<span className="block text-muted-foreground/60">{subtitle}</span></>}
           </h2>
         </div>
+        {aside && <div className="ml-auto flex shrink-0 items-center gap-2 self-start">{aside}</div>}
       </div>
     </div>
   )
@@ -107,6 +111,7 @@ export function CreateAgentStep({
   surface,
 }: CreateAgentStepProps) {
   const { stage, identity, named } = flow
+  const { isAuthMode, canAdminAgent, agentMemberCount } = useUser()
   // Keep the composer mounted so its draft and model selection survive step
   // changes. The add-ons footer submits this same composer.
   const [describeVisited, setDescribeVisited] = useState(stage === 'describe' || stage === 'addons')
@@ -157,7 +162,11 @@ export function CreateAgentStep({
       )}
       {stage === 'addons' && flow.agent && (
         <AgentAddonsStep
-          header={<IdentityHeader identity={identity} onEdit={flow.backToName} question="Want to give me any add-ons?" subtitle={ADDONS_SUBTITLE} />}
+          header={<IdentityHeader identity={identity} onEdit={flow.backToName} question="Want to give me any add-ons?" subtitle={ADDONS_SUBTITLE}
+            aside={isAuthMode && canAdminAgent(flow.agent.slug) && <>
+              <SidebarMemberIndicator variant="page" agentSlug={flow.agent.slug} agentName={identity.name} memberCount={agentMemberCount(flow.agent.slug)} maxFaces={5} />
+              <AgentSharePopover agentSlug={flow.agent.slug} agentName={identity.name} membersOnly />
+            </>} />}
           agentSlug={flow.agent.slug}
           onBusyChange={flow.setAddonBusy}
           onDreamChange={flow.setDreamSelected}
