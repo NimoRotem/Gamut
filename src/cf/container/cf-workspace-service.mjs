@@ -10,6 +10,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { inPool, inQueue, scan, seen, seenFolder, seenLink, unchanged, watchTree } from './workspace-scan.mjs'
+import { coldFiles, restoreEntries } from './workspace-restore.mjs'
 import { PACK_STALL_MS, packDownload, packManifest, packStream, unpack } from './workspace-pack.mjs'
 
 // Top-level folders that are rebuilt, not kept.
@@ -160,6 +161,14 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       } while (cursor)
     }, START_PARALLEL)
     return objects
+  }
+
+  // Keep the full listing in the container, out of the Durable Object's limited heap.
+  async function planRestore(budgetMs) {
+    if (!Number.isFinite(budgetMs) || budgetMs < 0) throw new Error('Invalid restore budget')
+    const { files, hidden } = restoreEntries(await listSaved())
+    for (let i = 0; i < hidden.length; i += REMOVE_BATCH) await postRemovals(hidden.slice(i, i + REMOVE_BATCH))
+    return { files, cold: coldFiles(files, budgetMs).map((file) => file.path) }
   }
 
   // Leaves these files in the store: they show in the workspace, and their bytes are read when used.
@@ -711,18 +720,19 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
 
       // The start lists the saved files here: the requests of one call from the agent's object can
       // wait on only 6 at a time (a Cloudflare limit), while each of the container's is a call of its own.
-      if (route === 'POST /list') return json(res, await listSaved())
+      if (route === 'POST /list' && req.headers['x-restore-budget-ms'] === undefined) return json(res, await listSaved())
 
-      if (route === 'POST /restore') {
+      if (route === 'POST /restore' || route === 'POST /list') {
         if (agent) return end(res, 409, 'the agent is already running')
-        // `cold` names the files to leave in the store: the caller picks them (it knows the disk's size).
-        const { files, cold: coldPaths = [] } = await readJson(req)
+        const local = route === 'POST /list'
+        const { files, cold: coldPaths = [] } = local ? await planRestore(Number(req.headers['x-restore-budget-ms'])) : await readJson(req)
         const leave = new Set(coldPaths)
         const cold = files.filter((file) => leave.has(file.path))
         const hot = files.filter((file) => !leave.has(file.path))
         if (cold.length) await keepCold(cold)
         const missing = await restore(hot)
         if (missing.length) console.error(`[workspace] restored without ${missing.length} files whose bytes are missing: ${missing.join(', ')}`)
+        if (local) return end(res, 204, '')
         return end(res, 200, `restored ${hot.length - missing.length} files${cold.length ? `; kept ${cold.length} in the store` : ''}${missing.length ? `; left out ${missing.length} whose bytes are missing` : ''}`)
       }
 
