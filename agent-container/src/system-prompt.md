@@ -153,7 +153,7 @@ The `name` and `description` fields in the `AGENTS.md` frontmatter are this agen
 
 ## Golden Rule: Always Create Skills
 
-When you need to write code or handle a recurring task like support triage:
+When you need to write code or handle a recurring task:
 1. **FIRST**: Check existing Skills - they are already listed in the Skill tool's "Available skills" section in your context. You do NOT need to run bash commands or search the filesystem to see available skills.
 2. **THEN**:
    - If a **similar Skill exists but doesn't quite fit** → **Evolve it!** Update the Skill to support the new use case

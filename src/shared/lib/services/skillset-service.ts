@@ -47,7 +47,6 @@ import type {
 } from '@shared/lib/types/skillset'
 import { InstalledSkillMetadataSchema, parseSkillsetIndex } from '@shared/lib/types/skillset-schema'
 import { getSkillsetProvider } from '@shared/lib/skillset-provider'
-import { publicCacheMatchesSource } from '@shared/lib/skillset-provider/public-provider'
 import { captureException } from '@shared/lib/error-reporting'
 import { pruneInstalledSkillIfInvalid, readSkillsetAuthScreen } from './skillset-reconcile'
 import type { SkillsetAuthContext } from '@shared/lib/skillset-provider/base-skillset-provider'
@@ -741,12 +740,12 @@ async function isGitRepo(dir: string): Promise<boolean> {
   return directoryExists(path.join(dir, '.git'))
 }
 
-export async function isCacheReady(dir: string, provider?: SkillProvider): Promise<boolean> {
+export async function isCacheReady(dir: string, provider?: SkillProvider, skillsetUrl?: string): Promise<boolean> {
   const p = getSkillsetProvider(provider)
   if (p.usesGitCache) return isGitRepo(dir)
-  if (await p.isCacheReady(dir)) return true
+  if (await p.isCacheReady(dir, skillsetUrl)) return true
   // A process that started with an empty data dir restores the stored copy (see skillset-cache-blob).
-  return (await restoreSkillsetCache(dir)) && p.isCacheReady(dir)
+  return (await restoreSkillsetCache(dir)) && p.isCacheReady(dir, skillsetUrl)
 }
 
 /**
@@ -1098,10 +1097,10 @@ async function refreshSkillsetCache(
  * Get the skillset index from local cache (no network).
  */
 export async function getSkillsetIndex(
-  ref: Pick<SkillsetRef, 'skillsetId' | 'provider' | 'providerData'>,
+  ref: Pick<SkillsetRef, 'skillsetId' | 'provider' | 'providerData'> & { skillsetUrl?: string },
 ): Promise<SkillsetIndex | null> {
   const repoDir = getSkillsetRepoDirForRef(ref)
-  if (!await isCacheReady(repoDir, ref.provider)) return null
+  if (!await isCacheReady(repoDir, ref.provider, ref.skillsetUrl)) return null
 
   try {
     return await readIndexJson(repoDir)
@@ -1616,7 +1615,6 @@ export async function getDiscoverableSkills(
     const ssRef = toSkillsetRefFromConfig(ss)
     const index = await getSkillsetIndex(ssRef)
     if (!index) continue
-    if (ss.provider === 'public' && !await publicCacheMatchesSource(getSkillsetRepoDirForRef(ssRef), ss.url)) continue
 
     for (const skill of index.skills) {
       const dirName = skillPathToDirName(skill.path)

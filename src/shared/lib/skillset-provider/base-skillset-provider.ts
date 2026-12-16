@@ -138,7 +138,7 @@ export abstract class BaseSkillsetProvider {
     return { showUrl: true }
   }
 
-  async isCacheReady(cacheDir: string): Promise<boolean> {
+  async isCacheReady(cacheDir: string, _skillsetUrl?: string): Promise<boolean> {
     return directoryExists(path.join(cacheDir, '.git'))
   }
 

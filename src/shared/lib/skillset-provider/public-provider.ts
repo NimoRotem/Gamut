@@ -18,17 +18,6 @@ import {
 
 const CACHE_META_FILENAME = '.skillset-cache-meta.json'
 
-// The cache is keyed by ID. A previous configuration can have used that ID
-// for a different URL, and a failed refresh leaves the old archive in place.
-export async function publicCacheMatchesSource(cacheDir: string, url: string): Promise<boolean> {
-  try {
-    const data = await fs.promises.readFile(path.join(cacheDir, CACHE_META_FILENAME), 'utf8')
-    return PublicSkillsetCacheMetaSchema.parse(JSON.parse(data)).sourceUrl === url
-  } catch {
-    return false
-  }
-}
-
 export class PublicSkillsetProvider extends BaseSkillsetProvider {
   readonly id = 'public' as const
   readonly name = 'Public'
@@ -40,10 +29,19 @@ export class PublicSkillsetProvider extends BaseSkillsetProvider {
     return { badgeLabel: 'Public', showUrl: true }
   }
 
-  override async isCacheReady(cacheDir: string): Promise<boolean> {
+  override async isCacheReady(cacheDir: string, skillsetUrl?: string): Promise<boolean> {
+    const marker = path.join(cacheDir, CACHE_META_FILENAME)
     try {
-      await fs.promises.access(path.join(cacheDir, CACHE_META_FILENAME))
-      return true
+      if (skillsetUrl === undefined) {
+        await fs.promises.access(marker)
+        return true
+      }
+      // A failed refresh can leave a previous repository under the same cache ID.
+      // Compare the archive each URL fetches so aliases like repo.git still match.
+      const data = await fs.promises.readFile(marker, 'utf8')
+      const { sourceUrl } = PublicSkillsetCacheMetaSchema.parse(JSON.parse(data))
+      if (sourceUrl === skillsetUrl) return true
+      return buildArchiveUrl(sourceUrl).toLowerCase() === buildArchiveUrl(skillsetUrl).toLowerCase()
     } catch {
       return false
     }
@@ -88,7 +86,7 @@ function buildArchiveUrl(repoUrl: string): string {
   if (parsed.hostname !== 'github.com') {
     throw new Error(`Only github.com URLs are supported for public skillsets: ${repoUrl}`)
   }
-  const parts = parsed.pathname.replace(/^\//, '').replace(/\.git$/, '').split('/')
+  const parts = parsed.pathname.replace(/^\//, '').replace(/\/+$/, '').replace(/\.git$/i, '').split('/')
   if (parts.length < 2) {
     throw new Error('Invalid GitHub URL: expected https://github.com/{owner}/{repo}')
   }

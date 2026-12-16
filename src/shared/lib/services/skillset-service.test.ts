@@ -1276,6 +1276,19 @@ Instructions here`
       return fetch
     }
 
+    it('discovers and installs from a warm public cache when the configured URL gains .git', async () => {
+      const skill = { name: 'report', path: 'skills/report/SKILL.md', description: 'Report', version: '1.0.0' }
+      const fetch = await serveArchive({
+        'index.json': JSON.stringify(buildIndex({ skills: [skill] })),
+        [skill.path]: '# Report',
+      })
+      await ensureSkillsetCached(ref)
+      const alias = buildSkillsetConfig({ id: ref.skillsetId, url: ref.skillsetUrl + '.git', provider: ref.provider })
+      expect(await getDiscoverableSkills('new-agent', [alias])).toMatchObject([{ skillsetId: alias.id, ...skill }])
+      expect(await installDiscoverableSkill('new-agent', [alias], alias.id, skill.path)).toMatchObject({ directory: 'report' })
+      expect(fetch).toHaveBeenCalledTimes(1)
+    })
+
     it('only discovers and installs a Community package cached from the configured URL', async () => {
       const config = DEFAULT_PUBLIC_SKILLSET
       const skill = { name: 'clean-import', path: 'skills/clean-import/SKILL.md', description: 'Clean CSV', version: '1.0.0' }
@@ -1285,6 +1298,8 @@ Instructions here`
         'skills/clean-import/scripts/clean.py': 'print("clean")',
       })
       const cache = await ensureSkillsetCached({ skillsetId: config.id, skillsetUrl: config.url, provider: config.provider })
+      // A restored cache must pass the same origin check as a warm one.
+      await fs.promises.rm(cache, { recursive: true })
       const other = { ...config, url: 'https://github.com/other/library' }
       expect(await getDiscoverableSkills('new-agent', [other])).toEqual([])
       expect(await installDiscoverableSkill('new-agent', [other], other.id, skill.path)).toBeNull()
