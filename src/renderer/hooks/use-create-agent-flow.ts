@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { useCreateAgent, useDeleteAgent, useStartAgent, useUpdateAgent, useUpdateAgentAvatar } from '@renderer/hooks/use-agents'
 import { useWarmStartOnTypeEnabled } from '@renderer/hooks/use-settings'
 import { useAnalyticsTracking } from '@renderer/context/analytics-context'
+import { useUser } from '@renderer/context/user-context'
 import { creationDraftKey, readCreationDraft, saveCreationDraft, type ChosenAgentIdentity, type CreationDraft } from '@renderer/components/agents/creation-draft'
 import type { CreateAgentFormProps } from '@renderer/components/agents/create-agent-form'
 import { AGENT_AVATAR_SHAPES, DEFAULT_AGENT_AVATAR_COLORS, type AgentAvatar } from '@shared/lib/types/agent-avatar'
@@ -53,6 +54,11 @@ export function useCreateAgentFlow({ onIdentityCreated, onAgentCreated, surface,
   const confirmed = useRef(draft?.agent ? draft.identity : undefined)
   const submitRef = useRef<(() => Promise<void>) | null>(null)
   const continueRef = useRef<(() => Promise<void>) | null>(null)
+  const invitePendingRef = useRef<(() => Promise<boolean>) | null>(null)
+  // People can be invited in Cloud only, and by the agent's owner: there the
+  // flow ends on the teammates step, and elsewhere on add-ons.
+  const { isAuthMode, canAdminAgent } = useUser()
+  const invitesTeammates = isAuthMode && !!agent && canAdminAgent(agent.slug)
   const createAgent = useCreateAgent()
   const rename = useUpdateAgent()
   const updateAvatar = useUpdateAgentAvatar()
@@ -196,6 +202,9 @@ export function useCreateAgentFlow({ onIdentityCreated, onAgentCreated, surface,
         await navigate({ to: '/agents/$slug', params: { slug: agent.displaySlug }, replace: true })
         await complete(agent)
       } else {
+        // Teammates picked and not yet invited go out with Done. One that
+        // fails keeps the step open, where the picker says who and why.
+        if (invitePendingRef.current && !(await invitePendingRef.current())) return
         await submitRef.current?.()
       }
     } catch (error) {
@@ -209,7 +218,7 @@ export function useCreateAgentFlow({ onIdentityCreated, onAgentCreated, surface,
   function back() {
     if (busy.current || addonBusy) return true
     if (stage === 'name') return false
-    moveTo(stage === 'addons' ? 'describe' : 'name')
+    moveTo(stage === 'teammates' ? 'addons' : stage === 'addons' ? 'describe' : 'name')
     return true
   }
   return {
@@ -218,7 +227,10 @@ export function useCreateAgentFlow({ onIdentityCreated, onAgentCreated, surface,
     saving, addonBusy, setAddonBusy, dreamSelected, setDreamSelected, confirmIdentity, complete, finish, back, replaceWithImported,
     backToName: () => { if (!busy.current && !addonBusy) moveTo('name') },
     continueToAddons,
-    submitRef, continueRef,
+    invitesTeammates,
+    // Nothing to save on the way: add-ons are saved as they are switched.
+    continueToTeammates: () => { if (!busy.current && !addonBusy) moveTo('teammates') },
+    submitRef, continueRef, invitePendingRef,
   }
 }
 

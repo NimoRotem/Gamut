@@ -3,7 +3,7 @@ import { Brain, NotebookPen, TrendingUp } from 'lucide-react'
 import { toast } from 'sonner'
 import { Switch } from '@renderer/components/ui/switch'
 import { AgentCreationChannels } from './agent-creation-channels'
-import { CREATE_STEP_FADE_MASK } from './create-agent-layout'
+import { CREATE_STEP_FADE_MASK, CREATE_STEP_LIST_TOP_SPACE } from './create-agent-layout'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useAgents } from '@renderer/hooks/use-agents'
@@ -12,18 +12,6 @@ import { useAgentSkills, useDiscoverableSkills, useDeleteSkill, useInstallSkill 
 import { useAgentTeamBrainAccess } from '@renderer/hooks/use-team-brain-access'
 import { DEFAULT_PUBLIC_SKILLSET } from '@shared/lib/skillset-provider/default-public-skillset'
 import { DREAM_SKILL_PATH, isPublicDreamSkill } from '@shared/lib/skillset-provider/dream-skill'
-
-/** From the top of the step's content to the top of the channels' third row. */
-const THIRD_ROW_OFFSET_PX = 565
-/** How much of that row shows above the bottom edge (its fade included). */
-const THIRD_ROW_PEEK_PX = 44
-/**
- * The scroller's height less the content above the third row and the peek,
- * as a percentage-height spacer (the scroller has a definite height), kept
- * between 1rem and 30% so a short window still shows the header and a tall
- * one does not push it halfway down.
- */
-const ADDONS_TOP_SPACE = `clamp(1rem, calc(100% - ${THIRD_ROW_OFFSET_PX + THIRD_ROW_PEEK_PX}px), 30%)`
 
 export function AgentAddonsStep({ header, agentSlug, onBusyChange, onDreamChange }: {
   header: ReactNode
@@ -78,12 +66,12 @@ export function AgentAddonsStep({ header, agentSlug, onBusyChange, onDreamChange
     // 8px either side for focus rings at the column's edge (More's sits 6px
     // out, plus its 2px ring): a scroller clips sideways too.
     // The edges fade (CREATE_STEP_FADE_MASK), so the tiles peeking in at the
-    // bottom dissolve rather than clip against Back and Create.
+    // bottom dissolve rather than clip against Back and the way forward.
     <div className="-mx-2 h-full overflow-y-auto px-2" style={{ maskImage: CREATE_STEP_FADE_MASK, WebkitMaskImage: CREATE_STEP_FADE_MASK }} data-testid="agent-addons-step">
       {/* The space above the header is sized so the channels' third row
           (GitHub, Linear) peeks through the bottom fade, whatever the
           window's height: a sign there is more below. */}
-      <div aria-hidden className="shrink-0" style={{ height: ADDONS_TOP_SPACE }} />
+      <div aria-hidden className="shrink-0" style={{ height: CREATE_STEP_LIST_TOP_SPACE }} />
       <div className="flex w-full flex-col pb-8">
         {header}
         <TooltipProvider delayDuration={200}>
