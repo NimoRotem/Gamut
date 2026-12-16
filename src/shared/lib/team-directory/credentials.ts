@@ -24,7 +24,7 @@ export async function sealDirectoryCredentials(provider: string, tenantId: strin
   const iv = randomBytes(12)
   const cipher = createCipheriv('aes-256-gcm', await key(), iv)
   cipher.setAAD(context(provider, tenantId))
-  const data = Buffer.concat([cipher.update(JSON.stringify(credentials)), cipher.final()])
+  const data = Buffer.concat([cipher.update(JSON.stringify(credentials), 'utf8'), cipher.final()])
   return JSON.stringify(sealedSchema.parse({ v: 1, sealed: Buffer.concat([iv, cipher.getAuthTag(), data]).toString('base64') }))
 }
 

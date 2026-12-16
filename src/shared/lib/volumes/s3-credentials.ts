@@ -13,7 +13,7 @@ export async function sealS3Config(config: S3InputConfig): Promise<S3StoredConfi
   const iv = randomBytes(12)
   const cipher = createCipheriv('aes-256-gcm', await key(), iv)
   cipher.setAAD(context(config))
-  const data = Buffer.concat([cipher.update(JSON.stringify(s3CredentialsSchema.parse(config.credentials))), cipher.final()])
+  const data = Buffer.concat([cipher.update(JSON.stringify(s3CredentialsSchema.parse(config.credentials)), 'utf8'), cipher.final()])
   return s3StoredConfigSchema.parse({ ...config, credentials: { sealed: Buffer.concat([iv, cipher.getAuthTag(), data]).toString('base64') } })
 }
 
