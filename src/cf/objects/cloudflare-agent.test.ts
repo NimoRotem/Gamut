@@ -1199,6 +1199,19 @@ describe('AgentDurableObject writing a file while its agent sleeps', () => {
     expect(restore.cold).toEqual(['media/launch.mp4'])
   })
 
+  it('restores a container listing too large to spread into a single call', async () => {
+    const workspace = new SavedWorkspace(r2Bucket().bucket, OBJECT)
+    const listed: ListedObject[] = Array.from({ length: 200_000 }, (_, i) => ({
+      key: `report-${299_999 - i}.csv`, size: 1, version: 'v1', customMetadata: {},
+    }))
+
+    const files = await workspace.list(listed)
+
+    expect(files).toHaveLength(listed.length)
+    expect(files[0].path).toBe('report-100000.csv')
+    expect(files[files.length - 1].path).toBe('report-299999.csv')
+  })
+
   it("takes the container's listing in any order as its own: in key order, and without what a file at a path hides", async () => {
     const agent = runningAgent(false)
     agent.r2.seed('reports', 'a file that replaced the folder')

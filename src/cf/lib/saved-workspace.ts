@@ -273,11 +273,12 @@ export class SavedWorkspace {
    * the container made of pages (page), in place of one made here.
    */
   async list(listed?: ListedObject[]): Promise<WorkspaceFile[]> {
-    const objects: ListedObject[] = []
+    let objects: ListedObject[]
     if (listed) {
       // In key order, as one listing has them: coldFiles keeps that order among files of one size.
-      objects.push(...listed.map((object) => ({ ...object, key: this.files + object.key })).sort((a, b) => (a.key < b.key ? -1 : 1)))
+      objects = listed.map((object) => ({ ...object, key: this.files + object.key })).sort((a, b) => (a.key < b.key ? -1 : 1))
     } else {
+      objects = []
       for await (const page of this.pages(this.files)) objects.push(...page.objects)
     }
     return (await this.withoutHidden(objects)).map((object) => savedFile(object.key.slice(this.files.length), object))
