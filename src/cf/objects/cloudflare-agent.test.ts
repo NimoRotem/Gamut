@@ -869,6 +869,16 @@ describe('coldFiles', () => {
     expect(paths(coldFiles(files, 2_000))).toEqual(['media/launch.mp4'])
   })
 
+  it('selects the same equal-size files at pack time and wake regardless of input order', () => {
+    const first = sized('reports/a.csv', 60 * MiB)
+    const second = sized('reports/b.csv', 60 * MiB)
+    const atStop = coldFiles([second, first], 1_000)
+    const atWake = coldFiles([first, second], 1_000)
+
+    expect(paths(atStop)).toEqual(['reports/b.csv'])
+    expect(paths(atWake)).toEqual(paths(atStop))
+  })
+
   it('counts each file, so many small files fill the budget too: about 7,500 a second', () => {
     const files = Array.from({ length: 10_000 }, (_, i) => sized(`cache/f${i}`, 1))
 

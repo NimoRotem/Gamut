@@ -62,7 +62,10 @@ export function coldFiles(files, budgetMs) {
   let spentMs = 0
   const copyOrder = files
     .filter((file) => (file.kind ?? 'file') === 'file')
-    .sort((a, b) => Number(readAtStart(b.path)) - Number(readAtStart(a.path)) || a.size - b.size)
+    // Pack and wake see different input orders. Break ties by path so they pick the same files.
+    .sort((a, b) => Number(readAtStart(b.path)) - Number(readAtStart(a.path))
+      || a.size - b.size
+      || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
   for (const file of copyOrder) {
     const costMs = restoreCostMs(file)
     if (spentMs + costMs > budgetMs) cold.push(file)
