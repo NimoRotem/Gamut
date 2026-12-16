@@ -1,4 +1,4 @@
-import type { Query, QueryClient } from '@tanstack/react-query'
+import { hashKey, type Query, type QueryClient } from '@tanstack/react-query'
 import {
   PRESENCE_HEARTBEAT_MS, presenceChangedEventSchema, samePresenceOrder,
   type PresenceMove, type PresentPerson,
@@ -66,7 +66,7 @@ export function handlePresenceChange(client: QueryClient, confirmations: Invalid
   if (!parsed.success) return
   const { agentSlug, move } = parsed.data
   const cache = client.getQueryCache()
-  const query = cache.find({ queryKey: agentPresenceQueryKey(agentSlug), exact: true })
+  const query = cache.get(hashKey(agentPresenceQueryKey(agentSlug)))
   if (!query) return
   const read = query.promise
   if (!read || query.state.fetchStatus === 'idle') return reconcile(client, query, confirmations, move ? [move] : null)

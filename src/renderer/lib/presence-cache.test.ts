@@ -33,6 +33,14 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+it('looks up a hint directly even when the agent is not cached', () => {
+  const cache = client.getQueryCache()
+  const scan = vi.spyOn(cache, 'find')
+  receive(hint)
+  expect(scan).not.toHaveBeenCalled()
+  expect(cache.getAll()).toHaveLength(0)
+})
+
 it('recovers from a stalled poll with 65 queued moves and no more notifications', async () => {
   // Native AbortSignal.timeout runs outside Vitest's clock.
   const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
