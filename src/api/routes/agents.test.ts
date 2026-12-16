@@ -1,5 +1,9 @@
 vi.mock('@shared/lib/agent-actor/db-session-index-storage', async () =>
   (await import('@shared/lib/agent-actor/testing/in-memory-session-index-storage')).inMemorySessionIndexModule())
+vi.mock('@shared/lib/analytics/server-analytics', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@shared/lib/analytics/server-analytics')>()),
+  trackServerEvent: vi.fn(),
+}))
 vi.mock('@shared/lib/services/agent-members-service', () => ({
   notifyAgentMembersChanged: (...args: unknown[]) => mockNotifyAgentMembersChanged(...args),
   listAgentMembers: vi.fn(() => []),
@@ -9,6 +13,7 @@ vi.mock('@shared/lib/services/agent-members-service', () => ({
   removeMember: (...args: unknown[]) => mockRemoveMember(...args),
 }))
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished, type MockInstance } from 'vitest'
+import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
 
 // The last-owner guards live in agent-members-service (real-database tests
 // there); the routes only map its outcome to a status and a message.
@@ -7284,6 +7289,24 @@ describe('decision routes refuse to re-run side effects — the already-settled 
     const json = (await res.json()) as Record<string, unknown>
     expect(json.alreadySettled).toBeUndefined()
     expect(mockContainerFetch).toHaveBeenCalled()
+  })
+
+  it.each([
+    [{ scope: 'session', alwaysForAgent: true }, 'agent'],
+    [{ scope: 'session' }, 'session'],
+    [{ scope: 'once', alwaysForAgent: true }, 'once'],
+    [{}, 'once'],
+  ])('counts a capability-review approval %j with scope %s', async (extra, scope) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    vi.mocked(getSession).mockResolvedValue({ id: 'sess-1' } as any)
+    parkOpen('tool-gate-scope', 'capability_review')
+    const res = await postJson(app, '/api/agents/test-agent/sessions/sess-1/capability-review', {
+      toolUseId: 'tool-gate-scope',
+      capability: 'workflows',
+      ...extra,
+    })
+    expect(res.status).toBe(200)
+    expect(trackServerEvent).toHaveBeenCalledWith('capability_launch_approved', { capability: 'workflows', scope })
   })
 
   it('echoes the settled outcome when the resolution is still on record', async () => {
