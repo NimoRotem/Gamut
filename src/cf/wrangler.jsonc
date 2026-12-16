@@ -20,6 +20,7 @@
   "alias": {
     "@aws-sdk/client-s3": "../../dist/cf-worker/vendor/aws-sdk-client-s3.mjs",
     "ws": "./build/shims/ws.ts",
+    "form-data": "./build/shims/form-data.ts",
     "express": "./build/shims/node-only.ts",
     "raw-body": "./build/shims/node-only.ts",
     "undici": "./build/shims/node-only.ts",
