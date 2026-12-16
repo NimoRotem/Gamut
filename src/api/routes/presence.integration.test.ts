@@ -13,6 +13,7 @@ import type { GlobalFeedEvent } from '@shared/lib/notifications/global-feed'
 const fake = vi.hoisted(() => ({
   nextReport: null as (() => Promise<{ changedAgents: readonly string[] }>) | null,
   captureMessage: vi.fn(),
+  captureException: vi.fn(),
 }))
 vi.mock('@shared/lib/presence/presence-store', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@shared/lib/presence/presence-store')>()
@@ -26,6 +27,7 @@ vi.mock('@shared/lib/presence/presence-store', async (importOriginal) => {
 vi.mock('@shared/lib/error-reporting', async (importOriginal) => ({
   ...await importOriginal<typeof import('@shared/lib/error-reporting')>(),
   captureMessage: fake.captureMessage,
+  captureException: fake.captureException,
 }))
 
 let directory: string
@@ -598,6 +600,38 @@ describe('heartbeat interest', () => {
       await delayed
       expect(watcher.presenceHints().every(event => !event.move)).toBe(true)
       await report(3)
+      await change()
+      expect(watcher.presenceHints().at(-1)?.move).toBeDefined()
+    } finally { pending.resolve(new Set()); check.mockRestore(); watcher.close() }
+  })
+
+  it.each(['current', 'revoked'])('only hints a current stream after a failed lookup with a queued departure (%s)', async access => {
+    const { announcePresenceChanged } = await import('@shared/lib/presence/presence-store')
+    const audience = await import('@shared/lib/presence/presence-audience')
+    const watcher = await connect()
+    const pending = Promise.withResolvers<Set<string>>()
+    const check = vi.spyOn(audience, 'authorizedPresenceMovers')
+    try {
+      await report(1)
+      await backgroundSettled()
+      const before = watcher.presenceHints().length
+      check.mockClear().mockReturnValueOnce(pending.promise)
+      const delayed = change()
+      await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(1))
+      announcePresenceChanged(agentSlug, {
+        userId: people.owner.id, order: { generation: 'bbbbbbbbbbbbbbbb', sequence: 2 }, places: [],
+      })
+      if (access === 'revoked') {
+        const { publishCollaborationEvent } = await import('@shared/lib/services/collaboration-events')
+        publishCollaborationEvent([people.user.id], { type: 'agent_access_revoked', agentSlug })
+        await Promise.resolve()
+      }
+      const failure = new Error('Presence authorization query failed')
+      pending.reject(failure)
+      await delayed
+      expect(watcher.presenceHints().slice(before)).toEqual(access === 'current' ? [plain] : [])
+      expect(fake.captureException).toHaveBeenCalledWith(failure, expect.anything())
+      if (access === 'revoked') return
       await change()
       expect(watcher.presenceHints().at(-1)?.move).toBeDefined()
     } finally { pending.resolve(new Set()); check.mockRestore(); watcher.close() }

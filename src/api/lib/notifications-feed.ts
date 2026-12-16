@@ -1,6 +1,7 @@
 import { scheduler } from 'node:timers/promises'
 import type { Subscription } from '@shared/lib/app-state'
 import { background } from '@shared/lib/background'
+import { captureException } from '@shared/lib/error-reporting'
 import { interestChannel, interestSchema } from '@shared/lib/presence/presence-interest'
 import { presenceMoves } from '@shared/lib/presence/presence-store'
 import { authorizedPresenceMovers } from '@shared/lib/presence/presence-audience'
@@ -110,7 +111,15 @@ export async function openNotificationsFeed(options: {
         while (current() && queue.moves?.length) {
           if (!watching(agentSlug)) return plain(agentSlug)
           const batch = queue.moves.splice(0)
-          const allowed = await authorizedPresenceMovers(agentSlug, userId, sessionId, batch.map(entry => entry.userId))
+          let allowed: Set<string>
+          try {
+            allowed = await authorizedPresenceMovers(agentSlug, userId, sessionId, batch.map(entry => entry.userId))
+          } catch (error) {
+            // Like overflow, a failed check needs one fresh read for the whole queue.
+            queue.moves = null
+            captureException(error, { tags: { service: 'presence.authorize-moves' } })
+            return
+          }
           if (!current() || !queue.moves) return
           if (!watching(agentSlug)) return plain(agentSlug)
           for (const entry of batch) {
@@ -120,7 +129,7 @@ export async function openNotificationsFeed(options: {
       } finally {
         if (current()) {
           pendingMoves.delete(agentSlug)
-          if (!queue.moves) plain(agentSlug)
+          if (!queue.moves) gate.push({ type: PRESENCE_CHANGED_EVENT, agentSlug })
         }
       }
     }, { name: 'presence.authorize-moves' })
