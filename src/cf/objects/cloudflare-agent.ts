@@ -103,6 +103,9 @@ const WORKSPACE_SERVER_THREADPOOL = '128'
 // of its cold files, which wait until no container is up.
 const JOBS_TABLE = 'workspace_jobs'
 const JOBS_SCHEMA = `CREATE TABLE IF NOT EXISTS ${JOBS_TABLE} (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, version TEXT, staged TEXT, target TEXT, target_version TEXT)`
+type JobRow = { id: number; key: string; version: string | null; staged: string | null; target: string | null; target_version: string | null }
+// How many removal jobs run as one removal, and are cleared together once it is done.
+const REMOVAL_JOBS_AT_ONCE = 1000
 // The workspace's pack (container/workspace-pack.mjs): the one the next start may restore from, with
 // the paths changed in the saved files since it was made; and the one a container stored on its way
 // out, which becomes current only once it has exited cleanly.
@@ -598,12 +601,12 @@ export class AgentDurableObject extends DurableObject<Env> {
   }
 
   async storedEntry(rel: string): Promise<StoredEntry | StoredEntry[] | null> {
-    await this.settlePendingJobs()
+    await this.settleJobsAt(rel)
     return this.workspace.entry(rel)
   }
 
   async storedRead(rel: string, range?: ByteRange): Promise<{ size: number; stream: ReadableStream<Uint8Array> } | null> {
-    await this.settlePendingJobs()
+    await this.settleJobsAt(rel)
     return this.workspace.read(rel, range)
   }
 
@@ -1092,14 +1095,54 @@ export class AgentDurableObject extends DurableObject<Env> {
     return this.withStore(() => this.finishJobs())
   }
 
-  /** Runs the pending jobs in the order they were made, each removed once done. For when no container reads the saved files. */
+  /**
+   * Before a sleeping read: waits for the pending jobs only when one touches `rel` (jobAt). A read
+   * elsewhere, such as the agent list's scan of artifacts, does not wait behind a long replay.
+   */
+  private async settleJobsAt(rel: string): Promise<void> {
+    if (this.jobsDone || this.ctx.container?.running) return
+    if (this.jobAt(rel)) await this.settlePendingJobs()
+  }
+
+  /**
+   * Runs the pending jobs in the order they were made, each removed once done. For when no container
+   * reads the saved files. Removals made one after another go to R2 together: a stop that removed
+   * thousands of files takes seconds, not one R2 round trip per file.
+   */
   private async runJobs(): Promise<void> {
     const sql = this.jobs()
-    type Row = { id: number; key: string; version: string | null; staged: string | null; target: string | null; target_version: string | null }
-    for (const { id, key, version, staged, target, target_version } of sql.exec<Row>(`SELECT id, key, version, staged, target, target_version FROM ${JOBS_TABLE} ORDER BY id`).toArray()) {
-      await this.workspace.runJob({ key, version, staged, target, targetVersion: target_version })
-      sql.exec(`DELETE FROM ${JOBS_TABLE} WHERE id = ?`, id)
+    let removals: JobRow[] = []
+    for (const row of sql.exec<JobRow>(`SELECT id, key, version, staged, target, target_version FROM ${JOBS_TABLE} ORDER BY id`).toArray()) {
+      if (row.staged === null && row.target === null) {
+        removals.push(row)
+        if (removals.length === REMOVAL_JOBS_AT_ONCE) {
+          await this.runRemovalJobs(sql, removals)
+          removals = []
+        }
+        continue
+      }
+      await this.runRemovalJobs(sql, removals)
+      removals = []
+      await this.workspace.runJob({ key: row.key, version: row.version, staged: row.staged, target: row.target, targetVersion: row.target_version })
+      sql.exec(`DELETE FROM ${JOBS_TABLE} WHERE id = ?`, row.id)
     }
+    await this.runRemovalJobs(sql, removals)
+  }
+
+  /** Removal jobs made one after another, in one removal (removeEntries); then cleared. */
+  private async runRemovalJobs(sql: SqlStorage, rows: JobRow[]): Promise<void> {
+    if (rows.length === 0) return
+    await this.workspace.removeEntries(rows)
+    sql.exec(`DELETE FROM ${JOBS_TABLE} WHERE id >= ? AND id <= ?`, rows[0].id, rows[rows.length - 1].id)
+  }
+
+  /** True when a pending job is at `rel`, inside it, or at a file on its path: a read there waits for the jobs. */
+  private jobAt(rel: string): boolean {
+    const sql = this.jobs()
+    if (!rel) return this.lastJob(sql) > 0
+    const folder = `${rel}/`
+    const query = `SELECT 1 FROM ${JOBS_TABLE} WHERE key = ? OR substr(key, 1, length(?)) = ? OR substr(?, 1, length(key) + 1) = key || '/' LIMIT 1`
+    return sql.exec(query, rel, folder, folder, rel).toArray().length > 0
   }
 
   private jobs(): SqlStorage {
