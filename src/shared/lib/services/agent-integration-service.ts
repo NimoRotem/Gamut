@@ -6,6 +6,7 @@ import type { StoredRuntimeOptions } from '@shared/lib/container/runtime-options
 
 import { eq, and, inArray, count, ne, notExists, sql, type SQL } from 'drizzle-orm'
 import { db } from '@shared/lib/db'
+import { inList } from '@shared/lib/db/bound-parameters'
 import { changesOf, insertWhere } from '@shared/lib/db/batch'
 import { chatIntegrations, chatIntegrationSessions } from '@shared/lib/db/schema'
 import type { ChatIntegration, NewChatIntegration } from '@shared/lib/db/schema'
@@ -245,7 +246,7 @@ export async function countSessionsPerIntegration(agentSlugs: string[]): Promise
     .select({ integrationId: chatIntegrationSessions.integrationId, sessions: count() })
     .from(chatIntegrationSessions)
     .innerJoin(chatIntegrations, eq(chatIntegrationSessions.integrationId, chatIntegrations.id))
-    .where(inArray(chatIntegrations.agentSlug, agentSlugs))
+    .where(inList(chatIntegrations.agentSlug, agentSlugs))
     .groupBy(chatIntegrationSessions.integrationId)
     .all()
 
@@ -264,7 +265,7 @@ export async function listAgentIntegrationsByAgents(
 
   const results = await db.select().from(chatIntegrations)
     .where(and(
-      inArray(chatIntegrations.agentSlug, agentSlugs),
+      inList(chatIntegrations.agentSlug, agentSlugs),
       options?.allStatuses ? undefined : eq(chatIntegrations.status, 'active'),
     ))
     .all()

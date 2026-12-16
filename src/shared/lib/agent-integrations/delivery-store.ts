@@ -1,5 +1,6 @@
 import { and, eq, inArray, lte, sql, asc, or } from 'drizzle-orm'
 import { db } from '../db'
+import { inList } from '../db/bound-parameters'
 import { batch, changesOf, insertWhere } from '../db/batch'
 import { chatIntegrations, chatIntegrationSessions, integrationDeliveries as rows } from '../db/schema'
 import { parseDeliveryEnvelope } from './delivery-schema'
@@ -37,14 +38,14 @@ export const deliveryStore = {
   },
   async due(availableIds: readonly string[]) {
     if (!availableIds.length) return []
-    return db.select().from(rows).where(and(runnable(), inArray(rows.integrationId, [...availableIds]), waiting()))
+    return db.select().from(rows).where(and(runnable(), inList(rows.integrationId, availableIds), waiting()))
       // Bursts can share both timestamps. Use database insertion order to break
       // that tie; the random delivery UUID is an identity, not an ordering key.
       .orderBy(asc(rows.nextAttemptAt), asc(rows.createdAt), asc(sql`${rows}.rowid`)).limit(100).all()
   },
   async nextDue(availableIds?: readonly string[]) {
     if (availableIds && !availableIds.length) return undefined
-    return db.select({ at: rows.nextAttemptAt }).from(rows).where(and(runnable(), availableIds ? inArray(rows.integrationId, [...availableIds]) : undefined, waiting()))
+    return db.select({ at: rows.nextAttemptAt }).from(rows).where(and(runnable(), availableIds ? inList(rows.integrationId, availableIds) : undefined, waiting()))
       .orderBy(asc(rows.nextAttemptAt)).limit(1).get()
   },
   async ownsInput(id: string, owner: string) {

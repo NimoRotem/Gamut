@@ -3,6 +3,7 @@ import { and, eq, inArray, isNull, notExists, or } from 'drizzle-orm'
 import { agents as catalog } from '@shared/lib/agent-actor'
 import { db } from '@shared/lib/db'
 import { batch, insertWhere } from '@shared/lib/db/batch'
+import { inList } from '@shared/lib/db/bound-parameters'
 import { agentAcl, xAgentPolicies as policies } from '@shared/lib/db/schema'
 import { hasMinRole } from '@shared/lib/types/agent'
 import type { AgentShareRoster, MemberAgentRole } from '@shared/lib/types/agent-sharing'
@@ -15,7 +16,7 @@ export async function listAgentShares(targets: string[], viewerId: string | null
     caller: policies.callerAgentSlug, target: policies.targetAgentSlug, operation: policies.operation, decision: policies.decision,
   }).from(policies).where(and(
     inArray(policies.operation, ['read', 'invoke']),
-    or(inArray(policies.targetAgentSlug, targets), isNull(policies.targetAgentSlug)),
+    or(inList(policies.targetAgentSlug, targets), isNull(policies.targetAgentSlug)),
     viewerId === null ? undefined : inArray(policies.callerAgentSlug,
       db.select({ slug: agentAcl.agentSlug }).from(agentAcl).where(eq(agentAcl.userId, viewerId))),
   ))
@@ -25,7 +26,7 @@ export async function listAgentShares(targets: string[], viewerId: string | null
   const [agents, acl] = await Promise.all([
     catalog.getMany(callers),
     viewerId === null ? [] : db.select({ slug: agentAcl.agentSlug, userId: agentAcl.userId, role: agentAcl.role })
-      .from(agentAcl).where(inArray(agentAcl.agentSlug, [...new Set([...targets, ...callers])])),
+      .from(agentAcl).where(inList(agentAcl.agentSlug, [...new Set([...targets, ...callers])])),
   ])
   const roles = new Map([...Map.groupBy(acl, row => row.slug)].map(([slug, entries]) =>
     [slug, new Map(entries.map(entry => [entry.userId, entry.role]))]))

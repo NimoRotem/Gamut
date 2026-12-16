@@ -1,7 +1,8 @@
 import { background } from '@shared/lib/background'
 import { db } from '@shared/lib/db'
+import { inList } from '@shared/lib/db/bound-parameters'
 import { auditLog, user, type AuditLogEntry } from '@shared/lib/db/schema'
-import { desc, and, eq, count, isNotNull, inArray, type SQL } from 'drizzle-orm'
+import { desc, and, eq, count, isNotNull, type SQL } from 'drizzle-orm'
 
 export type { AuditLogEntry }
 
@@ -167,5 +168,5 @@ export async function getDistinctAuditUsers(): Promise<Array<{ id: string; name:
   return db
     .select({ id: user.id, name: user.name, email: user.email })
     .from(user)
-    .where(inArray(user.id, userIds))
+    .where(inList(user.id, userIds))
 }

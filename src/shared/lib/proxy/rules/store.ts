@@ -4,8 +4,9 @@
  * version keep resolving.
  */
 import { randomUUID } from 'node:crypto'
-import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
+import { and, asc, eq, isNull, or, sql } from 'drizzle-orm'
 import { db } from '@shared/lib/db'
+import { inList } from '@shared/lib/db/bound-parameters'
 import { batch, changesOf, insertWhere } from '@shared/lib/db/batch'
 import { proxyRules, proxyRuleVersions, type ProxyRule, type ProxyRuleVersion } from '@shared/lib/db/schema'
 import type { ActiveRule, RuleEffect, RuleKind, RuleLogic, RuleTestCase } from './engine'
@@ -181,7 +182,7 @@ export async function getRule(ruleId: string): Promise<RuleWithVersion | null> {
 
 export async function getRuleVersions(versionIds: string[]): Promise<ProxyRuleVersion[]> {
   if (versionIds.length === 0) return []
-  return db.select().from(proxyRuleVersions).where(inArray(proxyRuleVersions.id, versionIds)).all()
+  return db.select().from(proxyRuleVersions).where(inList(proxyRuleVersions.id, versionIds)).all()
 }
 
 function versionValues(ruleId: string, version: number, input: SavedRuleVersionInput, now: Date) {

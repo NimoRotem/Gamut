@@ -8,6 +8,7 @@ import { storedRuntimeOptionsUpdate, type StoredRuntimeOptions } from '@shared/l
  */
 
 import { db } from '@shared/lib/db'
+import { inList } from '@shared/lib/db/bound-parameters'
 import { changesOf } from '@shared/lib/db/batch'
 import {
   webhookTriggers,
@@ -275,7 +276,7 @@ export async function countActiveTriggersForComposioId(composioTriggerId: string
 export async function countActiveTriggersPerAccount(accountIds?: string[]): Promise<Record<string, number>> {
   const conditions = [inArray(webhookTriggers.status, ['active', 'paused'])]
   if (accountIds && accountIds.length > 0) {
-    conditions.push(inArray(webhookTriggers.connectedAccountId, accountIds))
+    conditions.push(inList(webhookTriggers.connectedAccountId, accountIds))
   }
   const rows = await db
     .select({
@@ -347,7 +348,7 @@ export async function listActiveWebhookTriggersByAgents(
     .from(webhookTriggers)
     .where(
       and(
-        inArray(webhookTriggers.agentSlug, agentSlugs),
+        inList(webhookTriggers.agentSlug, agentSlugs),
         inArray(webhookTriggers.status, ['active', 'paused'])
       )
     )

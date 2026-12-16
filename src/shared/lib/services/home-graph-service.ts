@@ -12,8 +12,9 @@
  * in-memory database.
  */
 
-import { count, eq, inArray, isNotNull, and } from 'drizzle-orm'
+import { count, eq, isNotNull, and } from 'drizzle-orm'
 import { db } from '@shared/lib/db'
+import { inList } from '@shared/lib/db/bound-parameters'
 import {
   agentConnectedAccounts,
   agentRemoteMcps,
@@ -64,7 +65,7 @@ async function accountUsageCounts(agentSlugs: string[], userId: string | null): 
       )
       .where(
         and(
-          inArray(proxyAuditLog.agentSlug, agentSlugs),
+          inList(proxyAuditLog.agentSlug, agentSlugs),
           userId ? eq(connectedAccounts.userId, userId) : undefined,
         ),
       )
@@ -94,7 +95,7 @@ async function mcpUsageCounts(agentSlugs: string[], userId: string | null): Prom
       )
       .where(
         and(
-          inArray(mcpAuditLog.agentSlug, agentSlugs),
+          inList(mcpAuditLog.agentSlug, agentSlugs),
           userId ? eq(remoteMcpServers.userId, userId) : undefined,
         ),
       )
@@ -151,7 +152,7 @@ export async function buildHomeGraph(scope: HomeGraphScope): Promise<HomeGraphDa
         .innerJoin(connectedAccounts, eq(agentConnectedAccounts.connectedAccountId, connectedAccounts.id))
         .where(
           and(
-            inArray(agentConnectedAccounts.agentSlug, agentSlugs),
+            inList(agentConnectedAccounts.agentSlug, agentSlugs),
             userId ? eq(connectedAccounts.userId, userId) : undefined,
           ),
         ),
@@ -161,7 +162,7 @@ export async function buildHomeGraph(scope: HomeGraphScope): Promise<HomeGraphDa
         .innerJoin(remoteMcpServers, eq(agentRemoteMcps.remoteMcpId, remoteMcpServers.id))
         .where(
           and(
-            inArray(agentRemoteMcps.agentSlug, agentSlugs),
+            inList(agentRemoteMcps.agentSlug, agentSlugs),
             userId ? eq(remoteMcpServers.userId, userId) : undefined,
           ),
         ),
@@ -170,11 +171,11 @@ export async function buildHomeGraph(scope: HomeGraphScope): Promise<HomeGraphDa
         .from(xAgentPolicies)
         .where(
           and(
-            inArray(xAgentPolicies.callerAgentSlug, agentSlugs),
+            inList(xAgentPolicies.callerAgentSlug, agentSlugs),
             // Target must be visible too — same anti-topology-leak rule as the
             // per-agent policies route: never surface slugs the viewer has no
             // ACL on. (The graph couldn't draw those edges anyway.)
-            inArray(xAgentPolicies.targetAgentSlug, agentSlugs),
+            inList(xAgentPolicies.targetAgentSlug, agentSlugs),
             eq(xAgentPolicies.operation, 'invoke'),
             eq(xAgentPolicies.decision, 'allow'),
             isNotNull(xAgentPolicies.targetAgentSlug),

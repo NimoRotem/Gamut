@@ -173,6 +173,17 @@ describe('home graph reads', () => {
     await mcpCall('ma1', 'agent2', 'mcpX')
   }
 
+  it('keeps each home graph query within the D1 limit for 180 visible agents', async () => {
+    await seedGraph()
+    const slugs = Array.from({ length: 180 }, (_, i) => `agent${i + 1}`)
+
+    const { result, sent } = await wavesOf(() => buildHomeGraph(scope(slugs, 'u1')))
+
+    expect(result.permissions).toEqual([{ caller: 'agent1', target: 'agent2' }])
+    expect(sent).toHaveLength(9)
+    for (const statement of sent) expect(statement.params.length).toBeLessThanOrEqual(D1_MAX_BOUND_PARAMETERS)
+  })
+
   it.each([
     ['local mode', null],
     ['auth mode', 'u1'],

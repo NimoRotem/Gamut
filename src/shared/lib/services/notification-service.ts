@@ -271,7 +271,7 @@ export async function getUnreadNotificationsByAgents(agentSlugs: string[], viewe
     .select({ agentSlug: notifications.agentSlug, sessionId: notifications.sessionId })
     .from(notifications)
     .where(and(
-      inArray(notifications.agentSlug, agentSlugs),
+      inList(notifications.agentSlug, agentSlugs),
       eq(notifications.isRead, false),
       inArray(notifications.type, [...USER_ACTIONABLE_NOTIFICATION_TYPES]),
       visibleTo(viewerId),
@@ -311,7 +311,7 @@ export async function getUnreadNotificationPreviewsByAgents(agentSlugs: string[]
     })
     .from(notifications)
     .where(and(
-      inArray(notifications.agentSlug, agentSlugs),
+      inList(notifications.agentSlug, agentSlugs),
       eq(notifications.isRead, false),
       inArray(notifications.type, [...USER_ACTIONABLE_NOTIFICATION_TYPES]),
       visibleTo(viewerId),
@@ -351,7 +351,7 @@ export async function getUnreadMentionsByAgents(agentSlugs: string[], viewerId: 
   const rows = await db
     .select({ agentSlug: notifications.agentSlug, sessionId: notifications.sessionId })
     .from(notifications)
-    .where(and(inArray(notifications.agentSlug, agentSlugs), unreadMentionsOf(viewerId)))
+    .where(and(inList(notifications.agentSlug, agentSlugs), unreadMentionsOf(viewerId)))
   const result = new Map<string, Set<string>>()
   for (const row of rows) {
     let set = result.get(row.agentSlug)

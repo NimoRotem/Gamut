@@ -1,5 +1,6 @@
 import { and, asc, eq, inArray, like, ne, sql, type SQL } from 'drizzle-orm'
 import { db } from '@shared/lib/db'
+import { inList } from '@shared/lib/db/bound-parameters'
 import { batch } from '@shared/lib/db/batch'
 import { agentBrowserAccounts, browserAccounts, browserAccountSessions } from '@shared/lib/db/schema'
 import { registrableDomain } from './site'
@@ -64,7 +65,7 @@ function holdStatements(agentSlug: string, accountId: string, sharing: string[],
       .where(and(
         eq(agentBrowserAccounts.agentSlug, agentSlug),
         ne(agentBrowserAccounts.accountId, accountId),
-        inArray(agentBrowserAccounts.accountId, sharing),
+        inList(agentBrowserAccounts.accountId, sharing),
       )),
   ] as const
 }
@@ -148,7 +149,7 @@ export async function listAccountSessions(accountIds: string[]): Promise<Array<{
     capturedAt: browserAccountSessions.capturedAt,
   })
     .from(browserAccountSessions)
-    .where(inArray(browserAccountSessions.accountId, accountIds))
+    .where(inList(browserAccountSessions.accountId, accountIds))
     .orderBy(asc(browserAccountSessions.browserType))
     .all()
 }

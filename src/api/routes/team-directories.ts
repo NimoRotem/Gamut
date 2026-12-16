@@ -6,9 +6,9 @@
 import { Hono, type Context } from 'hono'
 import { html } from 'hono/html'
 import { z } from 'zod'
-import { inArray } from 'drizzle-orm'
 import { Authenticated, IsAdmin } from '../middleware/auth'
 import { db } from '@shared/lib/db'
+import { inList } from '@shared/lib/db/bound-parameters'
 import { user } from '@shared/lib/db/schema'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { getCurrentUserId } from '@shared/lib/auth/config'
@@ -99,7 +99,7 @@ router.onError((error, c) => {
 async function views(connections: DirectoryConnection[]): Promise<TeamDirectoryView[]> {
   const creatorIds = [...new Set(connections.map((c) => c.createdByUserId).filter((id): id is string => !!id))]
   const creators = creatorIds.length
-    ? new Map((await db.select({ id: user.id, name: user.name }).from(user).where(inArray(user.id, creatorIds)).all()).map((row) => [row.id, row.name]))
+    ? new Map((await db.select({ id: user.id, name: user.name }).from(user).where(inList(user.id, creatorIds)).all()).map((row) => [row.id, row.name]))
     : new Map<string, string>()
   return connections.map((connection) => {
     const provider = getDirectoryProvider(connection.provider)

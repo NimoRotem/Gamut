@@ -220,8 +220,9 @@ import {
 } from '@shared/lib/services/scheduled-task-service'
 import { insertInBatches } from '@shared/lib/db/batch'
 import { db } from '@shared/lib/db'
+import { inList } from '@shared/lib/db/bound-parameters'
 import { scheduledTasks, webhookTriggers, chatIntegrations, connectedAccounts, agentConnectedAccounts, proxyAuditLog, remoteMcpServers, agentRemoteMcps, mcpAuditLog, agentAcl, user, messageAuthor, apiScopePolicies, mcpToolPolicies } from '@shared/lib/db/schema'
-import { eq, and, inArray, desc, count } from 'drizzle-orm'
+import { eq, and, desc, count } from 'drizzle-orm'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { resolveTimezoneForAgent } from '@shared/lib/services/timezone-resolver'
 import { validateCronExpression } from '@shared/lib/services/schedule-parser'
@@ -1269,7 +1270,7 @@ agents.get('/my-roles', async (c) => {
       .select({ agentSlug: agentAcl.agentSlug, memberCount: count() })
       .from(agentAcl)
       .innerJoin(user, eq(user.id, agentAcl.userId))
-      .where(and(inArray(agentAcl.agentSlug, slugs), eq(user.status, 'active')))
+      .where(and(inList(agentAcl.agentSlug, slugs), eq(user.status, 'active')))
       .groupBy(agentAcl.agentSlug)
 
     const countMap = new Map(counts.map((c) => [c.agentSlug, c.memberCount]))
@@ -3686,7 +3687,7 @@ agents.post('/:id/sessions/:sessionId/provide-connected-account', AgentUser(), a
       .select()
       .from(connectedAccounts)
       .where(and(
-        inArray(connectedAccounts.id, accountIds),
+        inList(connectedAccounts.id, accountIds),
         ownerScope(c, connectedAccounts.userId)
       ))
 
@@ -5649,7 +5650,7 @@ agents.post('/:id/connected-accounts', AgentUser(), async (c) => {
       .select()
       .from(connectedAccounts)
       .where(and(
-        inArray(connectedAccounts.id, accountIds),
+        inList(connectedAccounts.id, accountIds),
         ownerScope(c, connectedAccounts.userId)
       ))
     const ownedAccountIds = new Set(ownedAccounts.map(a => a.id))
@@ -5837,7 +5838,7 @@ agents.post('/:id/remote-mcps', AgentUser(), async (c) => {
         .select({ id: remoteMcpServers.id })
         .from(remoteMcpServers)
         .where(and(
-          inArray(remoteMcpServers.id, body.mcpIds),
+          inList(remoteMcpServers.id, body.mcpIds),
           eq(remoteMcpServers.userId, userId)
         ))
       const ownedMcpIds = new Set(ownedMcps.map((m) => m.id))
@@ -5974,7 +5975,7 @@ agents.post('/:id/sessions/:sessionId/provide-remote-mcp', AgentUser(), async (c
         .select({ id: remoteMcpServers.id })
         .from(remoteMcpServers)
         .where(and(
-          inArray(remoteMcpServers.id, requestedMcpIds),
+          inList(remoteMcpServers.id, requestedMcpIds),
           eq(remoteMcpServers.userId, userId)
         ))
       const ownedMcpIds = new Set(ownedMcps.map((m) => m.id))
@@ -6014,7 +6015,7 @@ agents.post('/:id/sessions/:sessionId/provide-remote-mcp', AgentUser(), async (c
         status: remoteMcpServers.status,
       })
       .from(remoteMcpServers)
-      .where(inArray(remoteMcpServers.id, requestedMcpIds))
+      .where(inList(remoteMcpServers.id, requestedMcpIds))
     const inactiveServers = requestedServers.filter((s) => s.status !== 'active')
     if (inactiveServers.length > 0) {
       const names = inactiveServers.map((s) => s.name).join(', ')
@@ -6035,7 +6036,7 @@ agents.post('/:id/sessions/:sessionId/provide-remote-mcp', AgentUser(), async (c
       .where(
         and(
           eq(agentRemoteMcps.agentSlug, slug),
-          inArray(agentRemoteMcps.remoteMcpId, requestedMcpIds)
+          inList(agentRemoteMcps.remoteMcpId, requestedMcpIds)
         )
       )
     const existingMappedIds = new Set(existingMapping.map((mapping) => mapping.remoteMcpId))

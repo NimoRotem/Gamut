@@ -24,7 +24,7 @@ import { db } from '@shared/lib/db'
 import { inList } from '@shared/lib/db/bound-parameters'
 import { changesOf } from '@shared/lib/db/batch'
 import { sessionUnreadMarks } from '@shared/lib/db/schema'
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 
 /**
  * Raise this user's mark. Idempotent: re-marking keeps the original timestamp
@@ -102,7 +102,7 @@ export async function getSessionIdsMarkedUnreadByAgents(
     .select({ agentSlug: sessionUnreadMarks.agentSlug, sessionId: sessionUnreadMarks.sessionId })
     .from(sessionUnreadMarks)
     .where(and(
-      inArray(sessionUnreadMarks.agentSlug, agentSlugs),
+      inList(sessionUnreadMarks.agentSlug, agentSlugs),
       eq(sessionUnreadMarks.userId, userId),
     ))
 

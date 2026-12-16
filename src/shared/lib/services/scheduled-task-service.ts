@@ -8,6 +8,7 @@ import { storedRuntimeOptionsUpdate, type StoredRuntimeOptions } from '@shared/l
  */
 
 import { db } from '@shared/lib/db'
+import { inList } from '@shared/lib/db/bound-parameters'
 import { batch, changesOf } from '@shared/lib/db/batch'
 import { scheduledTasks, type ScheduledTask, type NewScheduledTask } from '@shared/lib/db/schema'
 import { eq, and, lte, inArray, isNotNull, isNull, desc, sql } from 'drizzle-orm'
@@ -393,7 +394,7 @@ export async function listPendingScheduledTasksByAgents(agentSlugs: string[]): P
     .select()
     .from(scheduledTasks)
     .where(and(
-      inArray(scheduledTasks.agentSlug, agentSlugs),
+      inList(scheduledTasks.agentSlug, agentSlugs),
       inArray(scheduledTasks.status, ['pending', 'paused'])
     ))
 
