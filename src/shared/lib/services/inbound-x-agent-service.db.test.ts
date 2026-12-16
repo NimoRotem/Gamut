@@ -109,6 +109,17 @@ describe('getInboundXAgentDetails', () => {
     }
   })
 
+  it('binds one parameter for the ACL lookup even with 180 agents', async () => {
+    await seed(180)
+    const { session } = testDb as unknown as { session: { prepareQuery(query: { sql: string; params: unknown[] }): unknown } }
+    const prepare = vi.spyOn(session, 'prepareQuery')
+
+    await getInboundXAgentDetails(TARGET, VIEWS[1])
+
+    const acl = prepare.mock.calls.find(([query]) => query.sql.includes('"agent_acl"'))
+    expect(acl?.[0].params).toHaveLength(1)
+  })
+
   it('reads the policies once, however many other agents there are', async () => {
     const statements: Record<string, number[]> = { local: [], member: [], admin: [] }
     for (const count of [2, 5, 50, 150]) {
