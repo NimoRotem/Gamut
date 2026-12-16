@@ -672,6 +672,54 @@ describe('AgentDurableObject with pending jobs on its saved files', () => {
     expect(jobsOf(agent.object)).toEqual([])
   })
 
+  it('answers a sleeping read elsewhere while the jobs run, and waits for them on a read where one is', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const agent = await pending()
+    agent.r2.seed('notes.md', 'call Dana on Friday', { mode: '644' })
+    let reachR2!: () => void
+    const r2Slow = new Promise<void>((resolve) => { reachR2 = resolve })
+    const remove = agent.r2.bucket.delete.bind(agent.r2.bucket)
+    vi.spyOn(agent.r2.bucket, 'delete').mockImplementationOnce(async (keys) => {
+      await r2Slow
+      return remove(keys)
+    })
+    internalsOf(agent.object).onContainerExit('code 0')
+
+    expect(await agent.object.storedEntry('notes.md')).toMatchObject({ path: 'notes.md' })
+    let mediaListed = false
+    const media = agent.object.storedEntry('media').then((entry) => {
+      mediaListed = true
+      return entry
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(mediaListed).toBe(false)
+    expect(jobsOf(agent.object)).toHaveLength(2)
+
+    reachR2()
+    expect(await media).toEqual([expect.objectContaining({ path: 'media/first-cut.mp4' })])
+    expect(jobsOf(agent.object)).toEqual([])
+  })
+
+  it('removes what a stopped container removed in a few R2 deletes, not one per file', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const agent = runningAgent(false)
+    const container = { running: true }
+    Object.assign(agent.ctx, { container })
+    const removed = Array.from({ length: 1500 }, (_, i) => ({ key: `runs/run-${i}.json`, version: `v-run-${i}` }))
+    for (const { key, version } of removed) agent.r2.seed(key, '{"score": 1}', { mode: '644' }, { version })
+    agent.r2.seed('notes.md', 'call Dana on Friday', { mode: '644' })
+    await agent.object.removeSaved(removed, true)
+    const deletes = vi.spyOn(agent.r2.bucket, 'delete')
+
+    container.running = false
+    internalsOf(agent.object).onContainerExit('code 0')
+    await internalsOf(agent.object).storeLock
+
+    expect(agent.r2.saved()).toEqual(['notes.md'])
+    expect(deletes.mock.calls.map(([keys]) => [keys].flat().length)).toEqual([1000, 500])
+    expect(jobsOf(agent.object)).toEqual([])
+  })
+
   it('returns the staged bytes and metadata on the first sleeping read', async () => {
     const agent = await pending()
     const [part, stat] = await Promise.all([
