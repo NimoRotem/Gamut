@@ -218,6 +218,7 @@ import {
   getPendingWakeForSession,
   listPendingWakesByAgent,
 } from '@shared/lib/services/scheduled-task-service'
+import { insertInBatches } from '@shared/lib/db/batch'
 import { db } from '@shared/lib/db'
 import { scheduledTasks, webhookTriggers, chatIntegrations, connectedAccounts, agentConnectedAccounts, proxyAuditLog, remoteMcpServers, agentRemoteMcps, mcpAuditLog, agentAcl, user, messageAuthor, apiScopePolicies, mcpToolPolicies } from '@shared/lib/db/schema'
 import { eq, and, inArray, desc, count } from 'drizzle-orm'
@@ -5863,7 +5864,7 @@ agents.post('/:id/remote-mcps', AgentUser(), async (c) => {
       createdAt: now,
     }))
 
-    await db.insert(agentRemoteMcps).values(values).onConflictDoNothing()
+    await insertInBatches(values, 4, (chunk) => db.insert(agentRemoteMcps).values(chunk).onConflictDoNothing())
 
     for (const mcpId of newMcpIds) { await logAuditEvent({ userId: getCurrentUserId(c), object: 'mcp', objectId: mcpId, action: 'assigned', details: { agentSlug: slug } }) }
     const liveRefresh = await getResolvedAgent(c).container.syncConnectionEnvironment('remote-mcps')
@@ -6048,9 +6049,7 @@ agents.post('/:id/sessions/:sessionId/provide-remote-mcp', AgentUser(), async (c
         createdAt: new Date(),
       }))
 
-    if (newMappings.length > 0) {
-      await db.insert(agentRemoteMcps).values(newMappings)
-    }
+    await insertInBatches(newMappings, 4, (chunk) => db.insert(agentRemoteMcps).values(chunk))
 
     // Update container env var
     // A grant to a session that is waiting on it: the push must happen (a

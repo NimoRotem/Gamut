@@ -14,7 +14,8 @@ vi.mock('./index', () => ({
   },
 }))
 
-import { batch, changesOf, insertWhere } from './batch'
+import { batch, changesOf, insertInBatches, insertWhere } from './batch'
+import { setMaxBoundParameters } from './bound-parameters'
 
 const { agents, pushSubscriptions } = schema
 
@@ -34,6 +35,54 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await handle.close()
+})
+
+describe('insertInBatches', () => {
+  afterEach(() => setMaxBoundParameters(undefined))
+
+  it('splits 21 memberships at 100 parameters and keeps existing roles', async () => {
+    setMaxBoundParameters(100)
+    const rows = Array.from({ length: 21 }, (_, i) => ({
+      id: `grant-${i}`, agentSlug: 'team', userId: `user-${i}`, role: 'user' as const, createdAt: new Date(),
+    }))
+    for (const { userId } of rows) {
+      await testDb.insert(schema.user).values({ id: userId, name: userId, email: `${userId}@example.test` }).run()
+    }
+    await testDb.insert(schema.agentAcl).values({ ...rows[0], role: 'owner' }).run()
+    const counts: number[] = []
+    await insertInBatches(rows, 5, (chunk) => {
+      const statement = testDb.insert(schema.agentAcl).values(chunk).onConflictDoNothing()
+      counts.push(statement.toSQL().params.length)
+      return statement
+    })
+    expect(counts).toEqual([100, 5])
+    const grants = await testDb.select().from(schema.agentAcl).all()
+    expect(grants).toHaveLength(21)
+    expect(grants.find(row => row.id === 'grant-0')?.role).toBe('owner')
+  })
+
+  it('rolls back the first chunk if the next chunk fails', async () => {
+    setMaxBoundParameters(100)
+    const createdAt = new Date()
+    for (let i = 0; i < 25; i++) {
+      const id = `mcp-${i}`
+      await testDb.insert(schema.remoteMcpServers).values({
+        id, name: id, url: `https://${id}.example.com`, createdAt, updatedAt: createdAt,
+      }).run()
+    }
+    // The second statement repeats the first mapping, with a different primary key.
+    const rows = Array.from({ length: 26 }, (_, i) => ({
+      id: `link-${i}`, agentSlug: 'team', remoteMcpId: `mcp-${i % 25}`, createdAt,
+    }))
+    const counts: number[] = []
+    await expect(insertInBatches(rows, 4, (chunk) => {
+      const statement = testDb.insert(schema.agentRemoteMcps).values(chunk)
+      counts.push(statement.toSQL().params.length)
+      return statement
+    })).rejects.toThrow()
+    expect(counts).toEqual([100, 4])
+    expect(await testDb.select().from(schema.agentRemoteMcps).all()).toEqual([])
+  })
 })
 
 describe('batch', () => {
