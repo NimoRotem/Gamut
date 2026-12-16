@@ -1,5 +1,5 @@
 /**
- * Agents search team skillsets first, then the configured Gamut Community catalog.
+ * Agents can discover and install skills from every configured skillset.
  *
  * Auth: the calling agent's proxy token (Bearer). Both routes act on the caller only.
  */
@@ -17,28 +17,13 @@ import {
   installDiscoverableSkill,
   pullSkillsets,
 } from '@shared/lib/services/skillset-service'
-import { getSkillsetProvider } from '@shared/lib/skillset-provider'
-import { DEFAULT_PUBLIC_SKILLSET } from '@shared/lib/skillset-provider/default-public-skillset'
 import { RepoRelativePathSchema } from '@shared/lib/types/skillset-schema'
 
 const MAX_RESULTS = 25
 
 const searchBodySchema = z.object({
   query: z.string().max(200).optional(),
-  source: z.enum(['team', 'community']).default('team'),
 })
-
-async function getAgentSkillsets(source: 'team' | 'community') {
-  const skillsets = (await getSettings()).skillsets ?? []
-  if (source === 'team') return skillsets.filter((ss) => getSkillsetProvider(ss.provider).holdsTeamSkills)
-
-  // A public provider or the built-in ID alone can also point at a different repository.
-  return skillsets.filter((ss) =>
-    ss.provider === DEFAULT_PUBLIC_SKILLSET.provider &&
-    ss.id === DEFAULT_PUBLIC_SKILLSET.id &&
-    ss.url === DEFAULT_PUBLIC_SKILLSET.url
-  )
-}
 
 const router = new Hono<{ Variables: AgentCallerVariables }>()
 router.use('*', requireAgentCaller)
@@ -46,8 +31,8 @@ router.use('*', requireAgentCaller)
 router.post('/search', zValidator('json', searchBodySchema), async (c) => {
   try {
     const callerSlug = c.get('callerSlug')
-    const { query, source } = c.req.valid('json')
-    const skillsets = await getAgentSkillsets(source)
+    const { query } = c.req.valid('json')
+    const skillsets = (await getSettings()).skillsets ?? []
     if (!skillsets.length) return c.json({ skills: [], total: 0 })
     // Pulls each skillset that was not refreshed lately, so the search sees what was published
     // since. Only the caches: the agent's installed skills are not reconciled on its own request.
@@ -67,11 +52,8 @@ router.post('/install', zValidator('json', installBodySchema), async (c) => {
     const callerSlug = c.get('callerSlug')
     const { skillsetId, skillPath } = c.req.valid('json')
     // Resolve from current settings. Search results can outlive a removed catalog.
-    const source = skillsetId === DEFAULT_PUBLIC_SKILLSET.id ? 'community' : 'team'
-    const skillsets = await getAgentSkillsets(source)
-    const installed = skillsets.some((ss) => ss.id === skillsetId)
-      ? await installDiscoverableSkill(callerSlug, skillsets, skillsetId, skillPath)
-      : null
+    const skillsets = (await getSettings()).skillsets ?? []
+    const installed = await installDiscoverableSkill(callerSlug, skillsets, skillsetId, skillPath)
     if (!installed) {
       return c.json({ error: 'No such skill to install: the skill is unavailable, or this agent already has it' }, 404)
     }

@@ -21,22 +21,17 @@ const errorText = (error: unknown) => (error instanceof XAgentError ? error.mess
 
 export const searchTeamSkillsTool = tool(
   'search_team_skills',
-  `Find uninstalled skills before building a new workflow. Search your team first (default). If no result fits, search again with source="community" for Gamut Community. Prefer a suitable team skill.`,
+  `Search all configured skillsets for skills this agent has not installed. Use a few keywords before creating a new skill. Install a match with install_team_skill.`,
   {
-    source: z.enum(['team', 'community']).optional().describe('Search one library. Defaults to team.'),
-    query: z.string().optional().describe('Keywords to match against skill names and descriptions. Omit to list all.'),
+    query: z.string().optional().describe('Keywords to match against skill names and descriptions. Omit to browse available skills.'),
   },
-  async ({ query, source }) => {
-    const community = source === 'community'
-    const library = community ? 'Gamut Community' : 'team'
-    const fallback = community ? '' : ' If no team skill fits, search again with source="community".'
+  async ({ query }) => {
     try {
-      const data = await callHost('skills/search', { query, source }, searchResponseSchema)
+      const data = await callHost('skills/search', { query }, searchResponseSchema)
       if (data.skills.length === 0) {
-        const message = query
-          ? `No ${library} skill matches "${query}". Retry with source="${source ?? 'team'}" and no query to list available skills.`
-          : `No uninstalled ${library} skills are available.`
-        return textResult(message + fallback)
+        return textResult(query
+          ? `No skill matches "${query}". Call with no query to browse available skills.`
+          : 'No uninstalled skills are available.')
       }
       const lines = data.skills.flatMap((skill) => [
         `- ${skill.name}${skill.version ? ` v${skill.version}` : ''} (skillset: ${skill.skillsetName}) - ${skill.description}`,
@@ -45,16 +40,16 @@ export const searchTeamSkillsTool = tool(
       const shown = data.total > data.skills.length
         ? `Showing ${data.skills.length} of ${data.total} skills. Add keywords to narrow the list.`
         : `Found ${data.total} skill(s).`
-      return textResult(`${shown}\n\n${lines.join('\n')}\n\nInstall a suitable match with install_team_skill.${fallback}`)
+      return textResult(`${shown}\n\n${lines.join('\n')}\n\nInstall a suitable match with install_team_skill.`)
     } catch (error) {
-      return textResult(`Failed to search ${library} skills: ${errorText(error)}`, true)
+      return textResult(`Failed to search skills: ${errorText(error)}`, true)
     }
   },
 )
 
 export const installTeamSkillTool = tool(
   'install_team_skill',
-  `Install a team or Gamut Community skill found by search_team_skills into this agent's /workspace/.claude/skills. Pass skillset_id and skill_path exactly as search_team_skills returned them. Follow workspace permissions and obtain any required approval first.`,
+  `Install a skill found by search_team_skills into this agent's /workspace/.claude/skills. Pass skillset_id and skill_path exactly as search_team_skills returned them. Follow workspace permissions and obtain any required approval first.`,
   {
     skillset_id: z.string().describe('The skillset_id of the search_team_skills result'),
     skill_path: z.string().describe('The skill_path of the search_team_skills result'),

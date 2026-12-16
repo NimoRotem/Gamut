@@ -66,12 +66,12 @@ it('tells an empty search apart from a failed one', async () => {
   stubHost(() => Response.json({ skills: [], total: 0 }))
   const empty = await run(searchTeamSkillsTool, { query: 'calendar' })
   expect(empty.isError).toBeUndefined()
-  expect(empty.content[0].text).toContain('No team skill matches "calendar"')
+  expect(empty.content[0].text).toContain('No skill matches "calendar"')
 
   stubHost(() => Response.json({ error: 'Unauthorized' }, { status: 401 }))
   expect(await run(searchTeamSkillsTool, { query: 'calendar' })).toMatchObject({
     isError: true,
-    content: [{ text: 'Failed to search team skills: Unauthorized' }],
+    content: [{ text: 'Failed to search skills: Unauthorized' }],
   })
 })
 
@@ -94,24 +94,15 @@ it('reports why the host refused an install', async () => {
   })
 })
 
-it('suggests Community after a team miss and sends an explicit fallback query', async () => {
-  const fetch = stubHost(() => Response.json({ skills: [], total: 0 }))
-  const first = await run(searchTeamSkillsTool, { query: 'record demo' })
-  expect(first.content[0].text).toContain('source="community"')
-  expect(sentBody(fetch)).toEqual({ query: 'record demo' })
-
-  const fallback = stubHost(() => Response.json({ skills: [], total: 0 }))
-  const last = await run(searchTeamSkillsTool, { source: 'community', query: 'record demo' })
-  expect(sentBody(fallback)).toEqual({ source: 'community', query: 'record demo' })
-  expect(last.content[0].text).toContain('Gamut Community')
-  expect(last.content[0].text).not.toContain('If no team skill fits')
-})
-
-it('keeps a no-query retry scoped to Community after a keyword miss', async () => {
-  stubHost(() => Response.json({ skills: [], total: 0 }))
-  const result = await run(searchTeamSkillsTool, { source: 'community', query: 'spreadsheet' })
-  expect(result.content[0].text).toContain('source="community"')
-  expect(result.content[0].text).toContain('no query')
+it('shows the source and install coordinates for matches from different skillsets together', async () => {
+  const other = { ...invoiceParser, skillsetName: 'Accounting', skillsetId: 'books' }
+  const fetch = stubHost(() => Response.json({ skills: [invoiceParser, other], total: 2 }))
+  const result = await run(searchTeamSkillsTool, {})
+  expect(sentBody(fetch)).toEqual({})
+  expect(result.content[0].text).toContain('skillset: Team Skills')
+  expect(result.content[0].text).toContain('skillset: Accounting')
+  expect(result.content[0].text).toContain('skillset_id: books, skill_path: skills/invoice-parser/SKILL.md')
+  expect(result.content[0].text).not.toContain('source=')
 })
 
 it('reports required approval without retrying the install', async () => {
