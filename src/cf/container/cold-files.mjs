@@ -160,6 +160,8 @@ export async function mountColdFiles({ files, workspace, store }) {
   const rclone = spawn('rclone', [
     'mount2', ':webdav:', `${DIR}/files`,
     '--webdav-url', `http://127.0.0.1:${port}`,
+    // Directory listings are local. rclone's default 10 ms pause adds up once per folder.
+    '--webdav-pacer-min-sleep', '0ms',
     // The kernel reads the files for the overlay as root, and rclone runs as the agent's user.
     '--read-only', '--allow-other',
     // Nothing a read fetches is kept on the local disk: a cold file can be larger than what is
