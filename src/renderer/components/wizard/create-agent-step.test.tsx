@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event'
 import type { CreateAgentFormProps } from '@renderer/components/agents/create-agent-form'
 import type { SignupHandoff } from '@renderer/context/nav-transient-context'
 
-const { track, handoff, formProps, formSubmit, create, rename, setAvatar, remove, start, navigate } = vi.hoisted(() => ({
+const { track, handoff, formProps, formSubmit, create, rename, setAvatar, remove, start, navigate, user } = vi.hoisted(() => ({
   track: vi.fn(),
   create: vi.fn(async ({ name }: { name: string }) => ({ name, slug: 'scout', displaySlug: 'scout-id', replayed: false })),
   rename: vi.fn(async () => ({ slug: 'scout', displaySlug: 'scouty-id' })),
@@ -16,6 +16,7 @@ const { track, handoff, formProps, formSubmit, create, rename, setAvatar, remove
   handoff: { current: null as SignupHandoff | null },
   formProps: { current: null as CreateAgentFormProps | null },
   formSubmit: vi.fn(async () => {}),
+  user: { isAuthMode: false },
 }))
 
 vi.mock('@renderer/hooks/use-agents', () => ({
@@ -32,6 +33,14 @@ vi.mock('@tanstack/react-router', async (original) => ({
 }))
 vi.mock('@renderer/components/agents/agent-addons-step', () => ({
   AgentAddonsStep: ({ header }: { header: React.ReactNode }) => <div>{header}</div>,
+}))
+
+vi.mock('@renderer/context/user-context', () => ({
+  useUser: () => ({ isAuthMode: user.isAuthMode, canAdminAgent: () => true, agentMemberCount: () => 1 }),
+}))
+vi.mock('@renderer/components/agents/sidebar-member-indicator', () => ({ SidebarMemberIndicator: () => <div data-testid="agent-faces" /> }))
+vi.mock('@renderer/components/agents/agent-share-popover', () => ({
+  AgentSharePopover: (props: { membersOnly?: boolean }) => <button data-testid="agent-share-button" data-members-only={props.membersOnly} />,
 }))
 
 vi.mock('@renderer/context/nav-transient-context', () => ({
@@ -64,6 +73,7 @@ function Harness(options: CreationOptions) {
 }
 
 beforeEach(() => {
+  user.isAuthMode = false
   handoff.current = null
   formProps.current = null
   vi.clearAllMocks()
@@ -76,6 +86,15 @@ async function toAddons() {
 }
 
 describe('CreateAgentStep', () => {
+  it.each([[true, 1], [false, 0]])('shows Share on the add-ons step only where people can be invited (cloud %s)', async (cloud, shares) => {
+    user.isAuthMode = cloud
+    await toAddons()
+    await screen.findByText('Want to give me any add-ons?')
+    expect(screen.queryAllByTestId('agent-faces')).toHaveLength(shares)
+    // People only during setup: there is nothing yet to publish or export.
+    expect(screen.queryAllByTestId('agent-share-button').map(share => share.dataset.membersOnly)).toEqual(Array(shares).fill('true'))
+  })
+
   it('skips the creation event when the named agent was already created by the first request', async () => {
     create.mockResolvedValueOnce({ name: 'Scout', slug: 'scout', displaySlug: 'scout-id', replayed: true })
     await toAddons()
