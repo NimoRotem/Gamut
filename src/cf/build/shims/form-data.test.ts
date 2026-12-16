@@ -1,5 +1,6 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import axios from 'axios'
 import { afterEach, describe, expect, it } from 'vitest'
 import FormData from './form-data'
 
@@ -19,18 +20,19 @@ async function echoServer(): Promise<string> {
 }
 
 describe('form-data shim', () => {
-  it('sends a Buffer as a named file part, as the Slack client appends it', async () => {
+  it('posts a Buffer as a multipart file part, as the Slack client sends an upload through axios on a Worker', async () => {
     const form = new FormData()
     form.append('channel_id', 'C123')
     form.append('file', Buffer.from('%PDF-1.7 quarterly report'), { filename: 'report.pdf' })
 
-    const headers = { ...form.getHeaders() }
-    const { type, body } = await (await fetch(await echoServer(), { method: 'POST', body: form, headers })).json()
+    // The Slack client copies getHeaders() into the request; on a Worker axios sends it with fetch.
+    const { data } = await axios.post(await echoServer(), form, { adapter: 'fetch', headers: form.getHeaders() })
 
-    expect(type).toMatch(/^multipart\/form-data; boundary=/)
-    expect(body).toContain('name="channel_id"\r\n\r\nC123')
-    expect(body).toContain('name="file"; filename="report.pdf"\r\nContent-Type: application/pdf')
-    expect(body).toContain('%PDF-1.7 quarterly report')
+    expect(data.type).toBe(`multipart/form-data; boundary=${form.boundary}`)
+    expect(data.body.startsWith(`--${form.boundary}\r\n`)).toBe(true)
+    expect(data.body).toContain('name="channel_id"\r\n\r\nC123\r\n')
+    expect(data.body).toContain('name="file"; filename="report.pdf"')
+    expect(data.body).toContain('\r\n\r\n%PDF-1.7 quarterly report\r\n')
   })
 
   it('takes the filename as a string too', () => {
