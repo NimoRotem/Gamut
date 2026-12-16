@@ -33,6 +33,7 @@ import { SavedWorkspace, inPool, isSavedKey, type ListedObject, type WorkspaceFi
 import { workspaceMoveSchema, workspacePackManifestSchema, workspacePackPlanSchema, workspacePackSealSchema, workspaceRemovalSchema } from '../lib/saved-workspace-schema'
 import type { Env } from '../index'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
+import { coldFiles } from '../container/workspace-restore.mjs'
 import { nearStorage } from '../lib/object-location'
 
 // The agent server's port: the image's PORT, SuperAgent's CONTAINER_INTERNAL_PORT. Not imported:
@@ -91,18 +92,6 @@ const BYTE_RANGE = /^bytes=(\d+)-(\d+)$/
 // RESTORE_BUDGET_MS, up to the most a start should spend on it.
 const DEFAULT_RESTORE_BUDGET_MS = 2_000
 const MAX_RESTORE_BUDGET_MS = 3_000
-// What a start from the pack spends per file, measured in an agent container (2026-12-07): with the
-// download in parts, a 300 MiB pack restored at 112 to 166 MiB a second, held back by unpacking and
-// writing, not the download; files unpack at about 7,500 a second. A file counts at its own size, not
-// its packed size: text packs smaller, so it costs less than this.
-const RESTORE_BYTES_PER_SECOND = 100 * 1024 ** 2
-const RESTORE_FILES_PER_SECOND = 7_500
-// What the agent reads when it starts: its settings, skills, memory and session records (.claude),
-// its dashboards (artifacts), and the files named here. A start copies these before any other
-// file, so that it reads none of them over the network.
-const READ_AT_START_FOLDERS = ['.claude/', 'artifacts/']
-const READ_AT_START_FILES = ['AGENTS.md', 'CLAUDE.md', '.env', '.superagent-sessions.json', '.superagent-warm-profile.json', '.slash-commands.json', 'bookmarks.json']
-const readAtStart = (path: string) => READ_AT_START_FILES.includes(path) || READ_AT_START_FOLDERS.some((folder) => path.startsWith(folder))
 // The cf-workspace-server serves a cold file's bytes by fetching the store, so a save's reads of
 // cold files and that serving fetch both draw on the libuv thread pool. Sized well above the save
 // scan's read concurrency (container/workspace-scan.mjs inPool, 32, with an incremental save able
@@ -133,29 +122,6 @@ const IDLE_CHECK_RETRY_MAX_MS = 15 * 60_000
 export function restoreBudgetMs(value: string | undefined): number {
   const ms = Number(value?.trim() || NaN)
   return Number.isFinite(ms) && ms >= 0 ? Math.min(ms, MAX_RESTORE_BUDGET_MS) : DEFAULT_RESTORE_BUDGET_MS
-}
-
-/** How long a start takes to copy `file` to its disk, in ms. */
-const restoreCostMs = (file: WorkspaceFile) => (file.size / RESTORE_BYTES_PER_SECOND + 1 / RESTORE_FILES_PER_SECOND) * 1000
-
-/**
- * The files a start leaves in R2 (its cold files). The container copies the others to its disk:
- * first the files the agent reads at its start, then the smallest first, while copying them fits
- * `budgetMs`. Smallest first keeps the most files on the disk for the time, so the fewest are read
- * over the network later.
- */
-export function coldFiles(files: WorkspaceFile[], budgetMs = DEFAULT_RESTORE_BUDGET_MS): WorkspaceFile[] {
-  const cold: WorkspaceFile[] = []
-  let spentMs = 0
-  const copyOrder = files
-    .filter((file) => (file.kind ?? 'file') === 'file')
-    .sort((a, b) => Number(readAtStart(b.path)) - Number(readAtStart(a.path)) || a.size - b.size)
-  for (const file of copyOrder) {
-    const costMs = restoreCostMs(file)
-    if (spentMs + costMs > budgetMs) cold.push(file)
-    else spentMs += costMs
-  }
-  return cold
 }
 
 /**
@@ -942,12 +908,17 @@ export class AgentDurableObject extends DurableObject<Env> {
   private async restoreFileByFile(): Promise<void> {
     // The container lists the saved files: this object waits on only 6 R2 requests at a time (a
     // Cloudflare limit), while the container's run side by side.
-    const listing = await this.containerFetch(new Request('http://container/list', { method: 'POST' }), WORKSPACE_SERVER_PORT)
+    const budget = restoreBudgetMs(this.env.RESTORE_BUDGET_MS)
+    const listing = await this.containerFetch(new Request('http://container/list', {
+      method: 'POST', headers: { 'x-restore-budget-ms': String(budget) },
+    }), WORKSPACE_SERVER_PORT)
+    // New containers restore the listing in place. Older snapshots return it for this object to plan.
+    if (listing.status === 204) return
     if (!listing.ok) throw new Error(`Workspace listing failed: ${await listing.text()}`)
     const files = await this.workspace.list((await listing.json()) as ListedObject[])
     if (files.length === 0) return
     // The files the container will keep only in R2, and read there when the agent uses them.
-    const cold = coldFiles(files, restoreBudgetMs(this.env.RESTORE_BUDGET_MS))
+    const cold = coldFiles(files, budget)
     const response = await this.containerFetch(new Request('http://container/restore', { method: 'POST', body: JSON.stringify({ files, cold: cold.map((file) => file.path) }) }), WORKSPACE_SERVER_PORT)
     if (!response.ok) throw new Error(`Workspace restore failed: ${await response.text()}`)
   }

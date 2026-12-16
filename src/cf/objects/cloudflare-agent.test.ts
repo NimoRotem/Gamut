@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
-import { inactivityTimeoutMs, AgentDurableObject, bridgeWebSocket, coldFiles, restoreBudgetMs, serveWorkspaceRequest } from './cloudflare-agent'
+import { inactivityTimeoutMs, AgentDurableObject, bridgeWebSocket, restoreBudgetMs, serveWorkspaceRequest } from './cloudflare-agent'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
 import { heldObjectActor, objectActor } from './object-actors'
 import { SavedWorkspace, linkTarget, type ListedObject } from '../lib/saved-workspace'
@@ -10,6 +10,7 @@ import { captureException } from '@shared/lib/error-reporting'
 import { describeFileOpsContract } from '@shared/lib/agent-actor/testing/file-ops-contract'
 import { createCloudflareFileOps } from '../cloudflare-file-ops'
 import { sleepingStoreOn } from '../cloudflare-container-control'
+import { coldFiles } from '../container/workspace-restore.mjs'
 import { memoryR2Bucket } from '../testing/memory-r2-bucket'
 
 vi.mock('@shared/lib/error-reporting', () => ({ captureException: vi.fn() }))
@@ -1150,6 +1151,20 @@ describe('AgentDurableObject writing a file while its agent sleeps', () => {
     expect(await agent.object.appendToFile('reports/q3.md/log.txt', bytes('Q3'))).toBe('not-a-directory')
 
     expect(agent.r2.saved()).toEqual(['reports/q3.md'])
+  })
+
+  it('lets the container restore in place without returning the full listing', async () => {
+    const agent = runningAgent(false)
+    const requests: Request[] = []
+    Object.assign(agent.object, { containerFetch: async (req: Request) => {
+      requests.push(req)
+      return new Response(null, { status: 204 })
+    } })
+
+    await (agent.object as unknown as { restoreWorkspace(): Promise<void> }).restoreWorkspace()
+
+    expect(requests).toHaveLength(1)
+    expect(requests[0].headers.get('x-restore-budget-ms')).toBe('2000')
   })
 
   it('restores each entry as it was saved: a file with its mode and time, a folder, a link with its target, each with its version', async () => {
