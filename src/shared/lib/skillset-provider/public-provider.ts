@@ -1,6 +1,7 @@
 import path from 'path'
 import fs from 'fs'
 import pLimit from 'p-limit'
+import { PublicSkillsetCacheMetaSchema } from '@shared/lib/types/skillset-schema'
 import { ensureDirectory } from '@shared/lib/utils/file-storage'
 import { openZipFromBuffer, detectZipPrefix, ZipExtractionSizeError } from '@shared/lib/utils/zip'
 import { validateSafeCloneUrl } from '@shared/lib/utils/url-safety'
@@ -16,6 +17,17 @@ import {
 } from './base-skillset-provider'
 
 const CACHE_META_FILENAME = '.skillset-cache-meta.json'
+
+// The cache is keyed by ID. A previous configuration can have used that ID
+// for a different URL, and a failed refresh leaves the old archive in place.
+export async function publicCacheMatchesSource(cacheDir: string, url: string): Promise<boolean> {
+  try {
+    const data = await fs.promises.readFile(path.join(cacheDir, CACHE_META_FILENAME), 'utf8')
+    return PublicSkillsetCacheMetaSchema.parse(JSON.parse(data)).sourceUrl === url
+  } catch {
+    return false
+  }
+}
 
 export class PublicSkillsetProvider extends BaseSkillsetProvider {
   readonly id = 'public' as const
@@ -166,11 +178,11 @@ export async function extractZipToDir(
 async function writeCacheMeta(destDir: string, originalUrl: string): Promise<void> {
   await fs.promises.writeFile(
     path.join(destDir, CACHE_META_FILENAME),
-    JSON.stringify({
+    JSON.stringify(PublicSkillsetCacheMetaSchema.parse({
       provider: 'public',
       cachedAt: new Date().toISOString(),
       sourceUrl: originalUrl,
-    }, null, 2),
+    }), null, 2),
     'utf-8',
   )
 }

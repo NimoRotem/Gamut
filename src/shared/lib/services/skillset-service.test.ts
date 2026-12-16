@@ -180,6 +180,7 @@ import {
 import { closeAppState, initializeLocalAppState } from '@shared/lib/app-state'
 import { createZipBuffer, openZipFromBuffer } from '@shared/lib/utils/zip'
 import { getSettings } from '@shared/lib/config/settings'
+import { DEFAULT_PUBLIC_SKILLSET } from '@shared/lib/skillset-provider/default-public-skillset'
 
 // ============================================================================
 // Test Suite
@@ -1275,6 +1276,34 @@ Instructions here`
       return fetch
     }
 
+    it('only discovers and installs a Community package cached from the configured URL', async () => {
+      const config = DEFAULT_PUBLIC_SKILLSET
+      const skill = { name: 'clean-import', path: 'skills/clean-import/SKILL.md', description: 'Clean CSV', version: '1.0.0' }
+      await serveArchive({
+        'index.json': JSON.stringify(buildIndex({ skills: [skill] })),
+        [skill.path]: '# Clean import',
+        'skills/clean-import/scripts/clean.py': 'print("clean")',
+      })
+      const cache = await ensureSkillsetCached({ skillsetId: config.id, skillsetUrl: config.url, provider: config.provider })
+      const other = { ...config, url: 'https://github.com/other/library' }
+      expect(await getDiscoverableSkills('new-agent', [other])).toEqual([])
+      expect(await installDiscoverableSkill('new-agent', [other], other.id, skill.path)).toBeNull()
+
+      const [match] = await getDiscoverableSkills('new-agent', [config])
+      expect(match).toMatchObject({ ...skill, skillsetId: config.id, skillsetName: 'Gamut Community' })
+      // A refresh can replace the cache between finding a result and asking to install it.
+      const marker = path.join(cache, '.skillset-cache-meta.json')
+      const original = await fs.promises.readFile(marker, 'utf8')
+      await fs.promises.writeFile(marker, 'invalid')
+      expect(await installDiscoverableSkill('new-agent', [config], match.skillsetId, match.path)).toBeNull()
+      await fs.promises.writeFile(marker, original)
+      const installed = await installDiscoverableSkill('new-agent', [config], match.skillsetId, match.path)
+      expect(installed?.directory).toBe('clean-import')
+      const helper = path.join(testDir, 'agents/new-agent/workspace/.claude/skills/clean-import/scripts/clean.py')
+      expect(await fs.promises.readFile(helper, 'utf8')).toBe('print("clean")')
+      expect(await getDiscoverableSkills('new-agent', [config])).toEqual([])
+    })
+
     it('rejects a refreshed archive without an index instead of restoring old files', async () => {
       await serveArchive({
         'index.json': JSON.stringify(buildIndex()),
@@ -1743,7 +1772,7 @@ Instructions here`
   })
 
   // ============================================================================
-  // Install a team skill on an agent's request
+  // Install a discoverable skill on an agent's request
   // ============================================================================
 
   describe('installDiscoverableSkill', () => {

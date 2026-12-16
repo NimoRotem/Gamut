@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
+import { DEFAULT_PUBLIC_SKILLSET } from '@shared/lib/skillset-provider/default-public-skillset'
 import type { DiscoverableSkill, SkillsetConfig } from '@shared/lib/types/skillset'
 
 vi.mock('@shared/lib/proxy/token-store', () => ({
@@ -78,6 +79,8 @@ describe('authentication', () => {
   it('refuses search and install without a valid agent token', async () => {
     for (const [path, body] of [
       ['/search', {}],
+      ['/search', { source: 'community' }],
+      ['/install', { skillsetId: DEFAULT_PUBLIC_SKILLSET.id, skillPath: 'skills/demo/SKILL.md' }],
       ['/install', { skillsetId: teamSkillset.id, skillPath: 'skills/a/SKILL.md' }],
     ] as const) {
       expect((await call(path, body, null)).status).toBe(401)
@@ -105,7 +108,7 @@ describe('POST /search', () => {
 })
 
 describe('POST /install', () => {
-  it('installs from team skillsets only and logs an agent audit event', async () => {
+  it('installs from the team library and logs an agent audit event', async () => {
     mockInstallDiscoverableSkill.mockResolvedValue({ name: 'Invoice Parser', directory: 'invoice-parser' })
 
     const res = await call('/install', { skillsetId: teamSkillset.id, skillPath: 'skills/invoice-parser/SKILL.md' })
@@ -126,5 +129,68 @@ describe('POST /install', () => {
 
     expect(res.status).toBe(404)
     expect(mockLogAuditEvent).not.toHaveBeenCalled()
+  })
+})
+
+describe('Gamut Community fallback', () => {
+  const community = DEFAULT_PUBLIC_SKILLSET
+  const demo = { ...makeSkill(0), name: 'record-demo', skillsetId: community.id, skillsetName: community.name, path: 'skills/record-demo/SKILL.md' }
+  const install = { skillsetId: community.id, skillPath: demo.path }
+
+  it('keeps team search first and only pulls Community on request', async () => {
+    mockGetSettings.mockResolvedValue({ skillsets: [community, teamSkillset, githubSkillset] })
+    mockGetDiscoverableSkills.mockResolvedValue([makeSkill(0)])
+    const response = await call('/search', { query: 'task' })
+    expect(await response.json()).toEqual({ skills: [makeSkill(0)], total: 1 })
+    expect(mockPullSkillsets).toHaveBeenCalledTimes(1)
+    expect(mockPullSkillsets).toHaveBeenCalledWith([teamSkillset], expect.anything())
+    expect(mockGetDiscoverableSkills).toHaveBeenCalledWith('agent-a', [teamSkillset])
+  })
+
+  it('finds and installs a first-party match without a team library', async () => {
+    mockGetSettings.mockResolvedValue({ skillsets: [githubSkillset, community] })
+    mockGetDiscoverableSkills.mockResolvedValue([demo])
+    const res = await call('/search', { source: 'community', query: 'record' })
+    expect(await res.json()).toEqual({ skills: [demo], total: 1 })
+    expect(mockPullSkillsets).toHaveBeenCalledWith([community], { maxAgeMs: 15 * 60_000 })
+    expect(mockGetDiscoverableSkills).toHaveBeenCalledWith('agent-a', [community])
+
+    mockInstallDiscoverableSkill.mockResolvedValue({ name: demo.name, directory: demo.name })
+    expect((await call('/install', { ...install, agentSlug: 'another-agent' })).status).toBe(200)
+    expect(mockInstallDiscoverableSkill).toHaveBeenCalledWith('agent-a', [community], community.id, demo.path)
+    expect(mockLogAuditEvent).toHaveBeenCalledWith(expect.objectContaining({
+      details: expect.objectContaining({ skillsetId: community.id, agentSlug: 'agent-a' }),
+    }))
+  })
+
+  it.each([
+    { reason: 'removed', skillsets: [] },
+    { reason: 'another ID', skillsets: [{ ...community, id: 'another-library' }] },
+    { reason: 'another repository', skillsets: [{ ...community, url: githubSkillset.url }] },
+    { reason: 'another provider', skillsets: [{ ...community, provider: 'github' }] },
+    { reason: 'missing provider', skillsets: [{ ...community, provider: undefined }] },
+    { reason: 'same display name', skillsets: [{ ...githubSkillset, provider: 'public', name: community.name }] },
+  ])('checks configuration again at install time ($reason)', async ({ skillsets }) => {
+    mockGetSettings.mockResolvedValueOnce({ skillsets: [community] })
+    mockGetDiscoverableSkills.mockResolvedValueOnce([demo])
+    await call('/search', { source: 'community', query: 'record' })
+
+    mockGetSettings.mockResolvedValue({ skillsets })
+    expect((await call('/install', install)).status).toBe(404)
+    expect(mockInstallDiscoverableSkill).not.toHaveBeenCalled()
+    expect(mockLogAuditEvent).not.toHaveBeenCalled()
+    await call('/search', { source: 'community' })
+    expect(mockPullSkillsets).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['', '../outside/SKILL.md', '/absolute/SKILL.md'])('rejects invalid install path %j', async (skillPath) => {
+    mockGetSettings.mockResolvedValue({ skillsets: [community] })
+    expect((await call('/install', { ...install, skillPath })).status).toBe(400)
+    expect(mockInstallDiscoverableSkill).not.toHaveBeenCalled()
+  })
+
+  it('rejects arbitrary search sources', async () => {
+    expect((await call('/search', { source: 'github' })).status).toBe(400)
+    expect(mockPullSkillsets).not.toHaveBeenCalled()
   })
 })

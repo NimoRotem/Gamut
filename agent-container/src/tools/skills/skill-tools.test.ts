@@ -90,6 +90,33 @@ it('reports why the host refused an install', async () => {
 
   expect(await run(installTeamSkillTool, { skillset_id: 'gone', skill_path: 'skills/gone/SKILL.md' })).toMatchObject({
     isError: true,
-    content: [{ text: 'Failed to install team skill: No such skill to install' }],
+    content: [{ text: 'Failed to install skill: No such skill to install' }],
   })
+})
+
+it('suggests Community after a team miss and sends an explicit fallback query', async () => {
+  const fetch = stubHost(() => Response.json({ skills: [], total: 0 }))
+  const first = await run(searchTeamSkillsTool, { query: 'record demo' })
+  expect(first.content[0].text).toContain('source="community"')
+  expect(sentBody(fetch)).toEqual({ query: 'record demo' })
+
+  const fallback = stubHost(() => Response.json({ skills: [], total: 0 }))
+  const last = await run(searchTeamSkillsTool, { source: 'community', query: 'record demo' })
+  expect(sentBody(fallback)).toEqual({ source: 'community', query: 'record demo' })
+  expect(last.content[0].text).toContain('Gamut Community')
+  expect(last.content[0].text).not.toContain('If no team skill fits')
+})
+
+it('keeps a no-query retry scoped to Community after a keyword miss', async () => {
+  stubHost(() => Response.json({ skills: [], total: 0 }))
+  const result = await run(searchTeamSkillsTool, { source: 'community', query: 'spreadsheet' })
+  expect(result.content[0].text).toContain('source="community"')
+  expect(result.content[0].text).toContain('no query')
+})
+
+it('reports required approval without retrying the install', async () => {
+  const fetch = stubHost(() => Response.json({ error: 'Approval required' }, { status: 403 }))
+  const result = await run(installTeamSkillTool, { skillset_id: 'community', skill_path: 'skills/demo/SKILL.md' })
+  expect(result).toMatchObject({ isError: true, content: [{ text: 'Failed to install skill: Approval required' }] })
+  expect(fetch).toHaveBeenCalledTimes(1)
 })

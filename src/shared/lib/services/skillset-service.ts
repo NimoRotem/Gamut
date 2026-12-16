@@ -47,6 +47,7 @@ import type {
 } from '@shared/lib/types/skillset'
 import { InstalledSkillMetadataSchema, parseSkillsetIndex } from '@shared/lib/types/skillset-schema'
 import { getSkillsetProvider } from '@shared/lib/skillset-provider'
+import { publicCacheMatchesSource } from '@shared/lib/skillset-provider/public-provider'
 import { captureException } from '@shared/lib/error-reporting'
 import { pruneInstalledSkillIfInvalid, readSkillsetAuthScreen } from './skillset-reconcile'
 import type { SkillsetAuthContext } from '@shared/lib/skillset-provider/base-skillset-provider'
@@ -1615,6 +1616,7 @@ export async function getDiscoverableSkills(
     const ssRef = toSkillsetRefFromConfig(ss)
     const index = await getSkillsetIndex(ssRef)
     if (!index) continue
+    if (ss.provider === 'public' && !await publicCacheMatchesSource(getSkillsetRepoDirForRef(ssRef), ss.url)) continue
 
     for (const skill of index.skills) {
       const dirName = skillPathToDirName(skill.path)
