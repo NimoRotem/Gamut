@@ -17,6 +17,7 @@ import { eq } from 'drizzle-orm'
 import { db } from '@shared/lib/db'
 import { connectedAccounts, remoteMcpServers, userSettings, type ConnectedAccount } from '@shared/lib/db/schema'
 import { getAccountProviderByName } from '@shared/lib/account-providers'
+import { captureException } from '@shared/lib/error-reporting'
 import { attribution, runWithAttribution } from '@shared/lib/platform-attribution'
 import { auditRuleChange, rulesAboutToBeRemoved } from '@shared/lib/proxy/rules/audit-events'
 import type { RuleView } from '@shared/lib/proxy/rules/store'
@@ -87,7 +88,8 @@ async function revokeRemotely(account: ConnectedAccount, memberId: string | null
     await runWithAttribution(memberId ? await attribution.fromMemberId(memberId) : null, () =>
       getAccountProviderByName(account.providerName).deleteConnection(account.providerConnectionId, account.toolkitSlug))
   } catch (error) {
-    console.warn(`[user-removal] Failed to revoke the ${account.providerName} connection of account ${account.id}:`, error)
+    console.warn(`[user-removal] Failed to delete connection ${account.id} at its provider:`, error)
+    captureException(error, { tags: { component: 'user-removal', operation: 'revoke-connection' }, extra: { accountId: account.id, providerName: account.providerName } })
   }
 }
 

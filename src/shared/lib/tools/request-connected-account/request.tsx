@@ -48,6 +48,8 @@ import { useOAuthReconnect } from '@renderer/hooks/use-oauth-reconnect'
 import { useLoginWindow } from '@renderer/hooks/use-login-window'
 import { LoginButton, RowReconnectButton, type RowReconnect } from '@renderer/components/connections/login-button'
 import { useAnalyticsTracking } from '@renderer/context/analytics-context'
+import { AgentRuntimeErrorView } from '@shared/lib/agent-runtime-errors/agent-runtime-error-view'
+import { resolveAgentRuntimeErrorPreview } from '@shared/lib/agent-runtime-errors/previews'
 
 interface ConnectedAccountRequestItemProps {
   toolUseId: string
@@ -475,6 +477,7 @@ export function ConnectedAccountRequestItem({
                 }}
                 onDelete={() => {
                   setDeleteError(null)
+                  deleteAccount.reset()
                   setDeletingAccountId(account.id)
                 }}
                 reconnect={account.status !== 'active'
@@ -611,7 +614,9 @@ export function ConnectedAccountRequestItem({
               every agent using it. This action cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          {deleteError && (
+          {resolveAgentRuntimeErrorPreview(deleteAccount.error) ? (
+            <div role="alert"><AgentRuntimeErrorView error={deleteAccount.error} /></div>
+          ) : deleteError && (
             <p className="text-xs text-destructive" role="alert">{deleteError}</p>
           )}
           <AlertDialogFooter>

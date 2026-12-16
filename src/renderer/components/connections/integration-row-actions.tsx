@@ -38,6 +38,8 @@ import { useLoginWindow } from '@renderer/hooks/use-login-window'
 import { useQueryClient } from '@tanstack/react-query'
 import { LoginButton } from './login-button'
 import { getProvider } from '@shared/lib/account-providers/service-catalog'
+import { AgentRuntimeErrorView } from '@shared/lib/agent-runtime-errors/agent-runtime-error-view'
+import { resolveAgentRuntimeErrorPreview } from '@shared/lib/agent-runtime-errors/previews'
 
 export interface IntegrationRowActionsProps {
   type: 'oauth' | 'mcp'
@@ -117,6 +119,7 @@ export function IntegrationRowActions({ type, id, name, toolkit, mcpTools, accou
 
   const openDelete = () => {
     setActionError(null)
+    deleteAccount.reset()
     setDeleteOpen(true)
   }
 
@@ -388,7 +391,9 @@ export function IntegrationRowActions({ type, id, name, toolkit, mcpTools, accou
               This action cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          {actionError && (
+          {resolveAgentRuntimeErrorPreview(deleteAccount.error) ? (
+            <div role="alert"><AgentRuntimeErrorView error={deleteAccount.error} /></div>
+          ) : actionError && (
             <p className="text-xs text-destructive" role="alert">{actionError}</p>
           )}
           <AlertDialogFooter>

@@ -44,6 +44,7 @@ vi.mock('@renderer/hooks/use-connected-accounts', () => ({
   })),
   useDeleteConnectedAccount: vi.fn(() => ({
     mutateAsync: vi.fn(),
+    reset: vi.fn(),
     isPending: false,
   })),
 }))
@@ -609,6 +610,7 @@ describe('ConnectedAccountRequestItem', () => {
     const deleteMutate = vi.fn().mockResolvedValue(undefined)
     vi.mocked(useDeleteConnectedAccount).mockReturnValue({
       mutateAsync: deleteMutate,
+      reset: vi.fn(),
       isPending: false,
     } as any)
 
@@ -633,6 +635,7 @@ describe('ConnectedAccountRequestItem', () => {
     const deleteMutate = vi.fn().mockResolvedValue(undefined)
     vi.mocked(useDeleteConnectedAccount).mockReturnValue({
       mutateAsync: deleteMutate,
+      reset: vi.fn(),
       isPending: false,
     } as any)
 

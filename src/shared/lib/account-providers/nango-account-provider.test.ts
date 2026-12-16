@@ -126,6 +126,18 @@ describe('NangoAccountProvider token fetches', () => {
   })
 })
 
+describe('NangoAccountProvider deletes', () => {
+  it('treats a connection Nango no longer has as deleted, and fails on other errors', async () => {
+    const provider = new NangoAccountProvider()
+
+    fetchMock.mockImplementationOnce(async () => new Response('not found', { status: 404 }))
+    await expect(provider.deleteConnection('conn', 'github')).resolves.toBeUndefined()
+
+    fetchMock.mockImplementationOnce(async () => new Response('bad request', { status: 400 }))
+    await expect(provider.deleteConnection('conn', 'github')).rejects.toThrow()
+  })
+})
+
 describe('NangoAccountProvider across a key change', () => {
   it('never caches a token fetched under the previous key once the new key was seen', async () => {
     const isTokenFetch = (url: unknown) => String(url).startsWith('https://api.nango.dev/connections/conn?')
