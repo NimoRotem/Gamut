@@ -25,7 +25,7 @@ async function availableMountName(slug: string, base: string, volumeId?: string)
   const reserved = globals.filter(mount => mount.volumeId !== volumeId).map(mount => mount.name)
   const candidate = sql`case when n = 1 then ${inheritedName} else ${inheritedName} || '-' || n end`
   const unreserved = reserved.length > 0
-    ? sql`${candidate} not in (${sql.join(reserved.map(name => sql`${name}`), sql`, `)})`
+    ? sql`${candidate} not in (select value from json_each(${JSON.stringify(reserved)}))`
     : sql`1`
   // N occupied names need at most N+1 candidates, counting globals too.
   return sql<string>`(with recursive candidates(n) as (

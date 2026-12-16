@@ -19,6 +19,7 @@
  */
 import { getTableColumns, is, sql, SQL, type SQLWrapper } from 'drizzle-orm'
 import type { SQLiteTable } from 'drizzle-orm/sqlite-core'
+import { maxBoundParameters } from './bound-parameters'
 import { db } from './index'
 
 /** A drizzle insert, update or delete builder: anything that can `run()`. */
@@ -42,6 +43,24 @@ export async function batch(statements: readonly BatchStatement[]): Promise<unkn
   if (typeof handle.batch === 'function') return handle.batch(statements)
   // better-sqlite3: one connection, one synchronous transaction.
   return handle.transaction(() => statements.map((statement) => statement.run()))
+}
+
+/** Keep one logical insert atomic even when its rows need several statements. */
+export async function insertInBatches<T>(
+  rows: T[],
+  parametersPerRow: number,
+  insert: (rows: T[]) => BatchStatement & PromiseLike<unknown>,
+): Promise<void> {
+  if (!rows.length) return
+  const size = Math.floor(maxBoundParameters() / parametersPerRow)
+  if (!Number.isSafeInteger(size) || size < 1) throw new Error('Invalid insert batch size')
+  if (rows.length <= size) {
+    await insert(rows)
+    return
+  }
+  const statements: BatchStatement[] = []
+  for (let i = 0; i < rows.length; i += size) statements.push(insert(rows.slice(i, i + size)))
+  await batch(statements)
 }
 
 /**
