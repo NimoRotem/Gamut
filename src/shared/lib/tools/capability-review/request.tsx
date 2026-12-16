@@ -111,7 +111,8 @@ export function CapabilityReviewRequestItem({
       setStatus('pending')
       return
     }
-    await submit({ scope: 'session' }, 'approved')
+    // alwaysForAgent only labels the analytics event: the grant is still the session's.
+    await submit({ scope: 'session', alwaysForAgent: true }, 'approved')
   }
   const handleBlock = (reason?: string) => submit({ decline: true, declineReason: reason }, 'blocked')
 

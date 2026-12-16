@@ -63,7 +63,7 @@ describe('CapabilityReviewRequestItem', () => {
     await waitFor(() => expect(onComplete).toHaveBeenCalled())
     expect(vi.mocked(apiFetch).mock.calls).toEqual([
       ['/api/agents/helper/capabilities', expect.objectContaining({ method: 'PUT', body: JSON.stringify({ workflows: 'allow' }) })],
-      ['/api/agents/helper/sessions/s1/capability-review', expect.objectContaining({ body: JSON.stringify({ toolUseId: 'wf-1', capability: 'workflows', scope: 'session' }) })],
+      ['/api/agents/helper/sessions/s1/capability-review', expect.objectContaining({ body: JSON.stringify({ toolUseId: 'wf-1', capability: 'workflows', scope: 'session', alwaysForAgent: true }) })],
     ])
   })
 

@@ -3899,7 +3899,9 @@ agents.post('/:id/sessions/:sessionId/answer-question', AgentUser(), async (c) =
 // POST /api/agents/:id/sessions/:sessionId/capability-review - Approve or block a
 // subagent/workflow launch paused by a 'review' policy. Approve resolves the
 // container's pending input ({ scope: 'once' | 'session' }); block rejects it
-// (the reason becomes the deny message the model adapts to).
+// (the reason becomes the deny message the model adapts to). `alwaysForAgent`
+// marks a session approval that followed saving the agent's policy to allow:
+// it changes only the analytics event's scope ('agent').
 agents.post('/:id/sessions/:sessionId/capability-review', AgentUser(), async (c) => {
   try {
     const sessionId = c.req.param('sessionId')
@@ -3970,7 +3972,12 @@ agents.post('/:id/sessions/:sessionId/capability-review', AgentUser(), async (c)
     }
     await getResolvedAgent(c).inputs.completeCapabilityReview(sessionId, toolUseId, 'answered')
 
-    trackServerEvent('capability_launch_approved', { capability, scope })
+    // 'agent': the card's "Always allow for this agent". After it the agent
+    // stops producing review cards, so approvals fall without a policy change.
+    trackServerEvent('capability_launch_approved', {
+      capability,
+      scope: scope === 'session' && body.alwaysForAgent === true ? 'agent' : scope,
+    })
     return c.json({ success: true })
   } catch (error) {
     console.error('Failed to handle capability review:', error)
