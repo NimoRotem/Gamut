@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createTestDatabase, type TestDatabase } from '@shared/lib/db/testing/create-test-database'
 import { agentAcl, agents, user } from '@shared/lib/db/schema'
+import { listAgentMembersByAgent } from './agent-members-service'
 import { changeAgentShare, listAgentShares } from './agent-sharing-service'
 import { deleteTargetGrant, evaluate, getPolicy, setPolicy } from './x-agent-policy-service'
 
@@ -9,6 +10,27 @@ let handle: TestDatabase
 vi.mock('@shared/lib/db', () => ({ get db() { return handle.db } }))
 beforeEach(async () => { handle = await createTestDatabase() })
 afterEach(async () => { await handle.close() })
+
+it('keeps member and share lookups within the D1 parameter limit for 180 agents', async () => {
+  const slugs = Array.from({ length: 180 }, (_, index) => `agent-${index}`)
+  const createdAt = new Date()
+  await handle.db.insert(agents).values({ slug: 'caller', name: 'Caller', createdAt }).run()
+  await handle.db.insert(user).values({ id: 'viewer', name: 'Viewer', email: 'viewer@example.test' }).run()
+  await handle.db.insert(agentAcl).values({ id: 'grant', userId: 'viewer', agentSlug: 'caller', role: 'owner', createdAt }).run()
+  await setPolicy('caller', 'invoke', 'agent-179', 'allow')
+
+  const { session } = handle.db as unknown as { session: { prepareQuery(query: { params: unknown[] }): unknown } }
+  const prepare = vi.spyOn(session, 'prepareQuery')
+  try {
+    const members = await listAgentMembersByAgent([...slugs, 'caller'])
+    const shares = await listAgentShares(slugs, 'viewer')
+    expect(members.caller.map(member => member.id)).toEqual(['viewer'])
+    expect(shares['agent-179'].direct.map(agent => agent.slug)).toEqual(['caller'])
+    for (const [query] of prepare.mock.calls) expect(query.params.length).toBeLessThanOrEqual(100)
+  } finally {
+    prepare.mockRestore()
+  }
+})
 
 it('counts visible direct grants and resolves inherited access only for the open roster', async () => {
   const now = new Date()
