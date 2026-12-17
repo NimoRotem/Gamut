@@ -1,6 +1,7 @@
 import path from 'path'
 import fs from 'fs'
 import pLimit from 'p-limit'
+import { PublicSkillsetCacheMetaSchema } from '@shared/lib/types/skillset-schema'
 import { ensureDirectory } from '@shared/lib/utils/file-storage'
 import { openZipFromBuffer, detectZipPrefix, ZipExtractionSizeError } from '@shared/lib/utils/zip'
 import { validateSafeCloneUrl } from '@shared/lib/utils/url-safety'
@@ -28,10 +29,19 @@ export class PublicSkillsetProvider extends BaseSkillsetProvider {
     return { badgeLabel: 'Public', showUrl: true }
   }
 
-  override async isCacheReady(cacheDir: string): Promise<boolean> {
+  override async isCacheReady(cacheDir: string, skillsetUrl?: string): Promise<boolean> {
+    const marker = path.join(cacheDir, CACHE_META_FILENAME)
     try {
-      await fs.promises.access(path.join(cacheDir, CACHE_META_FILENAME))
-      return true
+      if (skillsetUrl === undefined) {
+        await fs.promises.access(marker)
+        return true
+      }
+      // A failed refresh can leave a previous repository under the same cache ID.
+      // Compare the archive each URL fetches so aliases like repo.git still match.
+      const data = await fs.promises.readFile(marker, 'utf8')
+      const { sourceUrl } = PublicSkillsetCacheMetaSchema.parse(JSON.parse(data))
+      if (sourceUrl === skillsetUrl) return true
+      return buildArchiveUrl(sourceUrl).toLowerCase() === buildArchiveUrl(skillsetUrl).toLowerCase()
     } catch {
       return false
     }
@@ -76,7 +86,7 @@ function buildArchiveUrl(repoUrl: string): string {
   if (parsed.hostname !== 'github.com') {
     throw new Error(`Only github.com URLs are supported for public skillsets: ${repoUrl}`)
   }
-  const parts = parsed.pathname.replace(/^\//, '').replace(/\.git$/, '').split('/')
+  const parts = parsed.pathname.replace(/^\//, '').replace(/\/+$/, '').replace(/\.git$/i, '').split('/')
   if (parts.length < 2) {
     throw new Error('Invalid GitHub URL: expected https://github.com/{owner}/{repo}')
   }
@@ -166,11 +176,11 @@ export async function extractZipToDir(
 async function writeCacheMeta(destDir: string, originalUrl: string): Promise<void> {
   await fs.promises.writeFile(
     path.join(destDir, CACHE_META_FILENAME),
-    JSON.stringify({
+    JSON.stringify(PublicSkillsetCacheMetaSchema.parse({
       provider: 'public',
       cachedAt: new Date().toISOString(),
       sourceUrl: originalUrl,
-    }, null, 2),
+    }), null, 2),
     'utf-8',
   )
 }

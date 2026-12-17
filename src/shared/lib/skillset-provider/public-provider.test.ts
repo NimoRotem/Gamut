@@ -174,11 +174,11 @@ describe('PublicSkillsetProvider.populateCache', () => {
     expect(meta.cachedAt).toBeTruthy()
   })
 
-  it('handles .git suffix in URL', async () => {
+  it.each(['.git', '.git/'])('handles %s suffix in URL', async (suffix) => {
     const destDir = path.join(tmpDir, 'cache')
     mockFetchResponse(await buildTestZip({ 'index.json': '{}' }))
 
-    await provider.populateCache(destDir, makeRef('https://github.com/Org/repo.git'))
+    await provider.populateCache(destDir, makeRef('https://github.com/Org/repo' + suffix))
 
     const fetchCall = vi.mocked(fetch).mock.calls[0]
     expect(fetchCall[0]).toBe('https://github.com/Org/repo/archive/HEAD.zip')

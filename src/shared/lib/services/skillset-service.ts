@@ -740,12 +740,12 @@ async function isGitRepo(dir: string): Promise<boolean> {
   return directoryExists(path.join(dir, '.git'))
 }
 
-export async function isCacheReady(dir: string, provider?: SkillProvider): Promise<boolean> {
+export async function isCacheReady(dir: string, provider?: SkillProvider, skillsetUrl?: string): Promise<boolean> {
   const p = getSkillsetProvider(provider)
   if (p.usesGitCache) return isGitRepo(dir)
-  if (await p.isCacheReady(dir)) return true
+  if (await p.isCacheReady(dir, skillsetUrl)) return true
   // A process that started with an empty data dir restores the stored copy (see skillset-cache-blob).
-  return (await restoreSkillsetCache(dir)) && p.isCacheReady(dir)
+  return (await restoreSkillsetCache(dir)) && p.isCacheReady(dir, skillsetUrl)
 }
 
 /**
@@ -1097,10 +1097,10 @@ async function refreshSkillsetCache(
  * Get the skillset index from local cache (no network).
  */
 export async function getSkillsetIndex(
-  ref: Pick<SkillsetRef, 'skillsetId' | 'provider' | 'providerData'>,
+  ref: Pick<SkillsetRef, 'skillsetId' | 'provider' | 'providerData'> & { skillsetUrl?: string },
 ): Promise<SkillsetIndex | null> {
   const repoDir = getSkillsetRepoDirForRef(ref)
-  if (!await isCacheReady(repoDir, ref.provider)) return null
+  if (!await isCacheReady(repoDir, ref.provider, ref.skillsetUrl)) return null
 
   try {
     return await readIndexJson(repoDir)

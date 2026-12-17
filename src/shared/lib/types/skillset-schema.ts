@@ -12,6 +12,12 @@ import { z } from 'zod'
 import { normalizeDeniedModels } from '@shared/lib/llm-provider/platform-plan-policy'
 import { agentAvatarSchema } from '@shared/lib/types/agent-avatar'
 
+export const PublicSkillsetCacheMetaSchema = z.object({
+  provider: z.literal('public'),
+  sourceUrl: z.string(),
+  cachedAt: z.string(),
+})
+
 export const SkillProviderSchema = z.enum(['github', 'platform', 'public'])
 
 /**
