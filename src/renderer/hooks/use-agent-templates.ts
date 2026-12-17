@@ -133,10 +133,24 @@ function settleHostExportStatus(queryClient: QueryClient) {
   void queryClient.invalidateQueries({ queryKey: HOST_EXPORT_STATUS_QUERY_KEY })
 }
 
+/** Length of a zip's end-of-central-directory record, the last bytes of an export (it has no comment). */
+const ZIP_END_RECORD_BYTES = 22
+
+/**
+ * Throws unless the file ends with a zip's end record. A host stopped part
+ * way (a Cloudflare Worker over its CPU limit) can end the response as if it
+ * were complete; the archive is then cut off before its end record.
+ */
+export async function assertWholeZip(blob: Blob): Promise<void> {
+  const end = new Uint8Array(await blob.slice(-ZIP_END_RECORD_BYTES).arrayBuffer())
+  const whole = end.byteLength === ZIP_END_RECORD_BYTES && end[0] === 0x50 && end[1] === 0x4b && end[2] === 0x05 && end[3] === 0x06
+  if (!whole) throw new Error('The export ended before its zip was complete')
+}
+
 /** The server can only cut a running download off, which the browser calls "network error". */
-async function saveExport(...args: Parameters<typeof downloadBlob>): Promise<void> {
+async function saveExport(res: Response, filename: string, onProgress?: (bytesReceived: number) => void): Promise<void> {
   try {
-    await downloadBlob(...args)
+    await downloadBlob(res, filename, onProgress, assertWholeZip)
   } catch (cause) {
     throw new Error('Export failed: the download stopped before it finished. Please try again.', { cause })
   }

@@ -4,6 +4,7 @@
  * file used to end the whole download with a bare "network error".
  */
 import { execFileSync } from 'child_process'
+import { randomBytes } from 'crypto'
 import * as fs from 'fs'
 import * as net from 'net'
 import * as os from 'os'
@@ -185,6 +186,23 @@ describe('names that are only unusual', () => {
     expect(files['empty']).toBe('')
     if (onPosix) expect(files[deep]).toBe('deep')
     expect(problems).toEqual([])
+  })
+})
+
+describe('a file that does not compress', () => {
+  // Deflate saves nothing on it and costs about ten times the CPU of storing it,
+  // which a Cloudflare Worker's CPU limit cut a 600 MB export off at.
+  it('is stored as it is, while text is still compressed', async () => {
+    const clip = randomBytes(256 * 1024)
+    put('media/clip.bin', clip)
+    put('notes/log.jsonl', '{"type":"assistant","text":"a line the agent wrote"}\n'.repeat(5_000))
+    const reader = await openZipFromBuffer(await run())
+    const entry = (name: string) => reader.entries.find((e) => e.fileName === name)
+    expect(entry('media/clip.bin')).toMatchObject({ uncompressedSize: clip.byteLength, compressedSize: clip.byteLength })
+    const log = entry('notes/log.jsonl')
+    expect(log?.compressedSize).toBeLessThan((log?.uncompressedSize ?? 0) / 10)
+    expect((await reader.readEntry('media/clip.bin')).equals(clip)).toBe(true)
+    reader.close()
   })
 })
 

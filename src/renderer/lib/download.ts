@@ -9,8 +9,11 @@ export async function downloadBlob(
   res: Response,
   fallbackFilename: string,
   onProgress?: (bytesReceived: number) => void,
+  /** Throws when the downloaded file is not whole; nothing is saved then. */
+  check?: (blob: Blob) => Promise<void>,
 ): Promise<void> {
   const blob = onProgress && res.body ? await readWithProgress(res, onProgress) : await res.blob()
+  await check?.(blob)
   saveBlob(blob, filenameFromContentDisposition(res.headers.get('content-disposition')) ?? fallbackFilename)
 }
 

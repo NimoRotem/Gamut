@@ -16,6 +16,7 @@ import path from 'path'
 import fs from 'fs'
 import { Readable } from 'stream'
 import { StringDecoder } from 'string_decoder'
+import { deflateRawSync } from 'zlib'
 import archiver from 'archiver'
 import pLimit from 'p-limit'
 import {
@@ -476,6 +477,20 @@ class ExportProblems {
 /** The importer refuses an archive without them, so an export that cannot read them has nothing to deliver. */
 const INSTRUCTIONS_FILES = new Set(['AGENTS.md', 'CLAUDE.md'])
 
+/** The most of a file's first bytes that are deflated to tell whether the file compresses. */
+const COMPRESS_SAMPLE_BYTES = 64 * 1024
+
+/**
+ * True when deflate saves less than a tenth of `head`, a file's first bytes:
+ * media, archives and packed data. Deflating such a file costs about ten
+ * times the CPU of storing it and saves nothing, and a Cloudflare Worker that
+ * builds the zip has a CPU limit per request.
+ */
+function compressesPoorly(head: Uint8Array): boolean {
+  const sample = head.subarray(0, COMPRESS_SAMPLE_BYTES)
+  return deflateRawSync(sample, { level: 1 }).byteLength > sample.byteLength * 0.9
+}
+
 /**
  * The name each workspace file has in the archive: its path, but with no
  * backslash. The zip format's separator is `/`, and a reader takes a `\` for
@@ -515,7 +530,7 @@ function createArchiveNames(files: FileOps): (workspacePath: string) => Promise<
 }
 
 /**
- * A workspace file as a stream that never fails. Opening it and reading its
+ * A workspace file as a stream that never fails, and its first bytes. Opening it and reading its
  * first bytes still throws, so a file that cannot be read at all is left out
  * before the archive has an entry for it. After that the entry is being
  * written and cannot be taken back: a read that fails ends the stream early
@@ -525,7 +540,7 @@ async function openExportSource(
   files: FileOps,
   workspacePath: string,
   onCutShort: (error: unknown) => void,
-): Promise<Readable> {
+): Promise<{ source: Readable; head: Uint8Array | null }> {
   const reader = (await files.read(workspacePath)).getReader()
   const nextChunk = async (): Promise<Uint8Array | null> => {
     for (;;) {
@@ -534,8 +549,9 @@ async function openExportSource(
       if (value.byteLength > 0) return value
     }
   }
-  let first: { chunk: Uint8Array | null } | null = { chunk: await nextChunk() }
-  return new Readable({
+  const head = await nextChunk()
+  let first: { chunk: Uint8Array | null } | null = { chunk: head }
+  const source = new Readable({
     read() {
       if (first) {
         const { chunk } = first
@@ -561,6 +577,7 @@ async function openExportSource(
       }, { name: 'agent-template.close-export-source' })
     },
   })
+  return { source, head }
 }
 
 // Queue files into an archiver and return it immediately so the HTTP response
@@ -677,18 +694,18 @@ function createWorkspaceZipStream(
   const add = async (workspacePath: string, entryName = workspacePath): Promise<void> => {
     await inFlightBelow(ZIP_APPEND_WINDOW)
     if (stopped || signal?.aborted) return
-    let opened: { stat: FileStat; name: string; source: Readable }
+    let opened: { stat: FileStat; name: string; source: Readable; head: Uint8Array | null }
     try {
       // Listed a moment ago; the agent may have deleted or replaced it since.
       const stat = await files.stat(workspacePath)
       if (!stat) throw new WorkspaceFileError('not-found')
       if (stat.kind !== 'file') throw new WorkspaceFileError('not-a-file')
       const name = await archiveNameOf(entryName)
-      const source = await openExportSource(files, workspacePath, (error) => {
+      const { source, head } = await openExportSource(files, workspacePath, (error) => {
         if (INSTRUCTIONS_FILES.has(workspacePath)) fail(unreadableInstructions(workspacePath, error))
         else problems.add(workspacePath, error, 'only partly included')
       })
-      opened = { stat, name, source }
+      opened = { stat, name, source, head }
     } catch (error) {
       if (INSTRUCTIONS_FILES.has(workspacePath)) {
         throw unreadableInstructions(workspacePath, error)
@@ -696,7 +713,7 @@ function createWorkspaceZipStream(
       problems.add(workspacePath, error)
       return
     }
-    const { stat, name, source } = opened
+    const { stat, name, source, head } = opened
     if (stopped || signal?.aborted) {
       source.destroy()
       return
@@ -713,6 +730,8 @@ function createWorkspaceZipStream(
       // With its mode: a script that is executable in the workspace is
       // executable where the zip is extracted.
       mode: stat.mode,
+      // A file larger than the sample: deflating a small one costs no more than sampling it.
+      store: stat.size > COMPRESS_SAMPLE_BYTES && head !== null && compressesPoorly(head),
     })
   }
 

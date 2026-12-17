@@ -24,6 +24,7 @@ vi.mock('@renderer/hooks/use-skillsets', () => ({
 import { downloadBlob } from '@renderer/lib/download'
 import {
   HOST_EXPORT_STATUS_QUERY_KEY,
+  assertWholeZip,
   useExportAgentFull,
   useHostExportStatus,
 } from './use-agent-templates'
@@ -101,5 +102,25 @@ describe('useExportAgentFull host status cache', () => {
     const { result } = renderHook(() => useExportAgentFull(), { wrapper: createWrapper() })
     act(() => { result.current.mutate({ agentSlug: 'open-slide', agentName: 'OpenSlide Studio' }) })
     await waitFor(() => expect(result.current.error?.message).toContain('the download stopped before it finished'))
+  })
+})
+
+describe('a full export cut off with a clean end', () => {
+  // An empty zip is its end record alone: "PK\x05\x06" and 18 bytes of counts and offsets.
+  const endRecord = new Uint8Array([0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0)])
+  const entryBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4, 5, 6])
+
+  it('is a whole zip only when it ends with the end record', async () => {
+    await expect(assertWholeZip(new Blob([entryBytes, endRecord]))).resolves.toBeUndefined()
+    await expect(assertWholeZip(new Blob([entryBytes]))).rejects.toThrow('ended before its zip was complete')
+    await expect(assertWholeZip(new Blob([entryBytes, endRecord.subarray(0, 12)]))).rejects.toThrow()
+  })
+
+  it('is checked before the file is saved', async () => {
+    apiFetchMock.mockResolvedValue({ ok: true, json: async () => ({ inProgress: false }) })
+    const { result } = renderHook(() => useExportAgentFull(), { wrapper: createWrapper() })
+    act(() => { result.current.mutate({ agentSlug: 'open-slide', agentName: 'OpenSlide Studio' }) })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(downloadBlob).toHaveBeenLastCalledWith(expect.anything(), 'OpenSlide Studio-full.agent', undefined, assertWholeZip)
   })
 })
