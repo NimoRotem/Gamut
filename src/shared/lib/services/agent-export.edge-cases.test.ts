@@ -37,6 +37,7 @@ vi.mock('@shared/lib/error-reporting', async (original) => ({
 }))
 
 import { createAgentFromExistingWorkspace, getAgentWithStatus } from '@shared/lib/services/agent-service'
+import { createLocalSessionStore } from '@shared/lib/agent-actor/local-session-store'
 import { agentRegistry } from '@shared/lib/agent-actor/registry'
 import { backgroundSettled } from '@shared/lib/background'
 import { exportAgentFull, exportAgentTemplate, importAgentFromTemplate, isHostExportBusy, resetHostExportLockForTests } from './agent-template-service'
@@ -59,6 +60,13 @@ const put = (name: string, content: string | Buffer = `content of ${name}`) => {
   fs.writeFileSync(file, content)
   return file
 }
+
+/**
+ * The workspace as it is, for a spy on the actor's files to fall back on. Not
+ * the actor's own method: reached through a transport, that is looked up when
+ * it is called, and would find the spy.
+ */
+const onDisk = () => createLocalSessionStore(slug).files
 
 interface Exported {
   files: Record<string, string>
@@ -263,10 +271,10 @@ describe('a workspace the agent is working in', () => {
   /** Run `change` just before the export first looks at `name`. */
   function whenReached(name: string, change: () => void) {
     const { files } = agentRegistry.get(slug)
-    const stat = files.stat.bind(files)
+    const disk = onDisk()
     vi.spyOn(files, 'stat').mockImplementation(async (file) => {
       if (file === name) change()
-      return stat(file)
+      return disk.stat(file)
     })
   }
 
@@ -288,9 +296,9 @@ describe('a workspace the agent is working in', () => {
     const growing = put('growing.log', Buffer.alloc(512 * 1024, 'a'))
     const shrinking = put('shrinking.log', Buffer.alloc(512 * 1024, 'b'))
     const { files: ops } = agentRegistry.get(slug)
-    const read = ops.read.bind(ops)
+    const disk = onDisk()
     vi.spyOn(ops, 'read').mockImplementation(async (file, range) => {
-      const stream = await read(file, range)
+      const stream = await disk.read(file, range)
       if (file === 'growing.log') fs.appendFileSync(growing, 'more')
       if (file === 'shrinking.log') fs.truncateSync(shrinking, 10)
       return stream
@@ -340,8 +348,8 @@ describe('storage that fails', () => {
   }
   function readsAs(name: string, body: () => ReadableStream<Uint8Array>) {
     const { files } = agentRegistry.get(slug)
-    const read = files.read.bind(files)
-    vi.spyOn(files, 'read').mockImplementation(async (file, range) => (file === name ? body() : read(file, range)))
+    const disk = onDisk()
+    vi.spyOn(files, 'read').mockImplementation(async (file, range) => (file === name ? body() : disk.read(file, range)))
   }
 
   it('at the first byte leaves the file out', async () => {
