@@ -45,10 +45,11 @@
   :root {
     --background: 0 0% 100%;
     /* The page under Agent Home and a session (ContentCanvas): the lightest grey a white panel on it still reads
-       against, so the composer, the drawer's card and the home cards lift off it. Dark mode keeps its page. */
+       against, so the composer, the drawer's card and the home cards lift off it. Dark takes the same small step
+       down from its panels. */
     --canvas: 0 0% 98%;
     /* A page under panels that are themselves `bg-background` (the settings cards): a step darker than them in both
-       themes. Light is the canvas; dark needs its own step, since its canvas is the background. */
+       themes, the same step as the canvas. */
     --canvas-sunken: 0 0% 98%;
     --foreground: 0 0% 3.9%;
     --card: 0 0% 100%;
@@ -107,7 +108,7 @@
 
   .dark {
     --background: 0 0% 10%;
-    --canvas: 0 0% 10%;
+    --canvas: 0 0% 8%;
     --canvas-sunken: 0 0% 8%;
     --foreground: 0 0% 98%;
     --card: 0 0% 13%;
@@ -1370,7 +1371,7 @@ p[data-picture] + p[data-picture] + p[data-picture] {
    is on top. */
 .tray-drawer-floating.file-preview-wide-overlay,
 .tray-drawer-floating.tray-drawer-fullscreen {
-  background-color: hsl(var(--background));
+  background-color: hsl(var(--canvas));
 }
 .tray-drawer-floating.file-preview-wide-overlay {
   box-shadow: -4px 0 16px rgba(0, 0, 0, 0.08);
@@ -1394,7 +1395,7 @@ p[data-picture] + p[data-picture] + p[data-picture] {
 
 @container (max-width: 767px) {
   .tray-wide-only { display: none; }
-  .tray-drawer-floating.file-preview-responsive-overlay { background-color: hsl(var(--background)); }
+  .tray-drawer-floating.file-preview-responsive-overlay { background-color: hsl(var(--canvas)); }
   .file-preview-responsive-overlay {
     position: absolute;
     inset-block: 0;
