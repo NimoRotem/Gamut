@@ -26,11 +26,11 @@
  * - It says `Gamut` with no version, where the Worker's `fetch` would name
  *   the release to a host anyone can choose.
  *
- * Not the same as on Node: a Worker's `fetch` to a name on the deployment's
- * own zone goes to that zone's origin, not through Cloudflare's front door,
- * unless the Worker has the `global_fetch_strictly_public` compatibility
- * flag. Rules that Cloudflare applies in front of that origin (Access, WAF)
- * do not apply to this request.
+ * A name on the deployment's own zone is no exception: the Worker sets the
+ * `global_fetch_strictly_public` compatibility flag (wrangler.jsonc), so that
+ * request goes through Cloudflare's front door like any other. Without the
+ * flag it would go straight to the zone's origin, past the rules in front of
+ * it (Access, WAF).
  *
  * The plugin around it adds the timeout, the body limit and the fetch budgets.
  * Like every shim here it imports nothing of the app: wrangler would bundle a

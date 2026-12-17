@@ -12,8 +12,13 @@
   "main": "../../dist/cf-worker/src/cf/index.ts",
   "build": { "command": "node src/cf/build/build-worker.mjs" },
   "compatibility_date": "2026-07-01",
-  // A Durable Object stays alive while it waits on RPC, its container or waitUntil work (default from 2026-10-01).
-  "compatibility_flags": ["nodejs_compat", "durable_object_io_tasks_prevent_eviction"],
+  // durable_object_io_tasks_prevent_eviction: a Durable Object stays alive while it waits on RPC, its container or
+  // waitUntil work (default from 2026-10-01).
+  // global_fetch_strictly_public: a fetch to a name on this Worker's own zone goes through Cloudflare's front door,
+  // like one to any other site. Without it the request goes straight to the zone's origin, past the rules in front
+  // of it (Access, WAF), and the Worker fetches URLs that people outside the workspace choose (a client's metadata
+  // document, a remote MCP server).
+  "compatibility_flags": ["nodejs_compat", "durable_object_io_tasks_prevent_eviction", "global_fetch_strictly_public"],
   "minify": true,
   // What Workers lacks, and code a Worker never runs, bundled in place of the module (build/shims/):
   // every byte of the script is loaded when an isolate starts, used or not.
