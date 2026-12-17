@@ -1123,6 +1123,14 @@ describe('deleteConnection', () => {
     mockFetch.mockResolvedValue({ ok: false, status: 404, json: async () => body })
   }
 
+  it('accepts a successful platform delete with no content', async () => {
+    mockGetEffectiveComposioApiKey.mockReturnValue(undefined)
+    mockGetPlatformAccessToken.mockReturnValue('platform-key')
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 204 }))
+
+    await expect(deleteConnection('conn-1', { revokeRequired: true })).resolves.toBeUndefined()
+  })
+
   it('treats the platform proxy\'s gone answer as deleted', async () => {
     mockGetEffectiveComposioApiKey.mockReturnValue(undefined)
     mockGetPlatformAccessToken.mockReturnValue('platform-key')
