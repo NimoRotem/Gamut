@@ -12,6 +12,7 @@
  */
 
 import { agents, type AgentReference } from '@shared/lib/agent-actor'
+import { automatedSender } from '@shared/lib/container/types'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
 import {
@@ -111,6 +112,7 @@ export async function deliverSessionWake(
       uuid: randomUUID(),
       options: { shouldQuery: true },
       cancelAwaiting: true,
+      context: { sender: automatedSender(task.id, task.name) },
     })
 
     // Side effect landed; record the slot so a crash between here and

@@ -567,6 +567,7 @@ describe('Chat integration E2E', () => {
       expect(first).toMatchObject({
         initialShouldQuery: false,
         initialMessage: '[SYSTEM] A message was sent to the user on your behalf via chat integration.\nInternal context: "Internal notes"\n\nThe report is ready.',
+        messageContext: { sender: { type: 'agent', id: 'test-agent' }, session_trigger: 'integration' },
       })
       expect(first.initialMessageUuid).toBeTruthy()
       const card = await testDb.select().from(schema.messageAuthor).where(eq(schema.messageAuthor.id, first.initialMessageUuid!)).get()
@@ -716,31 +717,25 @@ describe('Chat integration E2E', () => {
         3000,
       )
 
-      // Get the session ID that was created
-      const sessionId = MockContainerClient.createSessionCalls[0]
-      expect(sessionId).toBeDefined()
-
-      // Now simulate an outbound MCP send — call sendMessage with shouldQuery: false
-      // This is what x-agent-chat /send route does
-      const createdSessionId = (await mockContainerClient.getSession(
-        [...(mockContainerClient as any).sessions.keys()][0],
-      ))?.id
-
-      expect(createdSessionId).toBeDefined()
-
-      const callCountBefore = MockContainerClient.sendMessageCalls.length
+      const [{ sessionId }] = await listAgentIntegrationSessions(integrationId)
+      const sendMessage = vi.spyOn(mockContainerClient, 'sendMessage')
       const outgoingCountBefore = mockConnector.sentMessages.length + mockConnector.finalizedMessages.length
 
-      await mockContainerClient.sendMessage(
-        createdSessionId!,
-        '<<SYSTEM>> A message was sent to the user on your behalf: Hi from another agent',
-        undefined,
-        { shouldQuery: false },
-      )
+      await agentIntegrationManager.recordOutboundMessage((await getAgentIntegration(integrationId))!, 'chat-1', {
+        message: 'Hi from another agent',
+      })
 
-      // Should have recorded the call
-      expect(MockContainerClient.sendMessageCalls.length).toBe(callCountBefore + 1)
-      expect(MockContainerClient.sendMessageCalls.at(-1)!.content).toContain('Hi from another agent')
+      expect(sendMessage).toHaveBeenCalledTimes(1)
+      expect(sendMessage).toHaveBeenCalledWith(
+        sessionId,
+        expect.stringContaining('Hi from another agent'),
+        expect.any(String),
+        {
+          shouldQuery: false,
+          preserveRuntime: true,
+          messageContext: { sender: { type: 'agent', id: 'test-agent' }, session_trigger: expect.any(String) },
+        },
+      )
 
       // Should NOT have triggered a scenario response (no new messages from connector)
       // Give a small window to confirm nothing fires

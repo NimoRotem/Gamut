@@ -3,6 +3,7 @@ import type { UUID } from 'crypto';
 import type { EffortLevel } from '@anthropic-ai/claude-agent-sdk';
 import type { SubagentModelDefinition } from './subagent-model-catalog';
 import type { SessionWebProviders } from './session-persistence-schema';
+import type { MessageContext } from './session-context';
 
 // Normalized processing-speed tiers (slow/normal/fast). Not an SDK concept:
 // the speed is signaled upstream via the X-Superagent-Speed custom header,
@@ -82,6 +83,7 @@ export interface CreateSessionRequest extends SessionWebProviders {
   initialMessage: string; // Required: first message to send (triggers session ID generation)
   initialMessageUuid?: UUID; // Optional UUID for message author attribution
   initialShouldQuery?: false; // Persist the first message without starting a model turn
+  message_context?: unknown; // The first message's context (session-context.ts)
   model?: string; // Claude model to use for this session
   browserModel?: string; // Model for browser subagent
   dashboardBuilderModel?: string; // Model for the dashboard-builder subagent
@@ -124,9 +126,12 @@ export interface SendMessageRequest {
   model?: string; // If set and different from current session model, triggers interrupt+restart with new model
   shouldQuery?: boolean; // When false, appends to transcript without triggering an assistant turn
   isAutomated?: boolean; // Agent-originated follow-up: preserve the session's automated runtime class
+  message_context?: unknown; // Who sent it and where (session-context.ts)
   capabilityPolicies?: AgentCapabilityPolicies; // Current launch policies; a block-boundary change triggers interrupt+restart
   globalInstructions?: string; // Current org-wide guidance; a change triggers interrupt+restart (it lives in the prompt)
   webProviders?: SessionWebProviders; // Omitted by older hosts and when a follow-up preserves the running turn.
 }
 
-export type SendOptions = Omit<SendMessageRequest, 'content' | 'uuid' | 'type' | 'llmProviderId'>;
+export type SendOptions = Omit<SendMessageRequest, 'content' | 'uuid' | 'type' | 'llmProviderId' | 'message_context'> & {
+  messageContext?: MessageContext;
+};

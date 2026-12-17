@@ -13,6 +13,7 @@ import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
 import { background } from '@shared/lib/background'
 import { isBackgroundWorkInitialized, taskManager } from '@shared/lib/background-work'
 import type { SessionTurnOutcome } from '@shared/lib/container/session-turn-outcome-schema'
+import { automatedSender } from '@shared/lib/container/types'
 import { captureException } from '@shared/lib/error-reporting'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { WAKE_RETRY_WINDOW_MS } from '@shared/lib/scheduler/agent-cron-schema'
@@ -313,7 +314,15 @@ async function deliverWait(id: string, verdict: CalleeVerdict | undefined, heard
       // the row outside this claim: a wait it closed while the notice was composed sends nothing.
       const deliver = async (content: string) => {
         if (!(await sessionWaits.get(id))) return false
-        await actor.messages.deliver({ sessionId: waiter.sessionId, content, uuid: randomUUID(), options: { shouldQuery: true }, cancelAwaiting: false, keepOpenRequests: true })
+        await actor.messages.deliver({
+          sessionId: waiter.sessionId,
+          content,
+          uuid: randomUUID(),
+          options: { shouldQuery: true },
+          cancelAwaiting: false,
+          keepOpenRequests: true,
+          context: { sender: automatedSender(id) },
+        })
         return true
       }
       try {
