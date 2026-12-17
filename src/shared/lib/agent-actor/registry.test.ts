@@ -52,6 +52,7 @@ vi.mock('@shared/lib/services/session-service', () => ({
   readAgentSlashCommands: vi.fn(async () => []),
   deleteSession: vi.fn(),
   deleteSessionsBatch: vi.fn(),
+  getSessionMessagesWithCompact: vi.fn(),
 }))
 vi.mock('@shared/lib/services/session-transcript-append', () => ({
   appendInformationalEntry: vi.fn(),
@@ -522,6 +523,47 @@ describe('createAgentRegistry', () => {
         files: actor.files,
         transcript: '.claude/projects/-workspace/s1.jsonl',
       })
+    })
+
+    it('sessions.usage reads a session once for the calls that ask while its read runs', async () => {
+      const actor = createAgentRegistry(fake.deps).get('a')
+      const answers: Array<(totals: { totalCost: number; totalTokens: number; priceMissing: boolean }) => void> = []
+      fake.loadSessionUsageTotals.mockImplementation(() => new Promise((resolve) => { answers.push(resolve) }) as never)
+
+      const burst = [actor.sessions.usage('s1'), actor.sessions.usage('s1'), actor.sessions.usage('s1'), actor.sessions.usage('s2')]
+      expect(fake.loadSessionUsageTotals).toHaveBeenCalledTimes(2)
+      answers[0]({ totalCost: 1, totalTokens: 10, priceMissing: false })
+      answers[1]({ totalCost: 2, totalTokens: 20, priceMissing: false })
+      const [first, second, third, other] = await Promise.all(burst)
+      expect(first).toEqual({ totalCost: 1, totalTokens: 10, priceMissing: false })
+      expect(second).toBe(first)
+      expect(third).toBe(first)
+      expect(other).toEqual({ totalCost: 2, totalTokens: 20, priceMissing: false })
+
+      // A call after the read settled reads again.
+      const later = actor.sessions.usage('s1')
+      expect(fake.loadSessionUsageTotals).toHaveBeenCalledTimes(3)
+      answers[2]({ totalCost: 3, totalTokens: 30, priceMissing: false })
+      await expect(later).resolves.toEqual({ totalCost: 3, totalTokens: 30, priceMissing: false })
+    })
+
+    it('messages.withCompact reads a session once for the calls that ask while its read runs, failures included', async () => {
+      const actor = createAgentRegistry(fake.deps).get('a')
+      const read = vi.mocked(sessionService.getSessionMessagesWithCompact)
+      const failures: Array<(error: Error) => void> = []
+      read.mockReset().mockImplementation(() => new Promise<never>((_resolve, reject) => { failures.push(reject) }))
+
+      const burst = [actor.messages.withCompact('s1'), actor.messages.withCompact('s1')]
+      expect(read).toHaveBeenCalledTimes(1)
+      failures[0](new Error('transcript unreadable'))
+      const settled = await Promise.allSettled(burst)
+      expect(settled.map((result) => result.status)).toEqual(['rejected', 'rejected'])
+
+      // A failed read leaves no entry behind: the next call reads again.
+      read.mockResolvedValueOnce([])
+      await expect(actor.messages.withCompact('s1')).resolves.toEqual([])
+      expect(read).toHaveBeenCalledTimes(2)
+      expect(read).toHaveBeenLastCalledWith((actor as LocalAgentActor).store, 's1')
     })
 
     it('hands the live sessions this agent\'s session store, the one its own reads use', () => {

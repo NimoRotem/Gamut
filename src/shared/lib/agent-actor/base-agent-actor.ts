@@ -78,6 +78,28 @@ const subagentCapture = SubagentCapture.fromEnv()
  */
 const listingLimit = pLimit(5)
 
+/** How many different sessions one joined read holds at a time. Past it, a call reads on its own. */
+const MAX_JOINED_READS = 64
+
+/**
+ * A read of a whole session's transcript that calls for the same session join
+ * while it runs: they share its answer, so a burst of identical calls reads
+ * and parses the transcript once, in this actor's time and memory. A session
+ * leaves the map when its read settles, so a later call reads again. Callers
+ * share the answer's object and must not change it.
+ */
+function joinedRead<T>(read: (sessionId: string) => Promise<T>): (sessionId: string) => Promise<T> {
+  const running = new Map<string, Promise<T>>()
+  return (sessionId) => {
+    const joined = running.get(sessionId)
+    if (joined) return joined
+    if (running.size >= MAX_JOINED_READS) return read(sessionId)
+    const started = read(sessionId).finally(() => running.delete(sessionId))
+    running.set(sessionId, started)
+    return started
+  }
+}
+
 /**
  * An agent's actor: everything `AgentActor` does, for an agent whose
  * container and sessions this object holds. A subclass says where the agent
@@ -358,6 +380,8 @@ function createSessionOps(
 ): SessionOps {
   const client = async () => state.runtime().getClient()
   const live = state.sessions
+  const usage = joinedRead((sessionId) =>
+    loadSessionUsageTotals({ files: store.files, transcript: transcriptPath(store, sessionId) }))
   // The container's CLI process rewrites the transcript on exit, so the container drops the session before the files go.
   const release = async (sessionId: string) => {
     // Settle the calls parked on the session's own cards before the stream drops them.
@@ -438,8 +462,7 @@ function createSessionOps(
     }),
     updateMetadata: (sessionId, updates) => sessionService.updateSessionMetadata(store, sessionId, updates),
     fileRealPathWithinAgent: (sessionId) => sessionService.sessionFileRealPathWithinAgent(store, sessionId),
-    usage: (sessionId) =>
-      loadSessionUsageTotals({ files: store.files, transcript: transcriptPath(store, sessionId) }),
+    usage,
     byScheduledTask: (taskId) => sessionService.getSessionsByScheduledTask(store, taskId),
     byWebhookTrigger: (triggerId) => sessionService.getSessionsByWebhookTrigger(store, triggerId),
     forScheduledExecution: (taskId, executionAt) =>
@@ -506,6 +529,7 @@ function createMessageOps(
 ): MessageOps {
   const client = async () => state.runtime().getClient()
   const live = state.sessions
+  const withCompact = joinedRead((sessionId) => sessionService.getSessionMessagesWithCompact(store, sessionId))
   return {
     deliver: (request) => delivery.deliver(request),
     // A message held while the session recovers never reached the container.
@@ -516,7 +540,7 @@ function createMessageOps(
       return result
     },
 
-    withCompact: (sessionId) => sessionService.getSessionMessagesWithCompact(store, sessionId),
+    withCompact,
     toolHistory: (sessionId, names) =>
       readSessionToolHistory(sessionService.streamSessionMessagesWithCompact(store, sessionId), names),
     transcriptView: (sessionId, opts) =>
