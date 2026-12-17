@@ -21,6 +21,7 @@ vi.mock('@renderer/hooks/use-skillsets', () => ({
   useSkillsets: () => ({ data: [] }),
 }))
 
+import { downloadBlob } from '@renderer/lib/download'
 import {
   HOST_EXPORT_STATUS_QUERY_KEY,
   useExportAgentFull,
@@ -92,5 +93,13 @@ describe('useExportAgentFull host status cache', () => {
 
     resolveExport?.({ ok: true, json: async () => ({}) })
     await waitFor(() => expect(result.current.isPending).toBe(false))
+  })
+
+  it('says the download stopped, not "network error"', async () => {
+    apiFetchMock.mockResolvedValue({ ok: true, json: async () => ({ inProgress: false }) })
+    vi.mocked(downloadBlob).mockRejectedValueOnce(new TypeError('network error'))
+    const { result } = renderHook(() => useExportAgentFull(), { wrapper: createWrapper() })
+    act(() => { result.current.mutate({ agentSlug: 'open-slide', agentName: 'OpenSlide Studio' }) })
+    await waitFor(() => expect(result.current.error?.message).toContain('the download stopped before it finished'))
   })
 })

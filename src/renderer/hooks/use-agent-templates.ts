@@ -133,6 +133,15 @@ function settleHostExportStatus(queryClient: QueryClient) {
   void queryClient.invalidateQueries({ queryKey: HOST_EXPORT_STATUS_QUERY_KEY })
 }
 
+/** The server can only cut a running download off, which the browser calls "network error". */
+async function saveExport(...args: Parameters<typeof downloadBlob>): Promise<void> {
+  try {
+    await downloadBlob(...args)
+  } catch (cause) {
+    throw new Error('Export failed: the download stopped before it finished. Please try again.', { cause })
+  }
+}
+
 export function useExportAgentTemplate() {
   const queryClient = useQueryClient()
   const { track } = useAnalyticsTracking()
@@ -148,7 +157,7 @@ export function useExportAgentTemplate() {
         throw new Error(data.error || 'Failed to export template')
       }
 
-      await downloadBlob(res, `${agentName || agentSlug}-template${AGENT_PACKAGE_EXTENSION}`)
+      await saveExport(res, `${agentName || agentSlug}-template${AGENT_PACKAGE_EXTENSION}`)
     },
     onMutate: () => {
       markHostExportBusy(queryClient)
@@ -178,7 +187,7 @@ export function useExportAgentFull() {
         throw new Error(data.error || 'Failed to export agent')
       }
 
-      await downloadBlob(res, `${agentName || agentSlug}-full${AGENT_PACKAGE_EXTENSION}`, onProgress)
+      await saveExport(res, `${agentName || agentSlug}-full${AGENT_PACKAGE_EXTENSION}`, onProgress)
     },
     onMutate: () => {
       markHostExportBusy(queryClient)
