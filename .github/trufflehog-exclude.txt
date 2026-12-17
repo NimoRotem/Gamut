@@ -4,5 +4,6 @@
 # Test fixtures with user:pass@example-style URIs (unverified).
 ^src/shared/lib/services/platform-auth-service\.test\.ts$
 ^src/shared/lib/account-deletion/account-deletion-service\.test\.ts$
+^src/shared/lib/analytics/url-origin\.test\.ts$
 # Historical usage-data fixture: X key revoked (returns 401); history kept by decision (INC-2026-006).
 ^src/shared/lib/services/__fixtures__/usage-data/
