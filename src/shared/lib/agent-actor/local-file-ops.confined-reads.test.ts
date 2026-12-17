@@ -147,6 +147,27 @@ describe.skipIf(!supported)('LocalFileOps reads of a tampered workspace', () => 
           expect(await files.resolve('')).toBe('')
         })
 
+        it('resolves a file that was replaced between its open and the look at where it is', async () => {
+          const { calls } = (await workspaceConfinement()) as { calls: { pathOf: (fd: number) => Promise<string> } }
+          const pathOf = vi.spyOn(calls, 'pathOf')
+          try {
+            // Once first, so the workspace root is already held when the open files are counted.
+            expect(await files.resolve('real/a.txt')).toBe('real/a.txt')
+            const before = openFdCount()
+            // The first look finds the opened file without a location, as a file renamed over is.
+            pathOf.mockRejectedValueOnce(new NativeCallError('pathOf', 'ENOENT', 0))
+            expect(await files.resolve('real/a.txt')).toBe('real/a.txt')
+            expect(openFdCount()).toBe(before)
+            // Replaced on every look: reported absent, not failed, and nothing left open.
+            pathOf.mockRejectedValue(new NativeCallError('pathOf', 'ENOENT', 0))
+            expect(await files.resolve('real/a.txt')).toBeNull()
+            expect(openFdCount()).toBe(before)
+          } finally {
+            pathOf.mockRestore()
+          }
+          expect(await files.resolve('real/a.txt')).toBe('real/a.txt')
+        })
+
         it('resolves a file whose name ends in " (deleted)", the way Linux marks a removed one', async () => {
           fs.mkdirSync(path.join(space.root, 'old (deleted)'))
           fs.writeFileSync(path.join(space.root, 'old (deleted)', 'notes (deleted)'), 'still here')

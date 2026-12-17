@@ -1,0 +1,80 @@
+name: Windows workspace files
+
+# The unit tests run on Linux only (test.yml), so nothing exercised the host's
+# workspace file code on Windows, where it takes a different path from macOS
+# and Linux (docs/workspace-confinement.md, the `path` tier). This runs that
+# code's tests on a Windows runner.
+#
+# Limited to the branches that work on it for now. When the tests pass, this
+# moves into test.yml as a job on every pull request.
+on:
+  push:
+    branches:
+      - 'fyzetulyag/sup-2008-**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # GitHub's own Windows runner, as pr-build.yml uses: a few minutes of a
+  # small test set does not need the larger paid one.
+  workspace-links:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        uses: ./.github/actions/install-deps
+
+      # Recorded because both decide which links this process may create: a
+      # junction needs neither, a symbolic link needs one of them.
+      - name: Record Developer Mode and elevation
+        shell: pwsh
+        run: |
+          $developerMode = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -ErrorAction SilentlyContinue).AllowDevelopmentWithoutDevLicense
+          $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          "Developer Mode: $developerMode" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "Elevated: $elevated" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          cmd /c ver
+
+      - name: Links planted in a workspace
+        shell: bash
+        run: npx vitest run src/shared/lib/agent-actor/local-file-ops.windows-links.test.ts src/shared/lib/workspace-confinement/native-calls-windows.test.ts
+
+      - name: Unit test summary
+        if: always()
+        shell: bash
+        run: npx tsx scripts/summarize-vitest-failures.ts
+
+  # The rest of the workspace file tests, which have never run on Windows.
+  # Not required to pass yet: this shows what the baseline is.
+  workspace-files-baseline:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        uses: ./.github/actions/install-deps
+
+      - name: Workspace file tests
+        shell: bash
+        run: npx vitest run src/shared/lib/agent-actor src/shared/lib/workspace-confinement src/shared/lib/utils/workspace-upload-path.test.ts --exclude src/shared/lib/agent-actor/local-file-ops.windows-links.test.ts
+
+      - name: Unit test summary
+        if: always()
+        shell: bash
+        run: npx tsx scripts/summarize-vitest-failures.ts

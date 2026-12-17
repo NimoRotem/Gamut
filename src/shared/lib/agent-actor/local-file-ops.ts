@@ -21,10 +21,14 @@
  * replaced by a write and removed by a delete, never written or deleted
  * through; an append goes through one only when it stays inside the workspace.
  *
- * Where those calls are not available (Windows, or `confinement: 'path'`),
- * operations go by path as they always did: links are followed the way the
- * filesystem follows them, `resolve` answers where a path really leads, and
- * the `confined` option validates canonical paths and opened file handles.
+ * Where those calls are not available (Windows, or a build whose native
+ * calls did not load), operations go by path, and each one first checks
+ * where its path really leads (`leadsOutside`). The answers are the ones
+ * above. What this cannot stop is a link swapped in between the check and
+ * the operation; the `confined` option adds a check of the opened handle for
+ * the callers that reach across agents. A root opened with
+ * `confinement: 'path'` is not checked at all: it is not an agent's
+ * workspace and has its own link rule.
  *
  * Writes go through the same temp-file, fsync, rename core as every other
  * atomic write in the app: a crash never leaves a torn or empty file, a
@@ -49,6 +53,7 @@ import {
   FdFile,
   NativeCallError,
   onceMoreIfStale,
+  OPEN,
   openBeneath,
   openFolder,
   removeTree,
@@ -275,6 +280,14 @@ function nativeCode(error: unknown): string | undefined {
 }
 
 /** A confined call that found nothing: absent, a file in a directory's place, a link loop. */
+/**
+ * How many times `resolve` opens a name whose file keeps losing its location
+ * between the open and the question (see `resolveConfined`). Each look is two
+ * short calls, and three in a row landing on a replacement is a file being
+ * rewritten without pause.
+ */
+const RESOLVE_LOOKS = 3
+
 function isNativeAbsence(error: unknown): boolean {
   const code = nativeCode(error)
   return code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP'
@@ -342,6 +355,70 @@ export class LocalFileOps implements StoreFileOps {
     if (this.options.confinement === 'path') return null
     const state = await workspaceConfinement()
     return state.calls ? { tier: state.tier, calls: state.calls, shortcuts: state.shortcuts } : null
+  }
+
+  /** True when this root goes by path and each operation is to check where its path really leads first. */
+  private async checksLinksByPath(): Promise<boolean> {
+    if (this.options.confinement === 'path') return false
+    const state = await workspaceConfinement()
+    return state.tier === 'path' && state.checksLinks
+  }
+
+  /** Whether a real location is inside the workspace's real root. A miss looks the root up once more, so a root replaced under the cache is not taken for an escape. */
+  private async insideRealRoot(root: string, real: string): Promise<boolean> {
+    const cached = await this.realRoot(root)
+    if (cached && isPathWithinDir(cached, real)) return true
+    const fresh = await this.realRoot(root, true)
+    return fresh !== null && isPathWithinDir(fresh, real)
+  }
+
+  /**
+   * By path: does this path really lead out of the workspace? Its real
+   * location is asked for; when the path is not there yet, that of the
+   * nearest folder that is, since whatever is made below a linked folder is
+   * made where the link points. A link to nowhere is followed by hand, for
+   * the same reason: a file created at its name is created at its target.
+   *
+   * A check, not a guarantee: the agent can swap a link in after it. The
+   * confined tiers exist to close that; this is what a machine without them
+   * can do.
+   */
+  private async leadsOutside(abs: string, root: string, linksFollowed = 0): Promise<boolean> {
+    // A workspace with no folder yet has nothing in it, so no link either.
+    if ((await this.realRoot(root)) === null) return false
+    let existing = abs
+    for (;;) {
+      const real = await realpathOrNull(existing)
+      if (real !== null) return !(await this.insideRealRoot(root, real))
+      const target = await fs.promises.readlink(existing).catch(() => null)
+      if (target !== null) {
+        // More links to nowhere in a row than any honest workspace has.
+        if (linksFollowed >= 8) return true
+        const folder = (await realpathOrNull(path.dirname(existing))) ?? path.dirname(existing)
+        return this.leadsOutside(path.resolve(folder, target), root, linksFollowed + 1)
+      }
+      const parent = path.dirname(existing)
+      if (parent === existing) return true
+      existing = parent
+    }
+  }
+
+  /** By path, for an operation on what a path leads to: refused when that is outside the workspace. */
+  private async entryLeadsOutside(abs: string, root: string): Promise<boolean> {
+    return (await this.checksLinksByPath()) && this.leadsOutside(abs, root)
+  }
+
+  /**
+   * By path, for an operation on one name in a folder (a write, a delete, a
+   * copy in): the folder is what must be inside. The name itself may be a
+   * link, which those operations replace or remove and never go through. A
+   * name directly under the root needs no look: the root is not the agent's
+   * to replace.
+   */
+  private async folderLeadsOutside(abs: string, root: string): Promise<boolean> {
+    const folder = path.dirname(abs)
+    if (folder === root) return false
+    return (await this.checksLinksByPath()) && this.leadsOutside(folder, root)
   }
 
   /**
@@ -456,7 +533,7 @@ export class LocalFileOps implements StoreFileOps {
     // The look is made under the root with the open, so both are made again together if storage calls
     // the file stale: a look at a handle is where that shows.
     const { fd, stat } = await this.inRoot(root, async (held) => {
-      const fd = await openBeneath(beneath, held.fd, rel, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK, undefined, countAs)
+      const fd = await openBeneath(beneath, held.fd, rel, OPEN.O_RDONLY | OPEN.O_NONBLOCK, undefined, countAs)
       try {
         return { fd, stat: await fstatOf(fd) }
       } catch (error) {
@@ -567,15 +644,23 @@ export class LocalFileOps implements StoreFileOps {
     try {
       return await this.inRoot(root, async (held) => {
         if (rel === '') return ''
-        const fd = await openBeneath(beneath, held.fd, rel, calls.LOOK_ONLY, undefined, 'realpath')
-        try {
-          // Both are waited for before `fd` is closed below, also when one of them fails.
-          const [real, realRoot] = await settleAll([calls.pathOf(fd), held.realPath(calls.pathOf)])
-          // Opened beneath the root, so it is inside it; a location that says otherwise is not believed.
-          if (!isPathWithinDir(realRoot, real)) throw new WorkspaceFileError('outside-workspace')
-          return toWorkspacePath(path.relative(realRoot, real))
-        } finally {
-          await calls.close(fd)
+        for (let look = 1; ; look++) {
+          const fd = await openBeneath(beneath, held.fd, rel, calls.LOOK_ONLY, undefined, 'realpath')
+          try {
+            // Both are waited for before `fd` is closed below, also when one of them fails.
+            const [real, realRoot] = await settleAll([calls.pathOf(fd), held.realPath(calls.pathOf)])
+            // Opened beneath the root, so it is inside it; a location that says otherwise is not believed.
+            if (!isPathWithinDir(realRoot, real)) throw new WorkspaceFileError('outside-workspace')
+            return toWorkspacePath(path.relative(realRoot, real))
+          } catch (error) {
+            // It was there to open and is nowhere a moment later: replaced or removed in between. A save
+            // replaces a file by renaming a new one over it, which leaves the old one open here and without
+            // a location, while the name still leads to a file. So the name is looked at again. A file that
+            // was removed fails the next open instead, and one replaced on every look is reported absent.
+            if (!isNativeAbsence(error) || look >= RESOLVE_LOOKS) throw error
+          } finally {
+            await calls.close(fd)
+          }
         }
       })
     } catch (error) {
@@ -681,13 +766,16 @@ export class LocalFileOps implements StoreFileOps {
       ).catch(fromConfinedWriteError)
       return
     }
+    if (await this.folderLeadsOutside(abs, this.absolute(workspacePath).root)) throw new WorkspaceFileError('outside-workspace')
     await copyFileReplacing(hostPath, abs).catch(fromWriteError)
   }
 
   async list(dir: string): Promise<FileEntry[]> {
     const beneath = await this.beneath()
     if (beneath) return this.listConfined(beneath, dir)
-    const { rel, abs } = this.absolute(dir)
+    const { rel, abs, root } = this.absolute(dir)
+    // A directory that leads out of the workspace is not listed: to the caller, it is not there.
+    if (await this.entryLeadsOutside(abs, root)) throw new WorkspaceFileError('not-found')
     let dirents: fs.Dirent[]
     try {
       dirents = await fs.promises.readdir(abs, { withFileTypes: true })
@@ -727,7 +815,7 @@ export class LocalFileOps implements StoreFileOps {
     const { calls } = beneath
     try {
       return await this.inRoot(root, async (held) => {
-        const folder = await openBeneath(beneath, held.fd, rel, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY, undefined, 'readdir')
+        const folder = await openBeneath(beneath, held.fd, rel, OPEN.O_RDONLY | OPEN.O_DIRECTORY, undefined, 'readdir')
         try {
           const listed = await calls.listFolder(folder)
           if (!lookAtUnsaid) return listed
@@ -778,7 +866,8 @@ export class LocalFileOps implements StoreFileOps {
   async stat(workspacePath: string): Promise<FileStat | null> {
     const beneath = await this.beneath()
     if (beneath) return this.statConfined(beneath, workspacePath)
-    const { rel, abs } = this.absolute(workspacePath)
+    const { rel, abs, root } = this.absolute(workspacePath)
+    if (await this.entryLeadsOutside(abs, root)) return null
     const stat = await statOrNull(abs)
     if (!stat) return rel === '' ? { kind: 'directory', size: 0, mtimeMs: 0 } : null
     const mode = modeBits(stat)
@@ -808,7 +897,7 @@ export class LocalFileOps implements StoreFileOps {
     if (beneath) return new LocalOpenFile(await this.openToRead(beneath, workspacePath).catch(fromConfinedError))
     const { rel, abs, root } = this.absolute(workspacePath)
     if (rel === '') throw new WorkspaceFileError('not-a-file')
-    if (!options?.confined) {
+    if (!options?.confined && !(await this.checksLinksByPath())) {
       return new LocalOpenFile(await fs.promises.open(abs, 'r').catch(fromFsError))
     }
     const canonicalRoot = await fs.promises.realpath(root).catch(fromFsError)
@@ -852,7 +941,8 @@ export class LocalFileOps implements StoreFileOps {
       const bounds = range ? { start: range.start, end: range.end } : size > 0 ? { start: 0, end: size - 1 } : undefined
       return Readable.toWeb(file.createReadStream(bounds)) as ReadableStream<Uint8Array>
     }
-    const { abs } = this.absolute(workspacePath)
+    const { abs, root } = this.absolute(workspacePath)
+    if (await this.entryLeadsOutside(abs, root)) throw new WorkspaceFileError('outside-workspace')
     const stat = await fs.promises.stat(abs).catch(fromFsError)
     if (!stat.isFile()) throw new WorkspaceFileError('not-a-file')
     if (range && (range.start < 0 || range.end < range.start || range.end >= stat.size)) {
@@ -886,7 +976,9 @@ export class LocalFileOps implements StoreFileOps {
         await file.close().catch(() => {})
       }
     }
-    const { abs } = this.absolute(workspacePath)
+    const { abs, root } = this.absolute(workspacePath)
+    // Leading out of the workspace: nothing here for the caller, as when it is absent.
+    if (await this.entryLeadsOutside(abs, root)) return null
     try {
       // The Buffer itself: a copy into a plain Uint8Array would double the
       // memory of every document read.
@@ -910,6 +1002,7 @@ export class LocalFileOps implements StoreFileOps {
       return
     }
     const { abs } = this.forWrite(workspacePath)
+    if (await this.folderLeadsOutside(abs, this.absolute(workspacePath).root)) throw new WorkspaceFileError('outside-workspace')
     const data = typeof bytes === 'string' ? Buffer.from(bytes, 'utf-8') : asBuffer(bytes)
     await this.writing(abs, () => writeFileAtomicStream(abs, [data], atomicWriteOptions(options))).catch(fromWriteError)
   }
@@ -924,6 +1017,9 @@ export class LocalFileOps implements StoreFileOps {
     let target: { rel: string; abs: string; root?: string }
     try {
       target = options?.confined ? await this.confinedDestination(workspacePath, options.existingParent, options.exactRoot) : this.forWrite(workspacePath)
+      if (!options?.confined && (await this.folderLeadsOutside(target.abs, this.absolute(workspacePath).root))) {
+        throw new WorkspaceFileError('outside-workspace')
+      }
     } catch (error) {
       // The caller may already hold the source open; a refused destination
       // must not leave it dangling.
@@ -1022,6 +1118,7 @@ export class LocalFileOps implements StoreFileOps {
     if (rel === '') throw new WorkspaceFileError('invalid-path', 'The workspace root cannot be deleted')
     const beneath = await this.beneath()
     if (beneath) return this.deleteConfined(beneath, workspacePath, options)
+    if (await this.folderLeadsOutside(abs, root)) throw new WorkspaceFileError('outside-workspace')
     // lstat, not stat: a link is removed as a link, never followed.
     let stat: fs.Stats
     try {
@@ -1062,7 +1159,8 @@ export class LocalFileOps implements StoreFileOps {
       })
       return
     }
-    const { abs } = this.absolute(workspacePath)
+    const { abs, root } = this.absolute(workspacePath)
+    if (await this.entryLeadsOutside(abs, root)) throw new WorkspaceFileError('outside-workspace')
     await ensureDirectory(abs)
   }
 
@@ -1074,7 +1172,7 @@ export class LocalFileOps implements StoreFileOps {
       const { rel, root } = this.absolute(workspacePath)
       const { calls } = beneath
       // Non-blocking, so a named pipe at the name with nobody reading it is refused instead of waited on.
-      const flags = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | fs.constants.O_NONBLOCK
+      const flags = OPEN.O_WRONLY | OPEN.O_APPEND | OPEN.O_CREAT | OPEN.O_NONBLOCK
       // False once bytes are on their way: an append made again would be there twice.
       let appending = false
       await appendSerialized(abs, () =>
@@ -1100,6 +1198,7 @@ export class LocalFileOps implements StoreFileOps {
       ).catch(fromConfinedWriteError)
       return
     }
+    if (await this.entryLeadsOutside(abs, this.absolute(workspacePath).root)) throw new WorkspaceFileError('outside-workspace')
     await appendSerialized(abs, () => this.writing(abs, () => fs.promises.appendFile(abs, data))).catch(fromWriteError)
   }
 }
