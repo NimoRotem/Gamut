@@ -12,15 +12,14 @@
  */
 import * as fs from 'fs'
 import { tempNameFor } from '@shared/lib/utils/file-storage'
-import { factsOf, NativeCallError, type FileFacts, type NativeCalls } from './native-calls'
+import { factsOf, NativeCallError, OPEN, type FileFacts, type NativeCalls } from './native-calls'
 import { openBeneath, statName, type Beneath } from './open-beneath'
 import { settleAll } from './settle-all'
 import { onceMoreIfStale } from './stale-handle'
 import { noteStorageCall } from './storage-observer'
 
-// Read when used, not when this module loads: a test that replaces `fs` with a fake may leave `constants` out,
-// and this module is imported by code such a test loads without ever touching a workspace.
-const C = new Proxy({} as typeof fs.constants, { get: (_target, name) => fs.constants[name as keyof typeof fs.constants] })
+// The flags for `NativeCalls.openAt`, which on Windows include ones Node does not define there.
+const C = OPEN
 const folderFlags = (): number => C.O_RDONLY | C.O_DIRECTORY
 
 let heldFolderHook: (() => void | Promise<void>) | null = null
@@ -340,7 +339,7 @@ export async function copyFileIntoFolder(calls: NativeCalls, parentFd: number, n
 
 /** Open a file of this machine's own by its path, to read. */
 function openHostFile(hostPath: string): Promise<number> {
-  return new Promise((resolve, reject) => fs.open(hostPath, C.O_RDONLY, (error, fd) => (error ? reject(error) : resolve(fd))))
+  return new Promise((resolve, reject) => fs.open(hostPath, fs.constants.O_RDONLY, (error, fd) => (error ? reject(error) : resolve(fd))))
 }
 
 const COPY_CHUNK_BYTES = 1 << 20

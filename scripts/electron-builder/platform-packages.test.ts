@@ -41,6 +41,7 @@ describe('platformPackagesFor', () => {
     for (const cpu of ['x64', 'arm64']) {
       const { needed } = platformPackagesFor(real, { os: 'win32', cpu })
       expect(needed).toContain(`node_modules/sherpa-onnx-win-${cpu}`)
+      expect(needed).toContain(`node_modules/@koromix/koffi-win32-${cpu}`)
     }
   })
 })

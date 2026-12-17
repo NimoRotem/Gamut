@@ -1,6 +1,7 @@
 /**
  * The operating system's file calls that take a held folder, which Node does
- * not offer: `openat`, Linux's `openat2`, `readlinkat`. Reached through koffi,
+ * not offer: `openat`, Linux's `openat2`, `readlinkat`, and on Windows their
+ * `ntdll` counterparts (`native-calls-windows.ts`). Reached through koffi,
  * which the desktop app already ships for its Swift bridges, so there is no
  * compiled code of ours.
  *
@@ -35,7 +36,7 @@ export class NativeCallError extends Error {
 }
 
 export interface NativeCalls {
-  readonly platform: 'linux' | 'darwin'
+  readonly platform: 'linux' | 'darwin' | 'win32'
   /**
    * Open `path` under the folder `dirFd`, refused by the kernel if it leads
    * out of that folder by any means (a link, `..`, an absolute path). A link
@@ -93,15 +94,18 @@ export interface NativeCalls {
    */
   readonly LOOK_ONLY: number
   /**
-   * macOS only: what `path` under the folder `dirFd` is, without opening it,
-   * so without needing permission to read it. `flags` are `fstatat`'s; the
-   * three this module uses are exported below. Undefined on Linux, where a
+   * macOS and Windows: what `path` under the folder `dirFd` is, without
+   * opening it, so without needing permission to read it. `flags` are macOS
+   * `fstatat`'s; the three this module uses are exported below (Windows
+   * answers `NO_FOLLOW` and `NO_LINKS`). Undefined on Linux, where a
    * `LOOK_ONLY` handle and `fstat` do the same job.
    */
   statAt: ((dirFd: number, path: string, flags: number) => Promise<FileFacts>) | undefined
+  /** Same flags and confinement as statAt. Windows can skip its separate volume lookup for metadata-only callers. */
+  statMetadataAt?: (dirFd: number, path: string, flags: number) => Promise<FileMetadata>
   /**
-   * Refuses a link anywhere in the path, in one call (macOS `O_NOFOLLOW_ANY`).
-   * Undefined where there is no such flag.
+   * Refuses a link anywhere in the path, in one call (macOS `O_NOFOLLOW_ANY`,
+   * Windows `OBJ_DONT_REPARSE`). Undefined where there is no such flag.
    */
   readonly O_NOFOLLOW_ANY: number | undefined
   /** A handle on a path without opening the file (Linux `O_PATH`). Undefined where there is no such flag. */
@@ -124,6 +128,9 @@ export interface FileFacts {
   dev: number
   ino: number
 }
+
+/** Public metadata lookups do not use the volume and file identifiers to compare identities. */
+export type FileMetadata = Omit<FileFacts, 'dev' | 'ino'>
 
 /** The same facts from Node's own stat of an open descriptor. */
 export function factsOf(stat: fs.Stats): FileFacts {
@@ -156,6 +163,26 @@ export interface FolderEntry {
 }
 
 export type NativeCallsLoad = { ok: true; calls: NativeCalls } | { ok: false; reason: string }
+
+type OpenFlagName = 'O_RDONLY' | 'O_WRONLY' | 'O_RDWR' | 'O_CREAT' | 'O_EXCL' | 'O_TRUNC' | 'O_APPEND' | 'O_DIRECTORY' | 'O_NOFOLLOW' | 'O_NONBLOCK'
+
+/** Bits for the open flags Node does not define on Windows. Only ever passed to `NativeCalls.openAt`, never to `fs`. */
+const WINDOWS_ONLY_OPEN_FLAGS: Partial<Record<OpenFlagName, number>> = { O_DIRECTORY: 0x00100000, O_NOFOLLOW: 0x00200000, O_NONBLOCK: 0 }
+
+/**
+ * The open flags to give `NativeCalls.openAt` and `openBeneath`: Node's own
+ * on macOS and Linux, and on Windows Node's seven plus the three it does not
+ * define there, which `native-calls-windows.ts` reads. Read when used, not
+ * when this module loads: a test that replaces `fs` with a fake may leave
+ * `constants` out.
+ */
+export const OPEN: Readonly<Record<OpenFlagName, number>> = new Proxy({} as Record<OpenFlagName, number>, {
+  get: (_target, name) => {
+    const flag = name as OpenFlagName
+    if (process.platform === 'win32' && WINDOWS_ONLY_OPEN_FLAGS[flag] !== undefined) return WINDOWS_ONLY_OPEN_FLAGS[flag]
+    return fs.constants[flag]
+  },
+})
 
 /**
  * Errno numbers to names. Some numbers have two names (`EAGAIN` and
@@ -266,7 +293,7 @@ const DELETED_MARK = ' (deleted)'
  * well below that, so a burst (a folder upload, a listing of every agent)
  * slows down rather than fails.
  */
-const MAX_CALLS_IN_FLIGHT = 64
+export const MAX_CALLS_IN_FLIGHT = 64
 
 type AsyncNative = { async: (...args: unknown[]) => void }
 
@@ -287,6 +314,7 @@ export function loadNativeCalls(): Promise<NativeCallsLoad> {
 
 async function bind(): Promise<NativeCallsLoad> {
   const platform = process.platform
+  if (platform === 'win32') return (await import('./native-calls-windows')).bindWindows()
   if (platform !== 'linux' && platform !== 'darwin') return { ok: false, reason: `not built for ${platform}` }
   // Imported here: koffi throws on import where it has no native addon.
   const koffi = (await import('koffi')).default

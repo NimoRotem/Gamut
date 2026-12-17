@@ -9,6 +9,7 @@ import {
   forceWorkspaceConfinementTierForTests,
   probeConfinementTier,
   proveShortcuts,
+  proveWindowsCalls,
   resetWorkspaceConfinementForTests,
   resolveConfinement,
   workspaceConfinement,
@@ -181,4 +182,31 @@ describe('choosing a confinement tier', () => {
     const state = await workspaceConfinement()
     expect(state.tier, state.reason).toBe(expected ? 'kernel' : 'walk')
   })
+})
+
+it('releases the probe file even if the test write and scratch cleanup fail', async () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'windows-probe-parent-'))
+  let staged: number | undefined
+  const calls = {
+    openAt: vi.fn()
+      .mockRejectedValueOnce(new NativeCallError('openat', 'ELOOP', 0))
+      .mockImplementationOnce(() => fs.openSync(scratch, 'r'))
+      .mockImplementationOnce(() => {
+        // An ordinary read-only descriptor makes the probe's write fail.
+        staged = fs.openSync(path.join(scratch, 'probe-file'), 'r')
+        return staged
+      }),
+  }
+  fs.writeFileSync(path.join(scratch, 'probe-file'), '')
+  const remove = vi.spyOn(fs.promises, 'rm').mockRejectedValueOnce(new Error('busy'))
+  try {
+    const reason = await proveWindowsCalls(calls as unknown as NativeCalls, scratch)
+    expect(reason).toBeTruthy()
+    expect(remove).toHaveBeenCalledOnce()
+    expect(staged).toBeTypeOf('number')
+    expect(() => fs.fstatSync(staged!)).toThrow(expect.objectContaining({ code: 'EBADF' }))
+  } finally {
+    remove.mockRestore()
+    fs.rmSync(scratch, { recursive: true, force: true })
+  }
 })
