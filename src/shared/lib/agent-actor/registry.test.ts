@@ -515,6 +515,21 @@ describe('createAgentRegistry', () => {
       })
     })
 
+    it('usage.daily reads at most 3 of this process\'s agents at a time', async () => {
+      const answers: Array<() => void> = []
+      fake.loadDailyUsageData.mockImplementation(() => new Promise((resolve) => { answers.push(() => resolve([])) }) as never)
+      const registry = createAgentRegistry(fake.deps)
+      const reads = ['a', 'b', 'c', 'd'].map((slug) => registry.get(slug).usage.daily())
+
+      await vi.waitFor(() => expect(fake.loadDailyUsageData).toHaveBeenCalledTimes(3))
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(fake.loadDailyUsageData).toHaveBeenCalledTimes(3)
+      answers[0]()
+      await vi.waitFor(() => expect(fake.loadDailyUsageData).toHaveBeenCalledTimes(4))
+      answers.slice(1).forEach((answer) => answer())
+      await Promise.all(reads)
+    })
+
     it('sessions.usage reads this session\'s transcript through the agent\'s files', async () => {
       const actor = createAgentRegistry(fake.deps).get('a')
       await actor.sessions.usage('s1')

@@ -614,6 +614,17 @@ describe('usage route', () => {
       expect(dayEntry.byAgent).toHaveLength(1)
       expect(dayEntry.byAgent[0].agentSlug).toBe('agent-1')
     })
+
+    it('asks every agent for its usage at once', async () => {
+      mockListAgents.mockResolvedValue(['a', 'b', 'c', 'd', 'e'].map((slug) => makeAgent(slug, slug)))
+      const answers: Array<() => void> = []
+      mockLoadDailyUsageData.mockImplementation(() => new Promise((resolve) => { answers.push(() => resolve([])) }))
+
+      const pending = getUsage('days=7')
+      await vi.waitFor(() => expect(mockLoadDailyUsageData).toHaveBeenCalledTimes(5))
+      answers.forEach((answer) => answer())
+      expect((await pending).status).toBe(200)
+    })
   })
 
   // =========================================================================

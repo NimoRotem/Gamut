@@ -79,6 +79,14 @@ const subagentCapture = SubagentCapture.fromEnv()
 const listingLimit = pLimit(5)
 
 /**
+ * How many of this process's agents read their usage from disk at a time.
+ * The usage page asks every agent at once, and each read parses that agent's
+ * transcripts in this process's memory, so the bound is theirs to keep. An
+ * actor alone in its process is never held back by it.
+ */
+const usageLimit = pLimit(3)
+
+/**
  * An agent's actor: everything `AgentActor` does, for an agent whose
  * container and sessions this object holds. A subclass says where the agent
  * is kept: where its files are, what wakes it to check whether its container
@@ -734,7 +742,7 @@ function createVolumeUploadOps(state: AgentState): VolumeUploadOps {
 
 function createUsageOps(store: SessionStore): UsageOps {
   return {
-    daily: (options) => loadDailyUsageData({ files: store.files, dir: store.transcriptsDir, ...options }),
+    daily: (options) => usageLimit(() => loadDailyUsageData({ files: store.files, dir: store.transcriptsDir, ...options })),
   }
 }
 
