@@ -87,7 +87,7 @@ export async function resolveComposioAuth(): Promise<ComposioAuth> {
 }
 
 /**
- * Make a request to the Composio API, with `auth` when the caller's operation
+ * Fetch JSON from the Composio API, with `auth` when the caller's operation
  * resolved it, else with credentials read now.
  */
 export async function composioFetch<T>(
@@ -96,6 +96,16 @@ export async function composioFetch<T>(
   apiVersion: ComposioApiVersion = 'v3',
   auth?: ComposioAuth,
 ): Promise<T> {
+  const response = await composioRequest(endpoint, options, apiVersion, auth)
+  return response.json()
+}
+
+async function composioRequest(
+  endpoint: string,
+  options: RequestInit,
+  apiVersion: ComposioApiVersion,
+  auth?: ComposioAuth,
+): Promise<Response> {
   const { localApiKey, platformToken } = auth ?? await resolveComposioAuth()
   const headers = new Headers(options.headers)
   headers.set('Content-Type', 'application/json')
@@ -151,7 +161,7 @@ export async function composioFetch<T>(
     )
   }
 
-  return response.json()
+  return response
 }
 
 // ============================================================================
@@ -444,7 +454,8 @@ export async function deleteConnection(connectionId: string, options?: { revokeR
   // Only the platform proxy revokes tokens on delete; a local key deletes at Composio directly.
   const headers = options?.revokeRequired && auth.platformToken ? { 'x-platform-revoke-required': '1' } : undefined
   try {
-    await composioFetch(`/connected_accounts/${connectionId}`, { method: 'DELETE', headers }, 'v3', auth)
+    const response = await composioRequest(`/connected_accounts/${connectionId}`, { method: 'DELETE', headers }, 'v3', auth)
+    await response.body?.cancel().catch(() => undefined)
   } catch (error) {
     // Already gone counts as deleted. The platform proxy marks that case, since its
     // plain 404 also means "another member's connection"; a local key talks to Composio directly.
