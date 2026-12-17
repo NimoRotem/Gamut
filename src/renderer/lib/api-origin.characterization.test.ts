@@ -154,10 +154,8 @@ const DIRECT_BASE_URL_CONSUMERS: Record<string, string> = {
   'lib/workspace-file-url.ts':
     'getAgentFileUrl() — the one place a workspace-file URL is composed. Every file surface reaches it through describeWorkspaceFile() in lib/workspace-file.ts rather than directly: the preview tray\'s previewers, the unsupported renderer\'s and delivered-file row\'s download links, a sent message\'s image chip, and file:///workspace Markdown images resolved to the authenticated route. None of those can carry a request header, and building the URL once here is what keeps their encoding and cache-busting from drifting apart',
   'components/messages/message-input.tsx': 'fire-and-forget typing ping (deliberately not awaited)',
-  'components/notifications/global-notification-handler.tsx':
-    'EventSource — global notification stream',
   'components/notifications/notification-stream.ts':
-    'EventSource — global notification stream, opened at sign-in',
+    'EventSource — global notification stream at sign-in and on reconnect',
   'hooks/use-message-stream.ts': 'EventSource — per-session message stream',
   'hooks/use-browser-stream.ts': 'WebSocket — browser view frames',
   'lib/voice/providers/local/transcription.ts': 'WebSocket — Local dictation audio to this API, token in the query',
@@ -661,7 +659,6 @@ describe('scanner', () => {
   })
 
   it('still resolves a chain declared alongside the call', () => {
-    // The ordinary shape — global-notification-handler.tsx does exactly this.
     const [site] = scan(`
       function load() {
         const baseUrl = getApiBaseUrl()

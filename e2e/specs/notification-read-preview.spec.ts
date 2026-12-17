@@ -32,7 +32,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
 
           // Other specs may run agents on this mock host. Their SSE events are
           // unrelated to this read and would legitimately cause extra GETs.
-          await page.route('**/api/notifications/stream', route => route.abort())
+          await page.route(url => url.pathname === '/api/notifications/stream', route => route.abort())
           await page.route('**/api/notifications/read-all', async route => {
             await pending
             if (succeeds) await route.fulfill({ response: await route.fetch() })

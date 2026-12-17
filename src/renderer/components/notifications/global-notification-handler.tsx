@@ -22,7 +22,8 @@ import type { ApiAgent } from '@shared/lib/types/api'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQueryClient, type QueryKey } from '@tanstack/react-query'
-import { getApiBaseUrl, isElectron } from '@renderer/lib/env'
+import { PRESENCE_READY } from '@renderer/lib/presence-tab'
+import { isElectron } from '@renderer/lib/env'
 import { apiFetch } from '@renderer/lib/api'
 import { showOSNotification } from '@renderer/lib/os-notifications'
 import { useRouteLocation } from '@renderer/router/use-route-location'
@@ -47,8 +48,8 @@ import {
   updateAgentRuntimeCache,
   type SessionStatusPatch,
 } from '@renderer/lib/agent-cache'
-import { agentPresenceQueryKey } from '@renderer/hooks/use-presence'
-import { PRESENCE_CHANGED_EVENT, presenceChangedEventSchema } from '@shared/lib/presence/presence-schema'
+import { agentPresenceQueryKey, handlePresenceChange } from '@renderer/lib/presence-cache'
+import { PRESENCE_CHANGED_EVENT } from '@shared/lib/presence/presence-schema'
 import { createInvalidationCoalescer } from '@renderer/lib/invalidation-coalescer'
 import type { UserSettingsData } from '@shared/lib/services/user-settings-service'
 import {
@@ -72,7 +73,7 @@ import type { GlobalSettingsResponse } from '@renderer/hooks/use-settings'
 import { TODOS_QUERY_KEY } from '@renderer/hooks/use-todos'
 import { reconnectDelayMs, watchStreamLiveness } from '@renderer/lib/stream-liveness'
 import { noteNotificationStreamDown, noteNotificationStreamFrame } from '@renderer/lib/notification-stream-health'
-import { takePreopenedNotificationStream } from './notification-stream'
+import { openNotificationStream, takePreopenedNotificationStream } from './notification-stream'
 import { AGENT_MEMBER_AGENTS_QUERY_KEY } from '@renderer/hooks/use-agent-member-agents'
 
 // Queries whose fetch runs an LLM completion server-side. Everything else is
@@ -277,7 +278,8 @@ export function GlobalNotificationHandler() {
 
   useEffect(() => {
     const preopened = takePreopenedNotificationStream()
-    const es = preopened?.es ?? new EventSource(`${getApiBaseUrl()}/api/notifications/stream`)
+    const es = preopened?.es ?? openNotificationStream()
+    let reconnecting = reconnectKey > 0
     let streamRequestedAt = preopened?.requestedAt ?? Date.now()
     streamRef.current = es
     const confirmations = createInvalidationCoalescer(queryClient, SESSION_CONFIRMATION_DELAY_MS)
@@ -307,7 +309,8 @@ export function GlobalNotificationHandler() {
         noteNotificationStreamFrame(data.type)
 
         switch (data.type) {
-          case 'connected':
+          case 'connected': {
+            if (data.presenceInterest === true) window.dispatchEvent(new Event(PRESENCE_READY))
             noteNotificationChange(queryClient)
             // The server sends this once the stream follows every channel it
             // carries, so what changes from here on arrives as an event. What
@@ -315,8 +318,15 @@ export function GlobalNotificationHandler() {
             // first connect, a gap after a drop, a stream the server ended
             // because it fell behind. Read everything this feed keeps current
             // again. Every server version sends it as its first frame.
-            queryClient.invalidateQueries({ predicate: (query) => needsRefetchOnConnect(query, streamRequestedAt) })
+            // Keep startup's single read. On reconnect even a first presence
+            // read could predate a missed move, and invalidation would join it.
+            const afterGap = reconnecting
+            reconnecting = true
+            if (afterGap) void queryClient.cancelQueries({ queryKey: ['agent-presence'], fetchStatus: 'fetching' })
+            queryClient.invalidateQueries({ predicate: (query) =>
+              (afterGap && query.queryKey[0] === 'agent-presence') || needsRefetchOnConnect(query, streamRequestedAt) })
             break
+          }
 
           case 'agent_members_changed':
           case 'agent_access_revoked': {
@@ -339,7 +349,7 @@ export function GlobalNotificationHandler() {
                 query.queryKey.includes(change.agentSlug) || (!!activeSlug && activeId === change.agentSlug && query.queryKey.includes(activeSlug)) }
               void queryClient.cancelQueries(revokedQueries).then(() => queryClient.removeQueries(revokedQueries))
             } else {
-              queryClient.invalidateQueries({ queryKey: agentPresenceQueryKey(change.agentSlug) })
+              void invalidateSnapshot(queryClient, agentPresenceQueryKey(change.agentSlug))
               queryClient.invalidateQueries({ queryKey: ['agent-members', change.agentSlug] })
               queryClient.invalidateQueries({ queryKey: ['agent-invite-candidates', change.agentSlug] })
               queryClient.invalidateQueries({ queryKey: ['inbound-x-agent', change.agentSlug] })
@@ -352,13 +362,9 @@ export function GlobalNotificationHandler() {
             break
           }
 
-          case PRESENCE_CHANGED_EVENT: {
-            // A hint, then a refetch, like agent_members_changed. Coalesced:
-            // several people arriving or leaving within the delay cost one read.
-            const parsed = presenceChangedEventSchema.safeParse(data)
-            if (parsed.success) confirmations.invalidate(agentPresenceQueryKey(parsed.data.agentSlug), { exact: true })
+          case PRESENCE_CHANGED_EVENT:
+            handlePresenceChange(queryClient, confirmations, data)
             break
-          }
 
           case 'notifications_changed': {
             const parsed = notificationChangeSchema.safeParse(data)
@@ -830,6 +836,7 @@ export function GlobalNotificationHandler() {
     es.onerror = () => {
       // Network errors reconnect in the browser. Fatal close is the watcher.
       // The browser asks again after this, so the next connect counts from here.
+      reconnecting = true
       streamRequestedAt = Date.now()
       noteNotificationStreamDown()
     }

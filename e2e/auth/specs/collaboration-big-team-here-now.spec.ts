@@ -72,6 +72,19 @@ test('a big team\'s session header puts whoever is here first among its four fac
     await expect.poll(() => stackFaces(row), { timeout: 15_000 }).toEqual(names([jun, lia, kit, hana]).map(name => ({ name, faded: false })))
     await expect(count).toHaveText('+8')
 
+    // One visible tab moves on this agent. Its profile is already in the
+    // owner's snapshot, so even with batch reads blocked the row must change.
+    await page.route('**/api/agents/presence/batch', route => route.abort())
+    const moved = await lia.request.post('/api/presence', {
+      data: { state: 'here', tabId: `big-team-tab-${lia.id}`, location: { kind: 'agent', agentSlug: team.agentSlug, page: 'home' } },
+    })
+    expect(moved.ok()).toBeTruthy()
+    await expect.poll(() => stackFaces(row)).toEqual(names([jun, kit, hana, ben]).map(name => ({ name, faded: false })))
+    await report(team, lia, 'here')
+    await expect(row).toHaveAccessibleName(
+      `Here now: ${names([jun, kit, hana]).join(', ')} and 2 more. Took part: ${names([ada, cleo, dev]).join(', ')} and 4 more. Show everyone`,
+    )
+
     expect(await page.evaluate(() => (window as Window & { bigTeamPageLoad?: true }).bigTeamPageLoad)).toBe(true)
   } finally {
     await team.dispose()

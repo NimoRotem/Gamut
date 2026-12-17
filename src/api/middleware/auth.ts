@@ -82,6 +82,12 @@ interface RequestSessionInfo {
   deviceId?: string | null
 }
 
+/** Identifies the particular login a long-lived stream opened with. */
+export function getRequestSessionId(c: Context): string | null {
+  const session = c.get(REQUEST_SESSION_CONTEXT_KEY as never) as RequestSessionInfo | undefined
+  return session?.id ?? null
+}
+
 /**
  * Mobile device-family id of the calling session, or null (browser/desktop/
  * local mode). Only meaningful after Authenticated() ran in auth mode.

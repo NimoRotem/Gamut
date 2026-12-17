@@ -84,6 +84,7 @@ vi.mock('@shared/lib/auth/mode', () => ({ isAuthMode: () => authMode.value }))
 
 // Auth middleware: no-op in tests
 vi.mock('../middleware/auth', () => ({
+  getRequestSessionId: () => 'test-session',
   Authenticated: () => async (c: Context, next: () => Promise<void>) => {
     c.set('user', { id: c.req.header('x-test-user') })
     if (authGate.value) {

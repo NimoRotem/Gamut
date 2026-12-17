@@ -13,6 +13,7 @@ import type { GlobalFeedEvent } from '@shared/lib/notifications/global-feed'
 const fake = vi.hoisted(() => ({
   nextReport: null as (() => Promise<{ changedAgents: readonly string[] }>) | null,
   captureMessage: vi.fn(),
+  captureException: vi.fn(),
 }))
 vi.mock('@shared/lib/presence/presence-store', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@shared/lib/presence/presence-store')>()
@@ -26,6 +27,7 @@ vi.mock('@shared/lib/presence/presence-store', async (importOriginal) => {
 vi.mock('@shared/lib/error-reporting', async (importOriginal) => ({
   ...await importOriginal<typeof import('@shared/lib/error-reporting')>(),
   captureMessage: fake.captureMessage,
+  captureException: fake.captureException,
 }))
 
 let directory: string
@@ -99,7 +101,7 @@ const sessionPlace = { kind: 'session', sessionId: KNOWN_SESSION }
 const hereAt = (name: string, location: unknown, details?: unknown) => post(name, { state: 'here', tabId: tab(name), location, ...(details ? { details } : {}) })
 const hereIn = (name: string, slug = agentSlug) => hereAt(name, sessionOn(slug))
 const leave = (name: string) => post(name, { state: 'left', tabId: tab(name) })
-type PersonRead = { id: string; name: string; avatarColor: string; place: unknown; details?: unknown }
+type PersonRead = { order?: { generation: string; sequence: number }; since?: number; id: string; name: string; avatarColor: string; place: unknown; details?: unknown }
 async function batch(name: string | null, agentSlugs: string[]) {
   const response = await app.request('/api/agents/presence/batch', { method: 'POST', headers: headers(name), body: JSON.stringify({ agentSlugs }) })
   return { status: response.status, body: response.ok ? await response.json() as Record<string, { status: number; here?: PersonRead[] }> : null }
@@ -107,17 +109,26 @@ async function batch(name: string | null, agentSlugs: string[]) {
 const hereOn = async (reader: string, slug = agentSlug) => (await batch(reader, [slug])).body?.[slug]?.here ?? []
 
 /** A notifications stream for one person: every feed event it would send. */
-async function openFeed(name: string) {
+async function openFeed(name: string, token = people[name].token, tabId?: string) {
+  const session = await (await authModule.getAuth()).api.getSession({ headers: new Headers({ authorization: 'Bearer ' + token }) })
+  if (!session) throw new Error('Expected a signed-in user')
   const seen: GlobalFeedEvent[] = []
   const controller = new AbortController()
-  await feedRoute.openNotificationsFeed({ user: { id: people[name].id }, deliver: event => seen.push(event), signal: controller.signal, onLoadError: () => { throw new Error('feed load failed') } })
+  await feedRoute.openNotificationsFeed({ tabId: tabId ?? tab(name), sessionId: session.session.id, user: { id: people[name].id }, deliver: event => seen.push(event), signal: controller.signal, onLoadError: () => { throw new Error('feed load failed') } })
+  // Existing move tests represent a viewer already watching this agent.
+  if (tabId === undefined) {
+    const { announceInterest } = await import('@shared/lib/presence/presence-interest')
+    announceInterest(people[name].id, session.session.id, { state: 'here', tabId: tab(name), sequence: 0,
+      location: { kind: 'agent', agentSlug, page: 'home' } }, Date.now() + 75_000)
+    await backgroundSettled()
+  }
   return { presenceHints: () => seen.filter(event => event.type === 'agent_presence_changed'), close: () => controller.abort() }
 }
 
 describe('POST /api/presence', () => {
   it.each(['owner', 'user', 'viewer', 'admin'])('shows a %s who has the session open, to anyone who can open the agent', async (name) => {
     expect((await hereIn(name)).status).toBe(200)
-    expect(await hereOn('viewer')).toContainEqual({ id: people[name].id, name, email: `${name}@example.test`, image: null, avatarColor: expect.any(String), place: sessionPlace })
+    expect(await hereOn('viewer')).toContainEqual({ id: people[name].id, name, email: `${name}@example.test`, image: null, avatarColor: expect.any(String), place: sessionPlace, since: expect.any(Number), order: expect.objectContaining({ generation: expect.any(String) }) })
     expect((await leave(name)).status).toBe(200)
     expect((await hereOn('viewer')).some(person => person.id === people[name].id)).toBe(false)
   })
@@ -281,12 +292,123 @@ describe('POST /api/agents/presence/batch', () => {
 })
 
 describe('the presence hint on the notifications stream', () => {
+  it('links a move to the authorized snapshot without exposing the profile, tab or other agents', async () => {
+    await hereIn('user')
+    await post('user', { state: 'here', tabId: tab('elsewhere'), location: sessionOn(otherAgent) })
+    const [viewer, implicitAdmin, outsider] = await Promise.all([openFeed('viewer'), openFeed('admin'), openFeed('outsider')])
+    try {
+      const [before] = await hereOn('viewer')
+      await hereIn('user') // A quiet renewal must not break the chain.
+      await hereAt('user', { kind: 'dashboard', agentSlug, dashboardSlug: 'board' })
+      await backgroundSettled()
+      const [after] = await hereOn('viewer')
+      expect(before.order).toBeDefined()
+      expect(after.order).toEqual({ generation: before.order!.generation, sequence: before.order!.sequence + 1 })
+      expect(viewer.presenceHints()).toEqual([{
+        type: 'agent_presence_changed', agentSlug,
+        move: { userId: before.id, order: after.order, places: [{ since: after.since, place: after.place }] },
+      }])
+      expect(outsider.presenceHints()).toEqual([])
+      expect(await hereOn('admin')).toEqual([after])
+      expect(implicitAdmin.presenceHints()).toEqual([]) // The global feed follows direct memberships only.
+    } finally {
+      viewer.close()
+      implicitAdmin.close()
+      outsider.close()
+    }
+  })
+
+  it('shares only this agent’s places, with plain hints for details and crossing agents', async () => {
+    await hereIn('user')
+    await post('user', { state: 'here', tabId: tab('second'), location: sessionOn(agentSlug) })
+    const viewer = await openFeed('viewer')
+    try {
+      await hereAt('user', { kind: 'agent', agentSlug, page: 'home' })
+      expect(await hereOn('viewer')).toHaveLength(2)
+      await hereIn('user', otherAgent)
+      await hereAt('user', sessionOn(agentSlug), { typing: true })
+      await backgroundSettled()
+      expect(viewer.presenceHints()).toHaveLength(3)
+      expect(viewer.presenceHints().filter(e => !e.move)).toHaveLength(2)
+      expect(viewer.presenceHints().find(e => e.move)?.move).toMatchObject({
+        places: expect.arrayContaining([expect.objectContaining({ place: sessionPlace }), expect.objectContaining({ place: { kind: 'agent', page: 'home' } })]),
+      })
+    } finally { viewer.close() }
+  })
+
+  it('checks a burst once per stream and drops moves overtaken by revocation', async () => {
+    const { announcePresenceChanged } = await import('@shared/lib/presence/presence-store')
+    const audience = await import('@shared/lib/presence/presence-audience')
+    const { publishCollaborationEvent } = await import('@shared/lib/services/collaboration-events')
+    const viewer = await openFeed('viewer')
+    const check = vi.spyOn(audience, 'authorizedPresenceMovers')
+    try {
+      const move = { order: { generation: 'bbbbbbbbbbbbbbbb', sequence: 1 }, places: [{ since: Date.now(), place: { kind: 'session' as const, sessionId: KNOWN_SESSION } }] }
+      for (const name of ['user', 'admin', 'outsider']) announcePresenceChanged(agentSlug, { ...move, userId: people[name].id })
+      await backgroundSettled()
+      expect(check).toHaveBeenCalledTimes(1)
+      expect(viewer.presenceHints().map(event => event.move)).toEqual(['user', 'admin'].map(name => ({ ...move, userId: people[name].id })))
+
+      // The old query result is no longer safe once a membership notice lands.
+      const pending = Promise.withResolvers<Set<string>>()
+      check.mockReturnValueOnce(pending.promise)
+      announcePresenceChanged(agentSlug, { ...move, userId: people.user.id })
+      await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(2))
+      publishCollaborationEvent([people.viewer.id], { type: 'agent_access_revoked', agentSlug })
+      await Promise.resolve()
+      pending.resolve(new Set([people.user.id]))
+      await backgroundSettled()
+      expect(viewer.presenceHints()).toHaveLength(2)
+    } finally {
+      check.mockRestore()
+      viewer.close()
+    }
+  })
+
+  it('stops sending locations to a signed-out stream even when another session keeps the grant', async () => {
+    const { authSession } = await import('@shared/lib/db/schema')
+    const { eq } = await import('drizzle-orm')
+    const second = await (await authModule.getAuth()).api.signInEmail({ body: { email: 'viewer@example.test', password: 'PresenceTesting123!' } })
+    await hereIn('user')
+    const active = await openFeed('viewer')
+    const signedOut = await openFeed('viewer', second.token)
+    try {
+      await db.db.delete(authSession).where(eq(authSession.token, second.token)).run()
+      await hereAt('user', { kind: 'agent', agentSlug, page: 'home' })
+      await backgroundSettled()
+      expect(active.presenceHints()).toHaveLength(1)
+      expect(signedOut.presenceHints()).toEqual([])
+    } finally {
+      active.close()
+      signedOut.close()
+    }
+  })
+
+  it('withholds moves on both open streams after revocation even if the access notice is lost', async () => {
+    const { agentAcl } = await import('@shared/lib/db/schema')
+    const { eq } = await import('drizzle-orm')
+    await hereIn('user')
+    const [first, second, owner] = await Promise.all([openFeed('viewer'), openFeed('viewer'), openFeed('owner')])
+    const [grant] = await db.db.delete(agentAcl).where(eq(agentAcl.userId, people.viewer.id)).returning()
+    try {
+      await hereAt('user', { kind: 'agent', agentSlug, page: 'home' })
+      await backgroundSettled()
+      expect(owner.presenceHints()).toHaveLength(1)
+      expect([...first.presenceHints(), ...second.presenceHints()]).toEqual([])
+    } finally {
+      first.close()
+      second.close()
+      owner.close()
+      await db.db.insert(agentAcl).values(grant).run()
+    }
+  })
+
   it('reaches the people who can open the agent and nobody else, once per change', async () => {
     const [viewer, outsider] = await Promise.all([openFeed('viewer'), openFeed('outsider')])
     try {
       await hereIn('user')
       await backgroundSettled()
-      await vi.waitFor(() => expect(viewer.presenceHints()).toEqual([{ type: 'agent_presence_changed', agentSlug }]))
+      await vi.waitFor(() => expect(viewer.presenceHints()).toMatchObject([{ type: 'agent_presence_changed', agentSlug, move: { userId: people.user.id, order: { sequence: 0 } } }]))
       expect(outsider.presenceHints()).toEqual([])
 
       // A renewal changes nothing anyone can see: no second hint.
@@ -352,12 +474,244 @@ describe('the presence hint on the notifications stream', () => {
       const before = viewer.presenceHints().length
       await hereIn('user')
       await backgroundSettled()
-      await vi.waitFor(() => expect(owner.presenceHints().at(-1)).toEqual({ type: 'agent_presence_changed', agentSlug }))
+      await vi.waitFor(() => expect(owner.presenceHints().at(-1)).toMatchObject({ type: 'agent_presence_changed', agentSlug, move: { userId: people.user.id } }))
       expect(viewer.presenceHints()).toHaveLength(before)
       expect((await hereIn('viewer')).status).toBe(403)
     } finally {
       viewer.close()
       owner.close()
     }
+  })
+})
+
+describe('heartbeat interest', () => {
+  const report = (sequence: number, slug: string | null = agentSlug) =>
+    post('user', { sequence, tabId: tab('watch'), ...(slug
+      ? { state: 'here', location: { kind: 'agent', agentSlug: slug, page: 'home' } }
+      : { state: 'left' }) })
+  const connect = (id = tab('watch')) => openFeed('user', people.user.token, id)
+  const plain = { type: 'agent_presence_changed', agentSlug }
+  async function change() {
+    const { announcePresenceChanged } = await import('@shared/lib/presence/presence-store')
+    announcePresenceChanged(agentSlug, {
+      userId: people.owner.id, order: { generation: 'bbbbbbbbbbbbbbbb', sequence: 1 },
+      places: [{ since: Date.now(), place: { kind: 'session', sessionId: KNOWN_SESSION } }],
+    })
+    await backgroundSettled()
+  }
+
+  it('selects one tab, clears on hide, ignores a late arrival and restores on return', async () => {
+    const [visible, other] = await Promise.all([connect(), connect(tab('other'))])
+    const audience = await import('@shared/lib/presence/presence-audience')
+    const check = vi.spyOn(audience, 'authorizedPresenceMovers')
+    try {
+      await report(1)
+      await change()
+      expect(visible.presenceHints().at(-1)?.move).toBeDefined()
+      expect(other.presenceHints().at(-1)).toEqual(plain)
+      expect(check).toHaveBeenCalledTimes(1)
+      await report(3, null)
+      await report(2)
+      await change()
+      expect(visible.presenceHints().at(-1)).toEqual(plain)
+      expect(check).toHaveBeenCalledTimes(1)
+      await report(4)
+      await change()
+      expect(visible.presenceHints().at(-1)?.move).toBeDefined()
+    } finally { visible.close(); other.close(); check.mockRestore() }
+  })
+
+  it('uses plain hints after a missed signal or reconnect until a renewal arrives', async () => {
+    await report(1)
+    await backgroundSettled()
+    const first = await connect()
+    try {
+      await change()
+      expect(first.presenceHints()).toEqual([plain])
+      await report(2)
+      await change()
+      expect(first.presenceHints().at(-1)?.move).toBeDefined()
+    } finally { first.close() }
+    const again = await connect()
+    try {
+      await change()
+      expect(again.presenceHints()).toEqual([plain])
+      await report(3)
+      await change()
+      expect(again.presenceHints().at(-1)?.move).toBeDefined()
+    } finally { again.close() }
+  })
+
+  it('keeps logins separate even with identical tab ids, and supports a legacy stream', async () => {
+    const login = await (await authModule.getAuth()).api.signInEmail({ body: { email: 'user@example.test', password: 'PresenceTesting123!' } })
+    const [watcher, other, legacy] = await Promise.all([connect(), openFeed('user', login.token, tab('watch')), connect('')])
+    try {
+      await report(1)
+      await change()
+      expect(watcher.presenceHints().at(-1)?.move).toBeDefined()
+      expect(other.presenceHints().at(-1)).toEqual(plain)
+      expect(legacy.presenceHints().at(-1)).toEqual(plain)
+    } finally { watcher.close(); other.close(); legacy.close() }
+  })
+
+  it('rejects a delayed routing message after switching agents, and expires a lost leave', async () => {
+    const { appState } = await import('@shared/lib/app-state')
+    const { interestChannel } = await import('@shared/lib/presence/presence-interest')
+    const session = await (await authModule.getAuth()).api.getSession({ headers: new Headers(headers('user')) })
+    const channel = interestChannel(people.user.id, session!.session.id, tab('watch'))
+    const watcher = await connect()
+    const clock = vi.spyOn(Date, 'now')
+    try {
+      await report(1)
+      expect((await report(2, privateAgent)).status).toBe(403)
+      await change()
+      expect(watcher.presenceHints().at(-1)?.move).toBeDefined()
+      await report(3, otherAgent)
+      await backgroundSettled()
+      for (const sequence of [1, 3]) {
+        await appState().publish(channel, { type: 'presence_interest', agent: agentSlug, sequence, until: Date.now() + 75_000 })
+      }
+      await change()
+      expect(watcher.presenceHints().at(-1)).toEqual(plain)
+      await report(4)
+      await change()
+      expect(watcher.presenceHints().at(-1)?.move).toBeDefined()
+      clock.mockReturnValue(Date.now() + 76_000)
+      await change()
+      expect(watcher.presenceHints().at(-1)).toEqual(plain)
+      await report(5)
+      await change()
+      expect(watcher.presenceHints().at(-1)?.move).toBeDefined()
+    } finally { clock.mockRestore(); watcher.close() }
+  })
+
+  it('drops a location if the tab leaves while authorization is pending', async () => {
+    const audience = await import('@shared/lib/presence/presence-audience')
+    const watcher = await connect()
+    const pending = Promise.withResolvers<Set<string>>()
+    const check = vi.spyOn(audience, 'authorizedPresenceMovers').mockReturnValueOnce(pending.promise)
+    try {
+      await report(1)
+      const delayed = change()
+      await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(1))
+      await report(2, null)
+      await vi.waitFor(() => expect(watcher.presenceHints().length).toBeGreaterThan(1))
+      pending.resolve(new Set([people.owner.id]))
+      await delayed
+      expect(watcher.presenceHints().every(event => !event.move)).toBe(true)
+      await report(3)
+      await change()
+      expect(watcher.presenceHints().at(-1)?.move).toBeDefined()
+    } finally { pending.resolve(new Set()); check.mockRestore(); watcher.close() }
+  })
+
+  it.each(['current', 'revoked'])('only hints a current stream after a failed lookup with a queued departure (%s)', async access => {
+    const { announcePresenceChanged } = await import('@shared/lib/presence/presence-store')
+    const audience = await import('@shared/lib/presence/presence-audience')
+    const watcher = await connect()
+    const pending = Promise.withResolvers<Set<string>>()
+    const check = vi.spyOn(audience, 'authorizedPresenceMovers')
+    try {
+      await report(1)
+      await backgroundSettled()
+      const before = watcher.presenceHints().length
+      check.mockClear().mockReturnValueOnce(pending.promise)
+      const delayed = change()
+      await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(1))
+      announcePresenceChanged(agentSlug, {
+        userId: people.owner.id, order: { generation: 'bbbbbbbbbbbbbbbb', sequence: 2 }, places: [],
+      })
+      if (access === 'revoked') {
+        const { publishCollaborationEvent } = await import('@shared/lib/services/collaboration-events')
+        publishCollaborationEvent([people.user.id], { type: 'agent_access_revoked', agentSlug })
+        await Promise.resolve()
+      }
+      const failure = new Error('Presence authorization query failed')
+      pending.reject(failure)
+      await delayed
+      expect(watcher.presenceHints().slice(before)).toEqual(access === 'current' ? [plain] : [])
+      expect(fake.captureException).toHaveBeenCalledWith(failure, expect.anything())
+      if (access === 'revoked') return
+      await change()
+      expect(watcher.presenceHints().at(-1)?.move).toBeDefined()
+    } finally { pending.resolve(new Set()); check.mockRestore(); watcher.close() }
+  })
+
+  it('falls back at the authorization queue limit and recovers on the next move', async () => {
+    const { announcePresenceChanged } = await import('@shared/lib/presence/presence-store')
+    const watcher = await connect()
+    try {
+      await report(1)
+      await backgroundSettled()
+      const before = watcher.presenceHints().length
+      for (let i = 0; i < 65; i++) announcePresenceChanged(agentSlug, {
+        userId: people.owner.id, order: { generation: 'bbbbbbbbbbbbbbbb', sequence: 1 },
+        places: [{ since: Date.now(), place: { kind: 'session', sessionId: KNOWN_SESSION } }],
+      })
+      await backgroundSettled()
+      expect(watcher.presenceHints().slice(before)).toEqual([plain])
+      await change()
+      expect(watcher.presenceHints().at(-1)?.move).toBeDefined()
+    } finally { watcher.close() }
+  })
+
+  it('keeps one authorization in flight across repeated overflows and resumes after recovery', async () => {
+    const { announcePresenceChanged } = await import('@shared/lib/presence/presence-store')
+    const audience = await import('@shared/lib/presence/presence-audience')
+    const watcher = await connect()
+    const pending = Promise.withResolvers<Set<string>>()
+    const check = vi.spyOn(audience, 'authorizedPresenceMovers')
+    try {
+      await report(1)
+      await backgroundSettled()
+      check.mockClear().mockReturnValueOnce(pending.promise)
+      const before = watcher.presenceHints().length
+      const delayed = change()
+      await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(1))
+      for (let i = 0; i < 132; i++) announcePresenceChanged(agentSlug, {
+        userId: people.owner.id, order: { generation: 'bbbbbbbbbbbbbbbb', sequence: i + 2 },
+        places: [{ since: Date.now(), place: { kind: 'session', sessionId: KNOWN_SESSION } }],
+      })
+      pending.resolve(new Set([people.owner.id]))
+      await delayed
+      expect(check).toHaveBeenCalledTimes(1)
+      expect(watcher.presenceHints().slice(before)).toEqual([plain])
+      await change()
+      expect(watcher.presenceHints().at(-1)?.move).toBeDefined()
+    } finally { pending.resolve(new Set()); check.mockRestore(); watcher.close() }
+  })
+
+  it('disconnects a stalled idle stream without taking down a watcher during a flood', async () => {
+    const { createSseFrameQueue, SSE_FRAME_QUEUE_LIMITS } = await import('../lib/sse-frame-queue')
+    const { announcePresenceChanged } = await import('@shared/lib/presence/presence-store')
+    const session = await (await authModule.getAuth()).api.getSession({ headers: new Headers(headers('user')) })
+    const stalled = new AbortController()
+    const release = Promise.withResolvers<void>()
+    const overflow = vi.fn(() => stalled.abort())
+    const queue = createSseFrameQueue({ write: () => release.promise, onOverflow: overflow })
+    const watcher = await connect()
+    try {
+      await report(1)
+      await backgroundSettled()
+      await feedRoute.openNotificationsFeed({
+        tabId: tab('idle'), user: { id: people.user.id }, sessionId: session!.session.id,
+        signal: stalled.signal, deliver: event => queue.push(event), onLoadError: () => stalled.abort(),
+      })
+      queue.start()
+      const before = watcher.presenceHints().length
+      // A slow socket holds its first frame while both streams keep receiving
+      // the same moves. The healthy stream should collapse batches of 65.
+      for (let i = 0; i < SSE_FRAME_QUEUE_LIMITS.maxFrames + 100; i++) announcePresenceChanged(agentSlug, {
+        userId: people.owner.id, order: { generation: 'bbbbbbbbbbbbbbbb', sequence: 1 },
+        places: [{ since: Date.now(), place: { kind: 'session', sessionId: KNOWN_SESSION } }],
+      })
+      await vi.waitFor(() => expect(overflow).toHaveBeenCalledTimes(1))
+      release.resolve()
+      await backgroundSettled()
+      expect(watcher.presenceHints().slice(before)).toContainEqual(plain)
+      await change()
+      expect(watcher.presenceHints().at(-1)?.move).toBeDefined()
+      expect(overflow).toHaveBeenCalledTimes(1)
+    } finally { release.resolve(); stalled.abort(); queue.close(); watcher.close() }
   })
 })

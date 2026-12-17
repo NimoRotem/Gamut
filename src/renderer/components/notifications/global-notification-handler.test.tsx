@@ -75,6 +75,7 @@ vi.mock('@renderer/hooks/use-user-settings', () => ({
   useUserSettings: vi.fn(() => ({ data: undefined })),
 }))
 
+import { presenceRefetchInterval } from '@renderer/lib/presence-cache'
 import { STREAM_RECONNECT_MS } from '@renderer/lib/stream-liveness'
 import { GlobalNotificationHandler, isRefetchableAfterOutage } from './global-notification-handler'
 import { closePreopenedNotificationStream, preopenNotificationStream } from './notification-stream'
@@ -157,10 +158,10 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['runtime-status'] })
   })
 
-  it('invalidates the current roster on changes and rejects malformed hints', () => {
+  it('invalidates the current roster on changes and rejects malformed hints', async () => {
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
     render(<QueryClientProvider client={queryClient}><GlobalNotificationHandler /></QueryClientProvider>)
-    simulateSSEMessage(getLatestEventSource(), { type: 'agent_members_changed', agentSlug: 'shared-agent' })
+    await act(async () => simulateSSEMessage(getLatestEventSource(), { type: 'agent_members_changed', agentSlug: 'shared-agent' }))
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['agent-presence', 'shared-agent'] })
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['agent-members', 'shared-agent'] })
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['my-agent-roles'] })
@@ -180,12 +181,123 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
       for (let i = 0; i < 3; i++) simulateSSEMessage(getLatestEventSource(), { type: 'agent_presence_changed', agentSlug: 'shared-agent' })
       simulateSSEMessage(getLatestEventSource(), { type: 'agent_presence_changed', agentSlug: 42 })
       vi.advanceTimersByTime(1000)
-      expect(invalidate.mock.calls).toEqual([[{ queryKey: ['agent-presence', 'shared-agent'], exact: true }]])
+      expect(invalidate.mock.calls).toMatchObject([[{ queryKey: ['agent-presence', 'shared-agent'], exact: true }]])
       expect(queryClient.getQueryState(['agent-presence', 'other-agent'])?.isInvalidated).toBe(false)
     } finally {
       vi.useRealTimers()
     }
   })
+
+  const rosterKey = ['agent-presence', 'shared-agent']
+  const sam = { id: 'sam', name: 'Sam', order: { generation: 'aaaaaaaaaaaaaaaa', sequence: 0 }, since: 1, place: { kind: 'session', sessionId: 'a' } }
+  const maya = { ...sam, id: 'maya', name: 'Maya', since: 2 }
+  const move = { userId: 'sam', order: { ...sam.order, sequence: 1 }, places: [{ since: 3, place: { kind: 'session', sessionId: 'b' } }] }
+  const hint = { type: 'agent_presence_changed', agentSlug: 'shared-agent', move }
+
+  it('patches once in arrival order, preserves snapshot age and ignores duplicates', () => {
+    vi.useFakeTimers()
+    try {
+      queryClient.setQueryData(rosterKey, [sam, maya], { updatedAt: Date.now() - 1234 })
+      const before = queryClient.getQueryState(rosterKey)!
+      const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+      render(<QueryClientProvider client={queryClient}><GlobalNotificationHandler /></QueryClientProvider>)
+      simulateSSEMessage(getLatestEventSource(), hint)
+      simulateSSEMessage(getLatestEventSource(), hint)
+      vi.advanceTimersByTime(600)
+      expect(queryClient.getQueryData(rosterKey)).toEqual([maya, { ...sam, place: move.places[0].place, since: 3, order: move.order }])
+      expect(queryClient.getQueryState(rosterKey)).toMatchObject({ dataUpdatedAt: before.dataUpdatedAt, dataUpdateCount: before.dataUpdateCount + 1 })
+      expect(invalidate).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('never rolls back a newer snapshot or guesses at missing profiles, places or versions', () => {
+    vi.useFakeTimers()
+    try {
+      render(<QueryClientProvider client={queryClient}><GlobalNotificationHandler /></QueryClientProvider>)
+      for (const roster of [[], [maya], [{ ...sam, order: undefined }], [{ ...sam, order: { ...sam.order, generation: 'cccccccccccccccc' } }], [sam, { ...sam, place: move.places[0].place, order: { ...sam.order, generation: 'cccccccccccccccc' } }]]) {
+        queryClient.setQueryData(rosterKey, roster)
+        simulateSSEMessage(getLatestEventSource(), hint)
+        vi.advanceTimersByTime(600)
+        expect(queryClient.getQueryData(rosterKey)).toEqual(roster)
+        expect(queryClient.getQueryState(rosterKey)?.isInvalidated).toBe(true)
+      }
+      queryClient.setQueryData(rosterKey, [sam])
+      simulateSSEMessage(getLatestEventSource(), { ...hint, move: { ...move, places: [{ since: 3, place: { kind: 'app' } }] } })
+      vi.advanceTimersByTime(600)
+      expect(queryClient.getQueryData(rosterKey)).toEqual([sam])
+      expect(queryClient.getQueryState(rosterKey)?.isInvalidated).toBe(true)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('reconciles expiry after a minute even if moves keep arriving', async () => {
+    vi.useFakeTimers()
+    const read = vi.fn().mockResolvedValue([])
+    const observer = new QueryObserver(queryClient, {
+      queryKey: rosterKey, initialData: [sam, maya], queryFn: read, staleTime: Infinity, refetchInterval: presenceRefetchInterval,
+    })
+    const stop = observer.subscribe(() => {})
+    try {
+      render(<QueryClientProvider client={queryClient}><GlobalNotificationHandler /></QueryClientProvider>)
+      await vi.advanceTimersByTimeAsync(45_000)
+      simulateSSEMessage(getLatestEventSource(), hint)
+      await vi.advanceTimersByTimeAsync(14_999)
+      expect(read).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(read).toHaveBeenCalledTimes(1)
+      expect(queryClient.getQueryData(rosterKey)).toEqual([])
+    } finally {
+      stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('never seeds an absent cache or clears a pending refresh in a hidden tab', async () => {
+    vi.useFakeTimers()
+    try {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+      render(<QueryClientProvider client={queryClient}><GlobalNotificationHandler /></QueryClientProvider>)
+      simulateSSEMessage(getLatestEventSource(), hint)
+      expect(queryClient.getQueryState(rosterKey)).toBeUndefined()
+      queryClient.setQueryData(rosterKey, [sam])
+      await queryClient.invalidateQueries({ queryKey: rosterKey, refetchType: 'none' })
+      simulateSSEMessage(getLatestEventSource(), hint)
+      expect(queryClient.getQueryData(rosterKey)).toEqual([sam])
+      expect(queryClient.getQueryState(rosterKey)?.isInvalidated).toBe(true)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('applies a move received during the first snapshot without restarting it', async () => {
+    render(<QueryClientProvider client={queryClient}><GlobalNotificationHandler /></QueryClientProvider>)
+    const pending = Promise.withResolvers<typeof sam[]>()
+    const read = vi.fn(() => pending.promise)
+    const observer = new QueryObserver(queryClient, { queryKey: rosterKey, queryFn: read })
+    const stop = observer.subscribe(() => {})
+    try {
+      simulateSSEMessage(getLatestEventSource(), hint)
+      pending.resolve([sam])
+      await waitFor(() => expect(queryClient.getQueryData(rosterKey)).toEqual([
+        { ...sam, place: move.places[0].place, order: move.order, since: move.places[0].since },
+      ]))
+      expect(read).toHaveBeenCalledTimes(1)
+    } finally { stop() }
+  })
+
+  it.each([{ type: 'connected' }, { type: 'agent_members_changed', agentSlug: 'shared-agent' }])(
+    'restarts a first snapshot overtaken by $type', async event => {
+      render(<QueryClientProvider client={queryClient}><GlobalNotificationHandler /></QueryClientProvider>)
+      simulateSSEMessage(getLatestEventSource(), { type: 'connected' })
+      const pending = Promise.withResolvers<typeof sam[]>()
+      const read = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue([maya])
+      const observer = new QueryObserver(queryClient, { queryKey: rosterKey, queryFn: read })
+      const stop = observer.subscribe(() => {})
+      try {
+        simulateSSEMessage(getLatestEventSource(), event)
+        await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+        pending.resolve([sam])
+        await waitFor(() => expect(queryClient.getQueryData(rosterKey)).toEqual([maya]))
+      } finally { stop() }
+    },
+  )
 
   it('drops revoked data, updates roles immediately, and leaves the active agent', async () => {
     const { useRouteLocation } = await import('@renderer/router/use-route-location')

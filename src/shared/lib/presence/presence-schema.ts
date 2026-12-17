@@ -61,9 +61,9 @@ export type PresenceLocation = z.infer<typeof presenceLocationSchema>
  * location on the agent without the agent's slug, which the read is keyed by.
  */
 export const presencePlaceSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('session'), sessionId: z.string() }),
-  z.object({ kind: z.literal('dashboard'), dashboardSlug: z.string() }),
-  z.object({ kind: z.literal('agent'), page: z.string() }),
+  z.object({ kind: z.literal('session'), sessionId: z.string().min(1).max(256) }),
+  z.object({ kind: z.literal('dashboard'), dashboardSlug: z.string().min(1).max(256) }),
+  z.object({ kind: z.literal('agent'), page: pageNameSchema }),
 ])
 export type PresencePlace = z.infer<typeof presencePlaceSchema>
 
@@ -118,7 +118,7 @@ export function presenceDetailsKey(details: PresenceDetails | undefined): string
 }
 
 const sequenceSchema = z.number().int().nonnegative().optional()
-const tabIdSchema = z.string().min(8).max(64)
+export const tabIdSchema = z.string().min(8).max(64)
 
 /**
  * What a tab posts. `tabId` is random per tab and tells one person's tabs
@@ -131,8 +131,21 @@ export const presenceReportSchema = z.discriminatedUnion('state', [
 ])
 export type PresenceReport = z.infer<typeof presenceReportSchema>
 
+// An older writer can drop this optional field. Never interpret its opaque
+// version token or a browser's per-tab report sequence as server ordering.
+const presenceOrderSchema = z.object({
+  generation: z.string().regex(/^[A-Za-z0-9_-]{16}$/),
+  sequence: z.number().int().nonnegative(),
+})
+export type PresenceOrder = z.infer<typeof presenceOrderSchema>
+
+export function samePresenceOrder(a: PresenceOrder | undefined, b: PresenceOrder) {
+  return a?.generation === b.generation && a.sequence === b.sequence
+}
+
 const presenceTabSchema = z.object({
   tabId: z.string().min(1),
+  order: presenceOrderSchema.optional(),
   sequence: sequenceSchema,
   location: presenceLocationSchema,
   details: presenceDetailsSchema.optional(),
@@ -160,6 +173,9 @@ export const presentPersonSchema = z.object({
   /** Their stored color, as a member carries it (agent-members-schema.ts). */
   avatarColor: personColorSchema.default(DEFAULT_PERSON_COLOR),
   place: presencePlaceSchema,
+  // Older hosts may omit either. Arrival order comes from the server, never receipt time.
+  since: z.number().int().optional(),
+  order: presenceOrderSchema.optional(),
   details: presenceDetailsSchema.optional(),
 })
 export type PresentPerson = z.infer<typeof presentPersonSchema>
@@ -173,6 +189,18 @@ export const presenceBatchResponseSchema = z.record(z.string(), z.discriminatedU
   z.object({ status: z.literal(404) }),
 ]))
 
-/** The feed's hint that an agent's presence changed. It says only "read again". */
+// The entire visible, deduplicated state for this person on one agent. Empty means departure.
+export const presenceMoveSchema = z.object({
+  userId: z.string().min(1),
+  order: presenceOrderSchema,
+  places: z.array(z.object({ place: presencePlaceSchema, since: z.number().int() })).max(PRESENCE_TABS_PER_PERSON_MAX),
+}).refine(({ places }) => new Set(places.map(row => presencePlaceKey(row.place))).size === places.length)
+export type PresenceMove = z.infer<typeof presenceMoveSchema>
+
 export const PRESENCE_CHANGED_EVENT = 'agent_presence_changed'
-export const presenceChangedEventSchema = z.object({ type: z.literal(PRESENCE_CHANGED_EVENT), agentSlug: z.string().min(1) })
+export const presenceChangedEventSchema = z.object({
+  type: z.literal(PRESENCE_CHANGED_EVENT),
+  agentSlug: agentSlugSchema,
+  // An unusable extension still tells the reader to refresh.
+  move: presenceMoveSchema.optional().catch(undefined),
+})

@@ -13,7 +13,8 @@ import {
 import { peopleWhoCanOpen } from '@shared/lib/presence/presence-audience'
 import { announcePresenceChanged, readPresence, reportPresence, signalPresenceReportDropped } from '@shared/lib/presence/presence-store'
 import { getUserSummaries } from '@shared/lib/services/user-profile-service'
-import { Authenticated, getMeetingParticipant, getReadableAgentIds, resolveReadableAgent } from '../middleware/auth'
+import { announceInterest } from '@shared/lib/presence/presence-interest'
+import { Authenticated, getRequestSessionId, getMeetingParticipant, getReadableAgentIds, resolveReadableAgent } from '../middleware/auth'
 
 // A report is a location, a tab id and at most 1 KB of details; a batch is at most 100 slugs.
 const PRESENCE_BODY_MAX_BYTES = 32 * 1024
@@ -83,10 +84,12 @@ presence.post('/',
     }
 
     try {
-      const { changedAgents } = await reportPresence(userId, report)
+      const { changedAgents, move, acceptedUntil } = await reportPresence(userId, report)
+      const login = getRequestSessionId(c)
+      if (login && acceptedUntil) announceInterest(userId, login, report, acceptedUntil)
       // The old agent and the new one when a tab moved between them; none for
       // a page outside any agent, which nobody reads yet.
-      for (const agentSlug of changedAgents) announcePresenceChanged(agentSlug)
+      for (const agentSlug of changedAgents) announcePresenceChanged(agentSlug, move)
     } catch (error) {
       // This person's own tabs wrote at once more often than the write
       // retries. The tab reports again within 30 s, so this is a report not
@@ -121,11 +124,11 @@ export const agentPresenceBatch = new Hono().post('/',
     const readable = await getReadableAgentIds(c, ids)
     const presence = await readPresence(await peopleWhoCanOpen([...readable]))
     const profiles = await getUserSummaries([...presence.values()].flatMap(here => here.map(entry => entry.userId)))
-    const hereIn = (id: string): PresentPerson[] => (presence.get(id) ?? []).flatMap(({ userId, place, details }) => {
+    const hereIn = (id: string): PresentPerson[] => (presence.get(id) ?? []).flatMap(({ userId, place, details, since, order }) => {
       // A person deleted since their last report has no profile, and is not here.
       const profile = profiles.get(userId)
       return profile
-        ? [{ id: profile.id, name: profile.name, email: profile.email, image: profile.image, avatarColor: profile.avatarColor, place, ...(details ? { details } : {}) }]
+        ? [{ id: profile.id, name: profile.name, email: profile.email, image: profile.image, avatarColor: profile.avatarColor, place, since, order, ...(details ? { details } : {}) }]
         : []
     })
     return c.json(presenceBatchResponseSchema.parse(Object.fromEntries(resolved.map(([slug, id]) => [

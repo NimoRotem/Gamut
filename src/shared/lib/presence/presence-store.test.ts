@@ -36,7 +36,7 @@ afterEach(() => {
 
 describe('presence store: writing your own record', () => {
   it('shows a person where they reported, and names the agent that changed', async () => {
-    expect(await here('sam', '1', session('s1'))).toEqual({ changedAgents: ['agent-a'] })
+    expect(await here('sam', '1', session('s1'))).toMatchObject({ changedAgents: ['agent-a'], move: { order: { sequence: 0 } } })
     expect(await present()).toEqual(['sam@s1'])
   })
 
@@ -104,19 +104,21 @@ describe('presence store: writing your own record', () => {
     await here('sam', '2', session('s1'))
     expect(await left('sam', '1')).toEqual({ changedAgents: [] })
     expect(await present()).toEqual(['sam@s1'])
-    expect(await left('sam', '2')).toEqual({ changedAgents: ['agent-a'] })
+    expect(await left('sam', '2')).toMatchObject({ changedAgents: ['agent-a'], move: { places: [] } })
     expect(await present()).toEqual([])
   })
 
   it('shows a person in two places when their tabs are in two places', async () => {
     await here('sam', '1', session('s1'))
-    expect(await here('sam', '2', dashboard('revenue'))).toEqual({ changedAgents: ['agent-a'] })
-    expect(await present()).toEqual(['sam@s1', 'sam@revenue'])
+    expect(await here('sam', '2', dashboard('revenue'))).toMatchObject({ changedAgents: ['agent-a'], move: { places: [{ since: T0 }, { since: T0 }] } })
+    expect(await present()).toEqual(['sam@revenue', 'sam@s1'])
   })
 
   it('moves a tab within an agent in one write', async () => {
     await here('sam', '1', session('s1'))
-    expect(await here('sam', '1', dashboard('revenue'))).toEqual({ changedAgents: ['agent-a'] })
+    expect(await here('sam', '1', dashboard('revenue'))).toMatchObject({
+      changedAgents: ['agent-a'], move: { userId: 'sam', places: [{ place: { kind: 'dashboard', dashboardSlug: 'revenue' } }] },
+    })
     expect(await present()).toEqual(['sam@revenue'])
   })
 
@@ -129,13 +131,13 @@ describe('presence store: writing your own record', () => {
 
   it('names no agent for a page outside every agent, and the old agent when a tab goes there', async () => {
     expect(await here('sam', '1', { kind: 'app', page: 'notifications' })).toEqual({ changedAgents: [] })
-    expect(await here('sam', '1', session('s1'))).toEqual({ changedAgents: ['agent-a'] })
-    expect(await here('sam', '1', { kind: 'app', page: 'home' })).toEqual({ changedAgents: ['agent-a'] })
+    expect(await here('sam', '1', session('s1'))).toMatchObject({ changedAgents: ['agent-a'], move: { order: { sequence: 0 } } })
+    expect(await here('sam', '1', { kind: 'app', page: 'home' })).toMatchObject({ changedAgents: ['agent-a'], move: { places: [] } })
     expect(await present()).toEqual([])
   })
 
   it('shows any page of an agent, its home included', async () => {
-    expect(await here('sam', '1', { kind: 'agent', agentSlug: 'agent-a', page: 'home' })).toEqual({ changedAgents: ['agent-a'] })
+    expect(await here('sam', '1', { kind: 'agent', agentSlug: 'agent-a', page: 'home' })).toMatchObject({ changedAgents: ['agent-a'], move: { order: { sequence: 0 } } })
     expect(await present()).toEqual(['sam@home'])
   })
 
@@ -219,7 +221,7 @@ describe('presence store: reading an agent', () => {
     await here('priya', '1', session('s1', 'agent-x'))
     await here('priya', '2', session('secret-plan', 'agent-y'))
     const read = await readPresence(new Map([['agent-x', ['priya']]]))
-    expect(read.get('agent-x')).toEqual([{ userId: 'priya', place: { kind: 'session', sessionId: 's1' } }])
+    expect(read.get('agent-x')).toEqual([{ since: expect.any(Number), order: { generation: expect.any(String), sequence: 0 }, userId: 'priya', place: { kind: 'session', sessionId: 's1' } }])
     expect(JSON.stringify([...read])).not.toMatch(/secret-plan|agent-y/)
   })
 
@@ -228,8 +230,8 @@ describe('presence store: reading an agent', () => {
     await here('maya', '1', session('s9', 'agent-b'))
     const read = await readPresence(new Map([['agent-a', ['sam', 'maya']], ['agent-b', ['maya']], ['agent-c', []]]))
     expect([...read.keys()]).toEqual(['agent-a', 'agent-b', 'agent-c'])
-    expect(read.get('agent-a')).toEqual([{ userId: 'sam', place: { kind: 'session', sessionId: 's1' } }])
-    expect(read.get('agent-b')).toEqual([{ userId: 'maya', place: { kind: 'session', sessionId: 's9' } }])
+    expect(read.get('agent-a')).toEqual([{ since: expect.any(Number), order: { generation: expect.any(String), sequence: 0 }, userId: 'sam', place: { kind: 'session', sessionId: 's1' } }])
+    expect(read.get('agent-b')).toEqual([{ since: expect.any(Number), order: { generation: expect.any(String), sequence: 0 }, userId: 'maya', place: { kind: 'session', sessionId: 's9' } }])
     expect(read.get('agent-c')).toEqual([])
   })
 
@@ -246,7 +248,7 @@ describe('presence store: reading an agent', () => {
     vi.setSystemTime(T0 + 1000)
     await here('sam', '2', session('s1'), { typing: true })
     const read = await readPresence(new Map([['agent-a', ['sam']]]))
-    expect(read.get('agent-a')).toEqual([{ userId: 'sam', place: { kind: 'session', sessionId: 's1' }, details: { typing: true } }])
+    expect(read.get('agent-a')).toEqual([{ since: expect.any(Number), order: { generation: expect.any(String), sequence: 0 }, userId: 'sam', place: { kind: 'session', sessionId: 's1' }, details: { typing: true } }])
   })
 })
 
@@ -287,6 +289,19 @@ describe('presence signals', () => {
     })
   })
 
+  it('sends older feed servers a compatibility hint without location data', async () => {
+    const seen: unknown[] = []
+    const subscription = await globalFeed.subscribe([agentFeedChannel('agent-a')], event => seen.push(event))
+    try {
+      await here('sam', '1', session('s1'))
+      const { move } = await here('sam', '1', session('s2'))
+      expect(move).toBeDefined()
+      announcePresenceChanged('agent-a', move)
+      await backgroundSettled()
+      expect(seen).toEqual([{ type: 'agent_presence_changed', agentSlug: 'agent-a', legacyOnly: 'state' }])
+    } finally { await subscription.unsubscribe() }
+  })
+
   it('announces a change on the agent\'s feed channel, as a hint with no names', async () => {
     const seen: unknown[] = []
     const subscription = await globalFeed.subscribe([agentFeedChannel('agent-a')], event => seen.push(event))
@@ -295,4 +310,28 @@ describe('presence signals', () => {
     expect(seen).toEqual([{ type: 'agent_presence_changed', agentSlug: 'agent-a' }])
     await subscription.unsubscribe()
   })
+})
+
+it('starts fresh after a legacy write or an exhausted server sequence', async () => {
+  const { appState, defineNamespace } = await import('@shared/lib/app-state')
+  const { presenceUserRecordSchema } = await import('./presence-schema')
+  const { z } = await import('zod')
+  const records = defineNamespace({
+    name: 'presence:user', consistency: 'strong', schema: z.object({ tabs: z.array(z.unknown()) }),
+    expiry: { ttlMs: PRESENCE_TTL_MS, onUpdate: 'reset' },
+  })
+  const generation = 'aaaaaaaaaaaa0000'
+  for (const [id, fields] of [
+    ['old', { version: generation }],
+    ['limit', { order: { generation, sequence: Number.MAX_SAFE_INTEGER } }],
+  ] as const) {
+    await appState().insertIfAbsent(records.key(id), { tabs: [{
+      tabId: tabId('1'), since: T0, expiresAt: T0 + PRESENCE_TTL_MS, location: session('A'), ...fields,
+    }] })
+    expect((await here(id, '1', session('B'))).move).toBeUndefined()
+    const current = presenceUserRecordSchema.parse((await appState().get(records.key(id)))!.value)
+    const order = current.tabs[0].order
+    expect(order).toEqual({ generation: expect.not.stringMatching(/^aaaaaaaaaaaa0000$/), sequence: 0 })
+    expect((await here(id, '1', session('C'))).move?.order).toEqual({ ...order, sequence: 1 })
+  }
 })

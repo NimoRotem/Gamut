@@ -74,6 +74,18 @@ describe('presenceLocationOf', () => {
 })
 
 describe('usePresenceHeartbeat', () => {
+  it('renews on a new stream only when already visible and reporting', async () => {
+    render(<PresenceHeartbeat />)
+    await sent()
+    window.dispatchEvent(new Event('presence-stream-ready'))
+    await sent()
+    expect(reports()).toEqual(['here revenue/s1', 'here revenue/s1'])
+    setHidden(true)
+    window.dispatchEvent(new Event('presence-stream-ready'))
+    await sent()
+    expect(reports()).toEqual(['here revenue/s1', 'here revenue/s1', 'left'])
+  })
+
   it('reports on arrival and again every 30 seconds while the page is visible', async () => {
     render(<PresenceHeartbeat />)
     await sent()

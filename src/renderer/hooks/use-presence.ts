@@ -11,20 +11,14 @@ import { useUser } from '@renderer/context/user-context'
 import { useResolvedAgentId } from '@renderer/hooks/use-agents'
 import { usePresenceDetailsStore } from '@renderer/hooks/use-presence-details'
 import { apiFetch } from '@renderer/lib/api'
+import { agentPresenceQueryKey, presenceRefetchInterval } from '@renderer/lib/presence-cache'
+import { PRESENCE_READY, TAB_ID } from '@renderer/lib/presence-tab'
 import { loadAgentPresence } from '@renderer/lib/presence-loader'
 import { useRouteLocation } from '@renderer/router/use-route-location'
 import {
   PRESENCE_HEARTBEAT_MS, presenceDetailsKey, presenceLocationKey,
   type PresenceDetails, type PresenceLocation, type PresenceReport, type PresentPerson,
 } from '@shared/lib/presence/presence-schema'
-
-export const agentPresenceQueryKey = (agentSlug: string) => ['agent-presence', agentSlug] as const
-
-/**
- * One id per tab, for as long as the page lives. It tells this person's tabs
- * apart on the server, so closing one does not remove the other.
- */
-const TAB_ID = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `tab-${Math.random().toString(36).slice(2)}-${Date.now()}`
 
 // Monotonic within TAB_ID, including across heartbeat remounts. A browser
 // may deliver the keepalive leave before an earlier arrival or renewal.
@@ -145,9 +139,14 @@ export function usePresenceHeartbeat(): void {
     reportIfChanged.current = changedSoon
     const unsubscribe = details?.subscribe(changedSoon)
     start()
+    // A preopened stream may have missed the first report. A new connection
+    // after a network gap has no interest until its next report either.
+    const onReady = () => { if (active && said && !document.hidden) renew() }
+    window.addEventListener(PRESENCE_READY, onReady)
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('pagehide', stop)
     return () => {
+      window.removeEventListener(PRESENCE_READY, onReady)
       document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('pagehide', stop)
       unsubscribe?.()
@@ -183,7 +182,7 @@ export function useAgentPresence(agentSlug: string, enabled = true) {
     queryFn: ({ signal }) => loadAgentPresence(queryClient, agentSlug, signal),
     enabled: isAuthMode && enabled,
     staleTime: PRESENCE_HEARTBEAT_MS,
-    refetchInterval: 2 * PRESENCE_HEARTBEAT_MS,
+    refetchInterval: presenceRefetchInterval,
   })
 }
 

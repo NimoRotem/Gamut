@@ -16,3 +16,6 @@ export function writeSnapshotPatch(client: QueryClient, query: Query, value: unk
     if (isInvalidated) query.invalidate()
   })
 }
+
+/** Feature reducers decide whether the event completely describes a safe update. */
+export type SnapshotChange<T> = { action: 'patch'; value: T } | { action: 'ignore' } | { action: 'refetch' }
