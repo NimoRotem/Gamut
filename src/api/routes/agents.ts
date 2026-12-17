@@ -336,6 +336,7 @@ import { resolveSessionDefaults } from '@shared/lib/services/session-defaults'
 import { agentPreferencesUpdateSchema } from '@shared/lib/types/agent-preferences'
 import { cleanupAgentData } from '@shared/lib/services/agent-cleanup-service'
 import { stopInstanceOnAllProviders } from '../../main/host-browser'
+import { parseArtifactWebSocketRoute } from '../../main/artifact-stream-proxy'
 import { deleteBrowserProfile } from '../../main/host-browser/profile-maintenance'
 import { logAuditEvent, logAuditEventOrThrow } from '@shared/lib/services/audit-log-service'
 import { captureException } from '@shared/lib/error-reporting'
@@ -8112,8 +8113,13 @@ const skipProxyRequestHeaders = new Set([
 const conditionalRequestHeaders = new Set(['if-modified-since', 'if-none-match'])
 
 async function proxyArtifactRequest(c: any) {
+  // eslint-disable-next-line local-rules/no-unhandled-throwing-builtins -- c.req.url is always a valid URL
+  const url = new URL(c.req.url)
+  // A path whose dashboard segment is not a dashboard name gets 404.
+  const route = parseArtifactWebSocketRoute(url.pathname)
+  if (!route) return c.json({ error: 'Dashboard not found' }, 404)
   const agentSlug = getAgentId(c)
-  const artifactSlug = c.req.param('artifactSlug')
+  const artifactSlug = route.artifactSlug
 
   const actor = getResolvedAgent(c)
   // Use cached status to avoid spawning docker process
@@ -8123,18 +8129,10 @@ async function proxyArtifactRequest(c: any) {
     return c.json({ error: 'Agent is not running. Start the agent to view this dashboard.' }, 503)
   }
 
-  // Build the container path. The prefix must use the RAW :id route param (the
-  // display slug as it appears in the URL), NOT the resolved canonical agentSlug:
-  // url.pathname still carries the display slug, so an id-based prefix would not be
-  // found (indexOf → -1) and corrupt subPath. The resolved id is only for the
-  // container lookup above.
-  // eslint-disable-next-line local-rules/no-unhandled-throwing-builtins -- c.req.url is always a valid URL
-  const url = new URL(c.req.url)
   const routeSlug = c.req.param('id')
-  const prefix = `/api/agents/${routeSlug}/artifacts/${artifactSlug}`
   const publicBasePath = dashboardMountPath(routeSlug, artifactSlug)
-  const subPath = url.pathname.slice(url.pathname.indexOf(prefix) + prefix.length) || '/'
-  const containerPath = `/artifacts/${artifactSlug}${subPath}${url.search}`
+  const subPath = route.containerPath.slice(`/artifacts/${artifactSlug}`.length)
+  const containerPath = `${route.containerPath}${url.search}`
 
   // Framework router bases are compiled from the canonical id passed to the
   // dashboard process. A display-slug document URL would therefore disagree
@@ -8261,7 +8259,7 @@ agents.get('/:id/browser/status', AgentRead(), async (c) => {
 agents.post('/:id/browser/:action', AgentUser(), async (c) => {
   try {
     const action = c.req.param('action')
-
+    if (!/^[a-z-]+$/.test(action)) return c.json({ error: 'Unknown browser action' }, 404)
 
     const actor = getResolvedAgent(c)
     // Use cached status to avoid spawning docker process

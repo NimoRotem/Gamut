@@ -65,7 +65,7 @@ Schemas: `agent-container/src/widget-schema.ts` (container) and `src/shared/lib/
 
 The dashboard manager skips widget-only artifacts and refuses to `start` one.
 
-HTTP: `GET /widgets`, `POST /artifacts/:slug/widget/refresh`, `GET /artifacts/:slug/widget/logs` — registered before the dashboard proxy.
+HTTP: `GET /widgets`, `POST /artifacts/:slug/widget/refresh` — registered before the dashboard proxy.
 MCP (`widgets` server): `create_widget` (takes `refreshOnTurnEnd`), `refresh_widget`, `list_widgets`.
 
 `refresh_widget` is the agent's QA loop, so it returns the rasterizer's real output: the declared size in light **and** dark at 2x by default (`previews: "all"` for both families, `"none"` to skip), plus the absolute path of every PNG written so the agent can read any of them — including the 3x renders the phone uses. It still warns on a `<script>` tag in `widget.html` and on a validity the script did not compute.
