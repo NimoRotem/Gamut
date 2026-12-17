@@ -21,7 +21,7 @@ export const messageContextSchema = z.object({
   session_trigger: z.enum(['user', 'scheduled', 'webhook', 'integration', 'agent', 'mcp', 'widget-repair']).optional(),
   sender: messageSenderSchema.optional(),
   /** Where the conversation happens: `ui`, or the integration's provider. */
-  channel: z.enum(['ui', 'telegram', 'slack', 'teams', 'imessage', 'linear', 'platform-email', 'recall', 'github']).optional(),
+  channel: z.enum(['ui', 'telegram', 'slack', 'teams', 'imessage', 'linear', 'platform-email', 'recall', 'github', 'atlassian']).optional(),
 }).optional();
 
 export type MessageSender = z.infer<typeof messageSenderSchema>;
