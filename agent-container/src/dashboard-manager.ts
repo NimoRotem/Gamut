@@ -236,6 +236,11 @@ interface DashboardInfo {
   rebuild: ChildProcess | null
 }
 
+/** Text for the plain starter's HTML, which sits inside a JS template literal. */
+function starterText(value: string): string {
+  return value.replace(/[&<>"'`\\$]/g, (char) => `&#${char.charCodeAt(0)};`)
+}
+
 class DashboardManager {
   private dashboards: Map<string, DashboardInfo> = new Map()
   private nextPort = DASHBOARD_BASE_PORT
@@ -996,16 +1001,16 @@ const html = \`<!DOCTYPE html>
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${name}</title>
+  <title>${starterText(name)}</title>
   <style>
 \${tokensCss}
   </style>
 </head>
 <body>
   <main class="sa-page">
-    <header><h1>${name}</h1></header>
+    <header><h1>${starterText(name)}</h1></header>
     <section class="sa-card">
-      <p style="margin: 0">${description || 'Dashboard is running.'}</p>
+      <p style="margin: 0">${starterText(description || 'Dashboard is running.')}</p>
     </section>
   </main>
 </body>

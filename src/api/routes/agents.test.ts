@@ -9563,6 +9563,18 @@ describe('artifact proxy — subPath uses the raw display-slug URL', () => {
     })
   })
 
+  it('forwards the dashboard\'s own cookies but not the viewer\'s sign-in', async () => {
+    mockContainerFetch.mockResolvedValue(new Response('ok'))
+
+    await app.request('http://localhost/api/agents/abc1234567/artifacts/dash/api/data', {
+      headers: { cookie: 'better-auth.session_token=viewer; dash_own=keep', authorization: 'Bearer viewer' },
+    })
+
+    const forwarded = mockContainerFetch.mock.calls[0]?.[1]?.headers
+    expect(forwarded.cookie).toBe('dash_own=keep')
+    expect(forwarded).not.toHaveProperty('authorization')
+  })
+
   it('removes upstream validators only for transformed HTML documents', async () => {
     mockContainerFetch.mockResolvedValue(
       new Response('<html><head></head><body>ok</body></html>', {

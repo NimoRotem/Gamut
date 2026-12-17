@@ -214,6 +214,22 @@ export function rewriteDashboardCookiePath(cookie: string, basePath: string): st
   return cookie.replace(pathAttribute, `${match[1]} Path=${scopedPath}`)
 }
 
+// The viewer's Gamut sign-in: Better Auth's cookies (chunked and `__Secure-`
+// forms included) and the meeting participant cookie. A dashboard server is
+// agent-written code, so these and Authorization never reach it.
+const VIEWER_CREDENTIAL_COOKIE = /^(?:__Secure-)?better-auth\.|^gamut_meeting_participant$/
+
+/** The value to forward to the dashboard server for a viewer request header, or undefined to drop it. */
+export function dashboardUpstreamHeader(name: string, value: string): string | undefined {
+  const normalizedName = name.toLowerCase()
+  if (normalizedName === 'authorization') return undefined
+  if (normalizedName !== 'cookie') return value
+  const kept = value.split(';')
+    .map((pair) => pair.trim())
+    .filter((pair) => pair && !VIEWER_CREDENTIAL_COOKIE.test(pair.split('=', 1)[0]))
+  return kept.length > 0 ? kept.join('; ') : undefined
+}
+
 function getSetCookieValues(headers: Headers): string[] {
   const values = (headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.()
   if (values && values.length > 0) return values
