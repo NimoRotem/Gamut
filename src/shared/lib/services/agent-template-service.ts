@@ -449,10 +449,11 @@ class ExportProblems {
   ) {}
 
   add(workspacePath: string, error: unknown, what = 'left out'): void {
-    console.warn(`[AgentExport] ${this.agentSlug}: ${workspacePath} ${what}:`, error)
     const code = String((error as { code?: unknown } | null)?.code ?? 'unknown')
     this.codes[code] = (this.codes[code] ?? 0) + 1
-    this.lines.push(`${workspacePath}: ${what} (${error instanceof Error ? error.message : String(error)})`)
+    const line = `${workspacePath}: ${what} (${error instanceof Error ? error.message : String(error)})`
+    console.warn(`[AgentExport] ${this.agentSlug}: ${line}`)
+    this.lines.push(line)
   }
 
   /** The text for EXPORT_PROBLEMS_FILE, or null when there is nothing to say. Sentry gets counts: file names are the customer's. */
