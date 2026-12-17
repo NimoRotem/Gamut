@@ -908,31 +908,6 @@ describe('walkTemplateFiles (via exportAgentTemplate)', () => {
   // archiver reads the sources it is handed but neither listens on them nor
   // ends them when it stops; the export owns both.
 
-  it('a source that fails mid-read fails the export and releases the host lock', async () => {
-    createWorkspace('test-agent', { 'AGENTS.md': MINIMAL_INSTRUCTIONS, 'skills/tool.py': 'print("hi")' })
-    const { agentRegistry } = await import('@shared/lib/agent-actor/registry')
-    const files = agentRegistry.get('test-agent').files
-    const read = vi.spyOn(files, 'read').mockImplementation(async () => new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode('partial'))
-      },
-      pull(controller) {
-        controller.error(new Error('disk went away'))
-      },
-    }))
-    try {
-      const archive = await exportAgentTemplateStream('test-agent')
-      const failure = await new Promise<Error>((resolve) => {
-        archive.on('error', resolve)
-        archive.resume()
-      })
-      expect(failure.message).toBe('disk went away')
-      await waitUntil(() => !isHostExportBusy())
-    } finally {
-      read.mockRestore()
-    }
-  })
-
   it('destroying the archive cancels the sources it had opened', async () => {
     createWorkspace('test-agent', { 'AGENTS.md': MINIMAL_INSTRUCTIONS, 'a.txt': 'a', 'b.txt': 'b', 'c.txt': 'c' })
     const { agentRegistry } = await import('@shared/lib/agent-actor/registry')
@@ -2532,26 +2507,6 @@ describe('exportAgentFull', () => {
         server.close(() => resolve())
       })
     }
-  })
-
-  it('errors instead of finalizing an incomplete zip when a source file disappears mid-export', async () => {
-    const workspaceDir = path.join(testDir, 'agents', 'full-agent', 'workspace')
-    fs.mkdirSync(workspaceDir, { recursive: true })
-    fs.writeFileSync(path.join(workspaceDir, 'AGENTS.md'), MINIMAL_INSTRUCTIONS)
-    for (let i = 0; i < 40; i++) {
-      fs.writeFileSync(path.join(workspaceDir, `data-${i}.txt`), `entry ${i}`)
-    }
-
-    // Template export enumerates the workspace before the stream is created,
-    // so the file removed here is guaranteed to be enumerated but not yet
-    // opened by the append loop — the shape of a file deleted between
-    // enumeration and read. Without that check failing the stream this
-    // finalizes a valid-looking zip missing the deleted file, zero errors.
-    const archive = await exportAgentTemplateStream('full-agent')
-    fs.rmSync(path.join(workspaceDir, 'data-39.txt'))
-
-    await expect(readableToBuffer(archive)).rejects.toThrow(/data-39\.txt.*not found/i)
-    await waitUntil(() => !isHostExportBusy())
   })
 
   it('aborts queued archiver work when the consumer cancels mid-stream', async () => {

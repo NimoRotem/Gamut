@@ -292,7 +292,10 @@ import {
   xAgentDecisionSchema,
   xAgentOperationSchema,
 } from '@shared/lib/services/x-agent-policy-service'
+import { readExportReport, storeExportReport } from '@shared/lib/services/export-report'
+import { exportIdSchema } from '@shared/lib/services/export-report-schema'
 import {
+  type OnExportReport,
   exportAgentTemplate,
   exportAgentFull,
   isHostExportBusy,
@@ -6324,12 +6327,26 @@ function exportRouteError(c: Context, error: unknown, fallback: string) {
   return c.json({ error: message }, 500)
 }
 
+// The client names its export (`?exportId=`) to ask how it ended once the
+// download does: files left out, or why the stream broke off.
+function exportReporter(c: Context, slug: string): OnExportReport | undefined {
+  const exportId = exportIdSchema.safeParse(c.req.query('exportId'))
+  return exportId.success ? (report) => storeExportReport(slug, exportId.data, report) : undefined
+}
+
+// GET /api/agents/:id/export-report/:exportId - How an export ended
+agents.get('/:id/export-report/:exportId', AgentAdmin(), async (c) => {
+  const exportId = exportIdSchema.safeParse(c.req.param('exportId'))
+  const report = exportId.success ? await readExportReport(getAgentId(c), exportId.data) : null
+  return report ? c.json(report) : c.json({ error: 'Export report not found' }, 404)
+})
+
 // POST /api/agents/:id/export-template - Export agent as ZIP download
 agents.post('/:id/export-template', AgentAdmin(), async (c) => {
   try {
     const slug = getAgentId(c)
     const agent = await getAgent(slug)
-    const zipStream = await exportAgentTemplate(slug, c.req.raw.signal)
+    const zipStream = await exportAgentTemplate(slug, c.req.raw.signal, exportReporter(c, slug))
     return sendLockedExportStream(zipStream, () => {
       background(logAuditEvent({ userId: getCurrentUserId(c), object: 'agent', objectId: slug, action: 'exported', details: { type: 'template' } }), { name: 'agents-route.audit-export' })
       return packageDownloadResponse(zipStream, `${agent?.frontmatter.name || slug}-template${AGENT_PACKAGE_EXTENSION}`)
@@ -6344,7 +6361,7 @@ agents.post('/:id/export-full', AgentAdmin(), async (c) => {
   try {
     const slug = getAgentId(c)
     const agent = await getAgent(slug)
-    const zipStream = await exportAgentFull(slug, c.req.raw.signal)
+    const zipStream = await exportAgentFull(slug, c.req.raw.signal, exportReporter(c, slug))
     return sendLockedExportStream(zipStream, () => {
       background(logAuditEvent({ userId: getCurrentUserId(c), object: 'agent', objectId: slug, action: 'exported', details: { type: 'full' } }), { name: 'agents-route.audit-export' })
       return packageDownloadResponse(zipStream, `${agent?.frontmatter.name || slug}-full${AGENT_PACKAGE_EXTENSION}`)

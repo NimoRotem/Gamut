@@ -39,6 +39,7 @@ import {
   type AgentOperations,
   type FileEntry,
   type FileOps,
+  type FileStat,
 } from '@shared/lib/agent-actor'
 import { copyHostDirIntoWorkspace } from '@shared/lib/agent-actor/copy-into-workspace'
 import { SESSION_METADATA_FILE, SET_ASIDE_SESSION_METADATA_PREFIX } from './session-metadata-file'
@@ -75,6 +76,8 @@ import type { ApiAgent } from '@shared/lib/types/api'
 import type { AgentFrontmatter } from '@shared/lib/types/agent'
 import { captureException } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
+import { ExportFailedError, exportFailureMessage, ExportProblems } from './export-report'
+import type { ExportReport } from './export-report-schema'
 import { pruneInstalledTemplateIfInvalid, readSkillsetAuthScreen } from './skillset-reconcile'
 import type { SkillsetAuthContext } from '@shared/lib/skillset-provider/base-skillset-provider'
 
@@ -282,12 +285,25 @@ function joinTreePath(dir: string, name: string): string {
  * - Everything else under `.claude/` is excluded (debug, todos, projects, state files)
  * - `.browser-profile/`, `uploads/` are excluded entirely
  * - `.DS_Store`, `.env`, session files are excluded at any level
+ *
+ * A folder that cannot be listed fails the walk, unless `onUnlistable` takes
+ * it: then the walk goes on without it. The root always fails it.
  */
-async function walkTemplateFiles(tree: TemplateTree): Promise<string[]> {
+async function walkTemplateFiles(
+  tree: TemplateTree,
+  onUnlistable?: (dir: string, error: unknown) => void,
+): Promise<string[]> {
   const files: string[] = []
 
   async function walk(dir: string, depth: number): Promise<void> {
-    const entries = await tree.list(dir)
+    let entries: Array<Pick<FileEntry, 'name' | 'kind'>>
+    try {
+      entries = await tree.list(dir)
+    } catch (error) {
+      if (dir === '' || !onUnlistable) throw error
+      onUnlistable(dir, error)
+      return
+    }
 
     for (const entry of entries) {
       const relativePath = joinTreePath(dir, entry.name)
@@ -319,7 +335,8 @@ async function walkTemplateFiles(tree: TemplateTree): Promise<string[]> {
     let entries: Array<Pick<FileEntry, 'name' | 'kind'>>
     try {
       entries = await tree.list(claudeDir)
-    } catch {
+    } catch (error) {
+      onUnlistable?.(claudeDir, error)
       return
     }
 
@@ -344,6 +361,7 @@ async function walkTemplateFiles(tree: TemplateTree): Promise<string[]> {
 async function walkFullExportFiles(
   files: FileOps,
   onFile: (workspacePath: string) => Promise<void>,
+  onUnlistable: (dir: string, error: unknown) => void,
   signal?: AbortSignal,
 ): Promise<void> {
   async function walk(dir: string): Promise<void> {
@@ -352,8 +370,10 @@ async function walkFullExportFiles(
     let entries: FileEntry[]
     try {
       entries = await files.list(dir)
-    } catch {
-      return // skip directories we can't read
+    } catch (error) {
+      if (dir === '') throw error
+      onUnlistable(dir, error)
+      return
     }
 
     for (const entry of entries) {
@@ -415,6 +435,99 @@ async function withHostExportLock<T>(fn: () => Promise<T>): Promise<T> {
 /** Entries queued in archiver ahead of the one it is writing: enough to keep it busy, few enough to bound open files. */
 const ZIP_APPEND_WINDOW = 4
 
+/** Told how the export ended, before its stream does, so whoever reads the stream can look it up after. */
+export type OnExportReport = (report: ExportReport) => Promise<void>
+
+/** The importer refuses an archive without them, so an export that cannot read them has nothing to deliver. */
+const INSTRUCTIONS_FILES = new Set(['AGENTS.md', 'CLAUDE.md'])
+
+/**
+ * The name each workspace file has in the archive: its path, but with no
+ * backslash. The zip format's separator is `/`, and a reader takes a `\` for
+ * one (archiver writes it as `/` itself), so `a\b.txt` would come back as a
+ * file `b.txt` in a folder `a`. Such a name gets `_` instead, and a number
+ * when the folder already has a file of that name.
+ */
+function createArchiveNames(files: FileOps): (workspacePath: string) => Promise<string> {
+  const given = new Map<string, string>()
+  const taken = new Set<string>()
+
+  async function nameIn(dir: string, name: string): Promise<string> {
+    const source = joinTreePath(dir, name)
+    const known = given.get(source)
+    if (known !== undefined) return known
+    const { name: stem, ext } = path.posix.parse(name.replaceAll('\\', '_'))
+    for (let n = 1; ; n++) {
+      const candidate = n === 1 ? `${stem}${ext}` : `${stem}-${n}${ext}`
+      const beside = joinTreePath(dir, candidate)
+      if (taken.has(beside) || (await files.stat(beside)) !== null) continue
+      taken.add(beside)
+      given.set(source, candidate)
+      return candidate
+    }
+  }
+
+  return async (workspacePath) => {
+    if (!workspacePath.includes('\\')) return workspacePath
+    let dir = ''
+    const names: string[] = []
+    for (const segment of workspacePath.split('/')) {
+      names.push(segment.includes('\\') ? await nameIn(dir, segment) : segment)
+      dir = joinTreePath(dir, segment)
+    }
+    return names.join('/')
+  }
+}
+
+/**
+ * A workspace file as a stream that never fails. Opening it and reading its
+ * first bytes still throws, so a file that cannot be read at all is left out
+ * before the archive has an entry for it. After that the entry is being
+ * written and cannot be taken back: a read that fails ends the stream early
+ * and is told to `onCutShort`.
+ */
+async function openExportSource(
+  files: FileOps,
+  workspacePath: string,
+  onCutShort: (error: unknown) => void,
+): Promise<Readable> {
+  const reader = (await files.read(workspacePath)).getReader()
+  const nextChunk = async (): Promise<Uint8Array | null> => {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) return null
+      if (value.byteLength > 0) return value
+    }
+  }
+  let first: { chunk: Uint8Array | null } | null = { chunk: await nextChunk() }
+  return new Readable({
+    read() {
+      if (first) {
+        const { chunk } = first
+        first = null
+        this.push(chunk)
+        return
+      }
+      background(async () => {
+        let chunk: Uint8Array | null = null
+        try {
+          chunk = await nextChunk()
+        } catch (error) {
+          if (!this.destroyed) onCutShort(error)
+        }
+        this.push(chunk)
+      }, { name: 'agent-template.read-export-source' })
+    },
+    destroy(error, callback) {
+      // Closes the file under it. Already ended or failed: nothing left to cancel.
+      background(async () => {
+        await reader.cancel().catch(() => undefined)
+        callback(error)
+      }, { name: 'agent-template.close-export-source' })
+    },
+  })
+}
+
 // Queue files into an archiver and return it immediately so the HTTP response
 // can start flushing. zlibLevel is per-call: full export uses 1, templates stay at 9.
 //
@@ -423,14 +536,20 @@ const ZIP_APPEND_WINDOW = 4
 // so `add` waits for the queue to drain below a small window before opening
 // the next file: a ten-thousand-file workspace never has ten thousand files
 // open at once. `addBytes` appends an entry that is no file of the workspace.
+//
+// A file that cannot be read does not end the export: it is recorded in
+// `problems` and the rest goes on. What does end it: instructions that cannot
+// be read, a workspace that is gone, and a failure of the archive itself.
 function createWorkspaceZipStream(
   files: FileOps,
+  problems: ExportProblems,
   addFiles: (
     add: (workspacePath: string, entryName?: string) => Promise<void>,
     addBytes: (entryName: string, bytes: string) => void,
   ) => Promise<void>,
   signal: AbortSignal | undefined,
   zlibLevel: number,
+  onReport: OnExportReport | undefined,
 ): Readable {
   let released = false
   const release = () => {
@@ -444,7 +563,7 @@ function createWorkspaceZipStream(
 
   // Every source archiver is reading. archiver's abort() drops its queues
   // but leaves a source it has opened reading on, so a stop ends them here;
-  // destroying a source made from a web stream cancels that stream.
+  // destroying a source cancels the workspace stream under it.
   const sources = new Set<Readable>()
   const stopSources = () => {
     for (const source of sources) source.destroy()
@@ -473,33 +592,51 @@ function createWorkspaceZipStream(
     stopped = true
     notify()
   }
+  const inFlightBelow = async (limit: number): Promise<void> => {
+    while (inFlight >= limit && !stopped) {
+      await new Promise<void>((resolve) => {
+        wake = resolve
+      })
+    }
+  }
   archive.on('entry', () => {
     inFlight -= 1
     notify()
   })
   archive.once('close', stopAppending)
 
-  // on(), not once(): a workspace that changes under the walk (agent deleted
-  // mid-export) can make archiver emit one error per queued entry, and the
-  // first listener would be the only one. Zero listeners on the second error
-  // is an uncaughtException, which quits the app. release() is idempotent,
-  // and stopArchive() is a no-op once the archive is destroyed. A source
-  // stream that fails mid-read surfaces here too; archiver would otherwise
-  // carry on and finalize a valid-looking but INCOMPLETE zip.
-  archive.on('error', (err) => {
-    release()
+  // The report is a courtesy to the client; an export must not fail for it.
+  const report = async (ending: ExportReport): Promise<void> => {
+    try {
+      await onReport?.(ending)
+    } catch (error) {
+      captureException(error, { tags: { area: 'agent-export', op: 'store-report' } })
+    }
+  }
+
+  // Ends the export for a reason of its own (not a client that left). The
+  // report goes first: the client looks for it when its download breaks.
+  let failed = false
+  const fail = async (err: Error): Promise<void> => {
+    if (failed || archive.destroyed || signal?.aborted) return
+    failed = true
     stopAppending()
+    problems.captureFailure(err)
+    await report({ status: 'failed', error: exportFailureMessage(err) })
     stopArchive(err)
-  })
+    release()
+  }
+  const failInBackground = (err: Error) => background(fail(err), { name: 'agent-template.fail-export' })
+
+  // on(), not once(): archiver can emit one error per queued entry, and the
+  // first listener would be the only one. Zero listeners on the second error
+  // is an uncaughtException, which quits the app. fail() acts once.
+  archive.on('error', failInBackground)
 
   // A warning is what archiver emits when it drops an entry on its own (a
   // path it could not lstat). Every entry here is a stream `add` opened
-  // itself, so a warning always means something was silently dropped —
-  // escalate it to a stream error.
-  archive.on('warning', (warning) => {
-    stopArchive(warning)
-    release()
-  })
+  // itself, so a warning means something was dropped without a record of it.
+  archive.on('warning', failInBackground)
 
   // destroy() alone — a caller tearing the stream down without the request
   // abort signal firing — only destroys the Transform; archiver keeps its
@@ -512,43 +649,47 @@ function createWorkspaceZipStream(
     stopSources()
   })
 
+  const archiveNameOf = createArchiveNames(files)
+
+  const unreadableInstructions = (workspacePath: string, cause: unknown) =>
+    new ExportFailedError(`The agent's instructions (${workspacePath}) could not be read.`, { cause })
+
   const add = async (workspacePath: string, entryName = workspacePath): Promise<void> => {
-    while (inFlight >= ZIP_APPEND_WINDOW && !stopped) {
-      await new Promise<void>((resolve) => {
-        wake = resolve
-      })
-    }
+    await inFlightBelow(ZIP_APPEND_WINDOW)
     if (stopped || signal?.aborted) return
-    // Enumerated a moment ago; gone now means the workspace changed under the
-    // export. Fail the stream rather than finalize a zip missing the file.
-    const stat = await files.stat(workspacePath)
-    if (!stat || stat.kind !== 'file') throw new WorkspaceFileError('not-found', `${workspacePath}: File not found`)
-    const body = await files.read(workspacePath).catch((err: unknown) => {
-      // Gone between the stat and the open: name the file, as the stat check does.
-      if (err instanceof WorkspaceFileError && err.code === 'not-found') {
-        throw new WorkspaceFileError('not-found', `${workspacePath}: File not found`)
+    let opened: { stat: FileStat; name: string; source: Readable }
+    try {
+      // Listed a moment ago; the agent may have deleted or replaced it since.
+      const stat = await files.stat(workspacePath)
+      if (!stat) throw new WorkspaceFileError('not-found')
+      if (stat.kind !== 'file') throw new WorkspaceFileError('not-a-file')
+      const name = await archiveNameOf(entryName)
+      const source = await openExportSource(files, workspacePath, (error) => {
+        if (INSTRUCTIONS_FILES.has(workspacePath)) failInBackground(unreadableInstructions(workspacePath, error))
+        else problems.cutShort(workspacePath, error)
+      })
+      opened = { stat, name, source }
+    } catch (error) {
+      if (INSTRUCTIONS_FILES.has(workspacePath)) {
+        throw unreadableInstructions(workspacePath, error)
       }
-      throw err
-    })
-    if (stopped) {
-      await body.cancel().catch(() => undefined)
+      problems.leftOut(workspacePath, error)
       return
     }
-    const source = Readable.fromWeb(body as import('stream/web').ReadableStream<Uint8Array>)
+    const { stat, name, source } = opened
+    if (stopped || signal?.aborted) {
+      source.destroy()
+      return
+    }
     sources.add(source)
     source.once('close', () => sources.delete(source))
-    // archiver does not listen on a source it is handed: a read that fails
-    // mid-way would otherwise be an unhandled stream error, with the export
-    // lock held and a valid-looking but incomplete zip on the way. Fail the
-    // whole export instead, the way the archive's own errors do.
-    source.once('error', (err) => {
-      release()
-      stopAppending()
-      stopArchive(err)
-    })
+    // It reports a failed read instead of failing. Should it fail all the
+    // same, archiver does not listen, and an unheard stream error quits the app.
+    source.once('error', failInBackground)
+    if (name !== entryName) problems.archivedAs(workspacePath, name)
     inFlight += 1
     archive.append(source, {
-      name: entryName,
+      name,
       date: new Date(stat.mtimeMs),
       // With its mode: a script that is executable in the workspace is
       // executable where the zip is extracted.
@@ -560,6 +701,16 @@ function createWorkspaceZipStream(
     if (stopped || signal?.aborted) return
     inFlight += 1
     archive.append(bytes, { name: entryName })
+  }
+
+  // Files are left out one at a time; a workspace that is gone (the agent was
+  // deleted, its volume went away) leaves out all the rest, and must not pass
+  // for an export.
+  const assertWorkspaceRemains = async (): Promise<void> => {
+    const entries = await files.list('').catch((error: unknown) => {
+      throw new ExportFailedError('The agent\'s files became unavailable during the export.', { cause: error })
+    })
+    if (entries.length === 0) throw new ExportFailedError('The agent\'s files became unavailable during the export.')
   }
 
   const onAbort = () => {
@@ -575,11 +726,16 @@ function createWorkspaceZipStream(
         return
       }
       await addFiles(add, addBytes)
+      // Every entry written: only now is it known which of them were cut short.
+      await inFlightBelow(1)
+      if (stopped || signal?.aborted || archive.destroyed) return
+      if (problems.any) await assertWorkspaceRemains()
+      problems.captureLeftOut()
+      await report(problems.completed())
       if (signal?.aborted || archive.destroyed) return
       await archive.finalize()
     } catch (err) {
-      stopArchive(err instanceof Error ? err : new Error(String(err)))
-      release()
+      await fail(err instanceof Error ? err : new Error(String(err)))
     } finally {
       signal?.removeEventListener('abort', onAbort)
     }
@@ -588,7 +744,11 @@ function createWorkspaceZipStream(
   return archive
 }
 
-export async function exportAgentTemplate(agentSlug: string, signal?: AbortSignal): Promise<Readable> {
+export async function exportAgentTemplate(
+  agentSlug: string,
+  signal?: AbortSignal,
+  onReport?: OnExportReport,
+): Promise<Readable> {
   return withHostExportLock(async () => {
     const actor = await catalog.get(agentSlug)
     if (!actor) throw new Error('Agent workspace not found')
@@ -598,39 +758,58 @@ export async function exportAgentTemplate(agentSlug: string, signal?: AbortSigna
       throw new Error('Agent instructions not found in agent workspace')
     }
 
-    const templateFiles = await walkTemplateFiles(workspaceTree(actor.files))
-    return createWorkspaceZipStream(actor.files, async (add) => {
+    const problems = new ExportProblems(agentSlug, 'template')
+    const templateFiles = await walkTemplateFiles(
+      workspaceTree(actor.files),
+      (dir, error) => problems.leftOut(`${dir}/`, error),
+    )
+    return createWorkspaceZipStream(actor.files, problems, async (add) => {
       for (const workspacePath of templateFiles) {
         if (signal?.aborted) return
         await add(workspacePath, templatePathOf(workspacePath, templateFiles))
       }
-    }, signal, 9) // shareable .agent — size over host CPU
+    }, signal, 9, onReport) // shareable .agent — size over host CPU
   })
 }
 
-export async function exportAgentFull(agentSlug: string, signal?: AbortSignal): Promise<Readable> {
+export async function exportAgentFull(
+  agentSlug: string,
+  signal?: AbortSignal,
+  onReport?: OnExportReport,
+): Promise<Readable> {
   return withHostExportLock(async () => {
     const agent = await catalog.get(agentSlug)
     if (!agent) throw new Error('Agent workspace not found')
 
     const { files, sessions } = agent
-    // A file the actor did not find when it first used the index (its
-    // volume came back since) would otherwise be skipped below, not exported.
-    await sessions.ingestMetadataFile()
+    const problems = new ExportProblems(agentSlug, 'full')
     const rootFiles = (await files.list('')).map((entry) => entry.path)
     // The session index is not a file of the workspace: the archive carries
-    // it in its portable form, which an import takes back in.
-    const sessionMetadata = JSON.stringify(await sessions.exportMetadata(), null, 2)
+    // it in its portable form, which an import takes back in. Without it an
+    // import still has every conversation, only not its name.
+    let sessionMetadata: string | null = null
+    try {
+      // A file the actor did not find when it first used the index (its
+      // volume came back since) would otherwise be skipped below, not exported.
+      let notIngested: { error: unknown } | null = null
+      await sessions.ingestMetadataFile().catch((error: unknown) => { notIngested = { error } })
+      sessionMetadata = JSON.stringify(await sessions.exportMetadata(), null, 2)
+      if (notIngested) throw (notIngested as { error: unknown }).error
+    } catch (error) {
+      problems.leftOut(SESSION_METADATA_FILE, error)
+    }
     return createWorkspaceZipStream(
       files,
+      problems,
       async (add, addBytes) => {
-        addBytes(SESSION_METADATA_FILE, sessionMetadata)
+        if (sessionMetadata !== null) addBytes(SESSION_METADATA_FILE, sessionMetadata)
         await walkFullExportFiles(files, async (workspacePath) => {
           if (workspacePath !== SESSION_METADATA_FILE) await add(workspacePath, templatePathOf(workspacePath, rootFiles))
-        }, signal)
+        }, (dir, error) => problems.leftOut(`${dir}/`, error), signal)
       },
       signal,
       1, // large workspaces — level 9 pegs 0.5 vCPU hosts
+      onReport,
     )
   })
 }

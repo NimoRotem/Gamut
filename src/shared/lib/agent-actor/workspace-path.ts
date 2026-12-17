@@ -62,12 +62,17 @@ export class WorkspaceFileError extends Error {
  * `/workspace` and `/workspace/…`. Throws `invalid-path` for NUL bytes, for an
  * absolute path that is not under `/workspace`, and for any `..` that would
  * climb above the root.
+ *
+ * A backslash is a separator only on Windows. Everywhere else it is an
+ * ordinary character of a name (an agent can write `a\b.txt`), and reading it
+ * as a separator would name another file: the listed one could not be opened,
+ * and a delete would reach for `b.txt` in a folder `a`.
  */
 export function normalizeWorkspacePath(input: string): string {
   if (typeof input !== 'string' || input.includes('\0')) {
     throw new WorkspaceFileError('invalid-path')
   }
-  let p = input.replace(/\\/g, '/')
+  let p = process.platform === 'win32' ? input.replace(/\\/g, '/') : input
   if (p === '/workspace' || p.startsWith('/workspace/')) {
     p = p.slice('/workspace'.length).replace(/^\/+/, '')
   }

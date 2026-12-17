@@ -10315,7 +10315,26 @@ describe('POST /api/agents/:id/export-full', () => {
     expect(res.headers.get('Content-Disposition')).toContain('Nutrition%20Agent-full.agent')
     expect(res.headers.get('Content-Length')).toBeNull()
     expect(Buffer.from(await res.arrayBuffer())).toEqual(fakeZip)
-    expect(exportAgentFull).toHaveBeenCalledWith('pvb86kldy6', expect.any(AbortSignal))
+    expect(exportAgentFull).toHaveBeenCalledWith('pvb86kldy6', expect.any(AbortSignal), undefined)
+  })
+
+  it('keeps the report of an export the client named, for that agent only', async () => {
+    const exportId = '6f2b7c1e-58a4-4d0b-9a51-0c1d2e3f4a5b'
+    const report = { status: 'failed' as const, error: 'The disk went away.' }
+    vi.mocked(getAgent).mockResolvedValue({ frontmatter: { name: 'Nutrition Agent' } } as any)
+    vi.mocked(exportAgentFull).mockImplementation(async (_slug, _signal, onReport) => {
+      await onReport!(report)
+      return Readable.from(Buffer.from('PK'))
+    })
+
+    const exported = await app.request(`http://localhost/api/agents/pvb86kldy6/export-full?exportId=${exportId}`, { method: 'POST' })
+    expect(exported.status).toBe(200)
+
+    const read = await app.request(`http://localhost/api/agents/pvb86kldy6/export-report/${exportId}`)
+    expect(await read.json()).toEqual(report)
+    for (const other of [`otheragent/export-report/${exportId}`, 'pvb86kldy6/export-report/not-an-id']) {
+      expect((await app.request(`http://localhost/api/agents/${other}`)).status).toBe(404)
+    }
   })
 
   it('returns 500 when export throws before the stream starts', async () => {
@@ -10401,7 +10420,7 @@ describe('POST /api/agents/:id/export-template', () => {
     expect(res.headers.get('Content-Disposition')).toContain('Nutrition%20Agent-template.agent')
     expect(res.headers.get('Content-Length')).toBeNull()
     expect(Buffer.from(await res.arrayBuffer())).toEqual(fakeZip)
-    expect(exportAgentTemplate).toHaveBeenCalledWith('pvb86kldy6', expect.any(AbortSignal))
+    expect(exportAgentTemplate).toHaveBeenCalledWith('pvb86kldy6', expect.any(AbortSignal), undefined)
   })
 
   it('returns 409 when another export is already in progress', async () => {

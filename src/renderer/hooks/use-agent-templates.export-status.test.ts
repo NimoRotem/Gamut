@@ -8,6 +8,7 @@ const apiFetchMock = vi.fn()
 vi.mock('@renderer/lib/api', () => ({
   apiFetch: (...args: unknown[]) => apiFetchMock(...args),
 }))
+vi.mock('@renderer/components/agents/export-report-toast', () => ({ showExportReport: vi.fn() }))
 vi.mock('@renderer/lib/download', () => ({
   downloadBlob: vi.fn(() => Promise.resolve()),
 }))
@@ -71,6 +72,12 @@ describe('useExportAgentFull host status cache', () => {
     apiFetchMock.mockImplementation((url: string) => {
       if (url === '/api/agents/export-status') {
         return Promise.resolve({ ok: true, json: async () => ({ inProgress: false }) })
+      }
+      if (url.includes('/export-report/')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ status: 'complete', problems: [], problemCount: 0, renamed: [], renamedCount: 0 }),
+        })
       }
       return new Promise((resolve) => {
         resolveExport = resolve
