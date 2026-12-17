@@ -15,12 +15,14 @@ const reaching = (object: ActorObject) => ({ AGENT: { getByName: () => object } 
 /** The actor in the agent's object, reached the way RPC reaches it: arguments and results are cloned, and the caller's async context stays behind. */
 function overRpc(actor: Partial<Record<string, unknown>>) {
   const calls: Array<{ path: string; args: unknown[] }> = []
+  const crossed: unknown[] = []
   const object: ActorObject = {
     actorCall: async (path, args, _callerVersion, actingUserId) => {
       calls.push({ path, args })
       const cloned = path === 'container.fetch' ? args : structuredClone(args)
       const outcome = await runOutsideRequestUser(() => runActorOp(actor as unknown as AgentActor, path, cloned, actingUserId))
       if (path === 'container.fetch') return outcome
+      if ('value' in outcome) crossed.push(outcome.value)
       // A stream crosses RPC only when it is a byte stream; it is transferred, not cloned.
       if ('value' in outcome && outcome.value instanceof ReadableStream) {
         outcome.value.getReader({ mode: 'byob' }).releaseLock()
@@ -29,7 +31,7 @@ function overRpc(actor: Partial<Record<string, unknown>>) {
       return structuredClone(outcome)
     },
   }
-  return { client: new CloudflareAgentActor('sales-agent', reaching(object)), calls }
+  return { client: new CloudflareAgentActor('sales-agent', reaching(object)), calls, crossed }
 }
 
 describe('CloudflareAgentActor', () => {
@@ -110,6 +112,18 @@ describe('CloudflareAgentActor', () => {
     await vi.waitFor(() => expect(cancel).toHaveBeenCalled())
   })
 
+  it('sends a whole transcript as a byte stream, since RPC refuses one value over 32 MiB, and hands it back as the list', async () => {
+    const entries = [
+      { type: 'user', uuid: 'u1', message: { role: 'user', content: 'Summarize the Q3 pipeline\nby region' } },
+      { type: 'assistant', uuid: 'a1', message: { role: 'assistant', content: [{ type: 'text', text: 'EMEA leads with 12 deals.' }] } },
+    ]
+    const { client, crossed } = overRpc({ messages: { withCompact: async () => entries }, sessions: { subagentTranscript: async () => entries } })
+
+    expect(await client.messages.withCompact('s1')).toEqual(entries)
+    expect(await client.sessions.subagentTranscript('s1', 'agent-1')).toEqual(entries)
+    expect(crossed.map((value) => value instanceof ReadableStream)).toEqual([true, true])
+  })
+
   it("runs the op for the user the caller's request acts for, and for no user when the caller has none", async () => {
     const { client } = overRpc({ sessions: { summary: async () => getRequestUserId() ?? null } })
 
@@ -128,7 +142,7 @@ describe('CloudflareAgentActor', () => {
 
   it('sends every op to the object under its own path, and dispose never', async () => {
     const paths: string[] = []
-    const object: ActorObject = { actorCall: async (path) => { paths.push(path); return { value: path === 'messages.follow' || path === 'messages.subscribe' ? new ReadableStream({ type: 'bytes', start: (c) => c.close() }) : undefined } } }
+    const object: ActorObject = { actorCall: async (path) => { paths.push(path); return { value: ['messages.follow', 'messages.subscribe', 'messages.withCompact', 'sessions.subagentTranscript'].includes(path) ? new ReadableStream({ type: 'bytes', start: (c) => c.close() }) : undefined } } }
     const client = new CloudflareAgentActor('sales-agent', reaching(object))
     const expected: string[] = []
     const callAll = async (owner: object, prefix: string): Promise<void> => {
