@@ -11,6 +11,7 @@ import { notifyUndeliveredTurn } from './host-events';
 import { sessionCreationFailure } from './session-creation-error';
 import { CreateSessionRequest, SendMessageRequest } from './types';
 import { agentCapabilityPoliciesSchema, speedLevelSchema } from './capability-policies';
+import { messageContextSchema } from './session-context';
 import { globalInstructionsSchema } from './global-instructions';
 import { sessionWebProvidersSchema } from './session-persistence-schema';
 import type { UUID } from 'crypto';
@@ -332,6 +333,7 @@ app.post('/sessions/:id/messages', async (c) => {
       llmRuntime: body.llmRuntime ? connectionRuntimeSchema.parse(body.llmRuntime) : undefined,
       shouldQuery: body.shouldQuery,
       isAutomated: body.isAutomated,
+      messageContext: messageContextSchema.parse(body.message_context),
       capabilityPolicies: agentCapabilityPoliciesSchema.parse(body.capabilityPolicies),
       globalInstructions: globalInstructionsSchema.parse(body.globalInstructions),
       webProviders: sessionWebProvidersSchema.optional().parse(body.webProviders),

@@ -136,6 +136,7 @@ describe('a session waiting on the session it invoked', () => {
 
   it('hears once when it settles, in a turn, with its last message quoted, and keeps its other requests', async () => {
     await openWait()
+    const [wait] = await sessionWaits.heldBy(waiter(A))
     calleeRunning = false
     await settled(B, 'completed')
     await settled(B, 'failed', 'connection lost')
@@ -146,6 +147,7 @@ describe('a session waiting on the session it invoked', () => {
       content: '[SYSTEM] Agent "Helper B" (b, session s9) finished: completed.\nIts last message:\n> Done.\n> See report.md',
       options: { shouldQuery: true },
       cancelAwaiting: false,
+      context: { sender: { type: 'automated', id: wait.id } },
     })
     expect(await sessionWaits.heldBy(waiter(A))).toEqual([])
   })
