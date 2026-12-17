@@ -40,8 +40,7 @@ import { createAgentFromExistingWorkspace, getAgentWithStatus } from '@shared/li
 import { createLocalSessionStore } from '@shared/lib/agent-actor/local-session-store'
 import { agentRegistry } from '@shared/lib/agent-actor/registry'
 import { backgroundSettled } from '@shared/lib/background'
-import { exportAgentFull, exportAgentTemplate, importAgentFromTemplate, isHostExportBusy, resetHostExportLockForTests } from './agent-template-service'
-import { MAX_REPORTED_EXPORT_FILES, type CompletedExportReport, type ExportReport } from './export-report-schema'
+import { EXPORT_PROBLEMS_FILE, exportAgentFull, exportAgentTemplate, importAgentFromTemplate, isHostExportBusy, resetHostExportLockForTests } from './agent-template-service'
 
 const onPosix = process.platform !== 'win32'
 /** Permission bits stop neither root nor Windows. */
@@ -68,39 +67,25 @@ const put = (name: string, content: string | Buffer = `content of ${name}`) => {
  */
 const onDisk = () => createLocalSessionStore(slug).files
 
-interface Exported {
-  files: Record<string, string>
-  report: CompletedExportReport
-}
-
-type Exporter = typeof exportAgentFull
-
-async function run(exporter: Exporter = exportAgentFull): Promise<{ bytes: Buffer | null; error: Error | null; reports: ExportReport[] }> {
-  const reports: ExportReport[] = []
+async function run(exporter = exportAgentFull): Promise<Buffer> {
   const chunks: Buffer[] = []
-  let error: Error | null = null
   try {
-    const stream = await exporter(slug, undefined, async (report) => { reports.push(report) })
-    for await (const chunk of stream) chunks.push(Buffer.from(chunk as Buffer))
-    // Whoever reads the stream may ask for the report as soon as it ends.
-    expect(reports).toHaveLength(1)
-  } catch (caught) {
-    error = caught as Error
+    for await (const chunk of await exporter(slug)) chunks.push(Buffer.from(chunk as Buffer))
+    return Buffer.concat(chunks)
+  } finally {
+    await backgroundSettled()
+    expect(isHostExportBusy()).toBe(false)
   }
-  await backgroundSettled()
-  expect(isHostExportBusy()).toBe(false)
-  return { bytes: error ? null : Buffer.concat(chunks), error, reports }
 }
 
-async function exported(exporter?: Exporter): Promise<Exported> {
-  const { bytes, error, reports } = await run(exporter)
-  expect(error).toBeNull()
-  expect(reports[0].status).toBe('complete')
-  const reader = await openZipFromBuffer(bytes!)
+/** The archive's files, and the lines of the one that lists what is missing (none when there is no such file). */
+async function exported(exporter?: typeof exportAgentFull): Promise<{ files: Record<string, string>; problems: string[] }> {
+  const reader = await openZipFromBuffer(await run(exporter))
   const files: Record<string, string> = {}
   for (const entry of reader.entries) files[entry.fileName] = (await reader.readEntry(entry.fileName)).toString('utf-8')
   reader.close()
-  return { files, report: reports[0] as CompletedExportReport }
+  const { [EXPORT_PROBLEMS_FILE]: listed, ...rest } = files
+  return { files: rest, problems: listed ? listed.trim().split('\n').slice(2).sort() : [] }
 }
 
 beforeEach(() => {
@@ -128,13 +113,12 @@ describe.runIf(onPosix)('names with a backslash', () => {
   it.each([['full', exportAgentFull], ['template', exportAgentTemplate]] as const)('are in a %s export under a name any reader keeps', async (_type, exporter) => {
     put('a\\b.txt', 'odd')
     put('dir\\x/inner.txt', 'in an odd folder')
-    const { files, report } = await exported(exporter)
+    const { files, problems } = await exported(exporter)
 
     expect(files['a_b.txt']).toBe('odd')
     expect(files['dir_x/inner.txt']).toBe('in an odd folder')
     expect(files['kept.txt']).toBe('kept')
-    expect(report).toMatchObject({ problemCount: 0, renamedCount: 2 })
-    expect(report.renamed).toContainEqual({ path: 'a\\b.txt', archivedAs: 'a_b.txt' })
+    expect(problems).toEqual([])
     expect(captured.messages).not.toHaveBeenCalled()
   })
 
@@ -158,13 +142,13 @@ describe.runIf(onPosix)('names with a backslash', () => {
 
   it('come back from an import', async () => {
     put('notes/a\\b.txt', 'odd')
-    const { bytes } = await run()
+    const bytes = await run()
     const copy = { slug: `${slug}-copy` }
     fs.mkdirSync(path.join(dataDir, 'agents', copy.slug, 'workspace'), { recursive: true })
     vi.mocked(createAgentFromExistingWorkspace).mockResolvedValue(copy as never)
     vi.mocked(getAgentWithStatus).mockResolvedValue(copy as never)
 
-    await importAgentFromTemplate(bytes!, undefined, 'full')
+    await importAgentFromTemplate(bytes, undefined, 'full')
     expect(fs.readFileSync(path.join(dataDir, 'agents', copy.slug, 'workspace', 'notes', 'a_b.txt'), 'utf-8')).toBe('odd')
   })
 
@@ -186,8 +170,8 @@ describe('names that are only unusual', () => {
       'new\nline.txt', 'quote"\'.txt', '-rf', '%2e%2e', 'con:aux?.txt', 'n'.repeat(255), '.hidden', 'workspace/inner.txt',
     ]
     for (const name of names) put(name)
-    const { files, report } = await exported()
-    expect(report).toMatchObject({ problemCount: 0, renamedCount: 0 })
+    const { files, problems } = await exported()
+    expect(problems).toEqual([])
     // A disk may store an accent its own way; every file is there once, with its bytes.
     expect(Object.keys(files)).toHaveLength(names.length + 3)
     for (const name of names) expect(Object.values(files)).toContain(`content of ${name}`)
@@ -197,10 +181,10 @@ describe('names that are only unusual', () => {
     put('empty', '')
     const deep = `${Array.from({ length: 12 }, (_, i) => `${i}${'d'.repeat(60)}`).join('/')}/f.txt`
     if (onPosix) put(deep, 'deep')
-    const { files, report } = await exported()
+    const { files, problems } = await exported()
     expect(files['empty']).toBe('')
     if (onPosix) expect(files[deep]).toBe('deep')
-    expect(report.problemCount).toBe(0)
+    expect(problems).toEqual([])
   })
 })
 
@@ -209,15 +193,11 @@ describe.runIf(permissionsApply)('what the app may not read', () => {
     fs.chmodSync(put('locked.pdf'), 0)
     put('closed/inside.txt')
     fs.chmodSync(path.join(workspace, 'closed'), 0)
-    const { files, report } = await exported(exporter)
+    const { files, problems } = await exported(exporter)
 
     expect(files['kept.txt']).toBe('kept')
     expect(Object.keys(files).some((name) => /locked|closed/.test(name))).toBe(false)
-    expect(report.problemCount).toBe(2)
-    expect(report.problems).toEqual(expect.arrayContaining([
-      { path: 'locked.pdf', reason: 'unreadable' },
-      { path: 'closed/', reason: 'unreadable' },
-    ]))
+    expect(problems).toEqual(['closed/: left out (File is not accessible)', 'locked.pdf: left out (File is not accessible)'])
   })
 
   it('goes to Sentry as one event, without the names', async () => {
@@ -229,41 +209,38 @@ describe.runIf(permissionsApply)('what the app may not read', () => {
     expect(context).toMatchObject({
       level: 'warning',
       tags: { area: 'agent-export', type: 'full' },
-      extra: { problemCount: 3, reasons: { unreadable: 3 }, codes: { 'not-accessible': 3 }, extensions: { '.pdf': 2, '(none)': 1 } },
+      extra: { count: 3, codes: { 'not-accessible': 3 } },
     })
     expect(JSON.stringify([message, context])).not.toMatch(/acme|layoffs/)
     expect(captured.exceptions).not.toHaveBeenCalled()
   })
 
-  it('is counted in full and named up to a limit', async () => {
-    const total = MAX_REPORTED_EXPORT_FILES + 5
-    for (let i = 0; i < total; i++) fs.chmodSync(put(`locked/${i}`), 0)
-    const { report } = await exported()
-    expect(report.problemCount).toBe(total)
-    expect(report.problems).toHaveLength(MAX_REPORTED_EXPORT_FILES)
+  it('is not listed again by the next export of an imported copy', async () => {
+    put(EXPORT_PROBLEMS_FILE, 'from the last export')
+    const { files, problems } = await exported()
+    expect(files['kept.txt']).toBe('kept')
+    expect(problems).toEqual([])
   })
 
   it('ends the export when it is the instructions: no importer takes an archive without them', async () => {
     fs.chmodSync(path.join(workspace, 'AGENTS.md'), 0)
-    const { error, reports } = await run()
-    expect(error).toBeInstanceOf(Error)
-    expect(reports).toEqual([{ status: 'failed', error: 'The agent\'s instructions (AGENTS.md) could not be read.' }])
+    await expect(run()).rejects.toThrow('The agent\'s instructions (AGENTS.md) could not be read.')
     expect(captured.exceptions).toHaveBeenCalledOnce()
   })
 
   it('may be a leftover session-metadata.json', async () => {
     fs.chmodSync(put('session-metadata.json', '{}'), 0)
-    const { files, report } = await exported()
+    const { files, problems } = await exported()
     expect(files['kept.txt']).toBe('kept')
-    expect(report.problems).toEqual([{ path: 'session-metadata.json', reason: 'unreadable' }])
+    expect(problems).toEqual(['session-metadata.json: left out (File is not accessible)'])
   })
 
   it('may be the transcripts', async () => {
     put('.claude/projects/-workspace/s1.jsonl', '{"type":"user"}\n')
     fs.chmodSync(path.join(workspace, '.claude/projects/-workspace'), 0)
-    const { files, report } = await exported()
+    const { files, problems } = await exported()
     expect(files['kept.txt']).toBe('kept')
-    expect(report.problems).toContainEqual({ path: '.claude/projects/-workspace/', reason: 'unreadable' })
+    expect(problems).toContain('.claude/projects/-workspace/: left out (File is not accessible)')
   })
 })
 
@@ -281,15 +258,15 @@ describe('a workspace the agent is working in', () => {
   it('may delete a file before the export reaches it', async () => {
     const file = put('temp.lock')
     whenReached('temp.lock', () => fs.rmSync(file, { force: true }))
-    const { files, report } = await exported()
+    const { files, problems } = await exported()
     expect(files['kept.txt']).toBe('kept')
-    expect(report.problems).toEqual([{ path: 'temp.lock', reason: 'missing' }])
+    expect(problems).toEqual(['temp.lock: left out (File not found)'])
   })
 
   it('may put a folder in a file\'s place', async () => {
     const file = put('thing')
     whenReached('thing', () => { fs.rmSync(file, { force: true }); fs.mkdirSync(file, { recursive: true }) })
-    expect((await exported()).report.problems).toEqual([{ path: 'thing', reason: 'unsupported' }])
+    expect((await exported()).problems).toEqual(['thing: left out (Not a file)'])
   })
 
   it('may grow or shrink a file while it is read', async () => {
@@ -303,17 +280,15 @@ describe('a workspace the agent is working in', () => {
       if (file === 'shrinking.log') fs.truncateSync(shrinking, 10)
       return stream
     })
-    const { files, report } = await exported()
+    const { files, problems } = await exported()
     expect(files['growing.log'].length).toBeGreaterThanOrEqual(512 * 1024)
     expect(files['shrinking.log']).toMatch(/^b+$/)
-    expect(report.problemCount).toBe(0)
+    expect(problems).toEqual([])
   })
 
   it('does not pass for an export when all of it is gone', async () => {
     whenReached('kept.txt', () => fs.rmSync(workspace, { recursive: true, force: true }))
-    const { error, reports } = await run()
-    expect(error).toBeInstanceOf(Error)
-    expect(reports).toEqual([{ status: 'failed', error: expect.stringMatching(/unavailable during the export|instructions/) }])
+    await expect(run()).rejects.toThrow(/unavailable during the export|instructions/)
   })
 
   it.runIf(onPosix)('may hold pipes, sockets and links, which are no files to export', async () => {
@@ -326,9 +301,9 @@ describe('a workspace the agent is working in', () => {
     process.chdir(workspace)
     await new Promise<void>((resolve) => server.listen('sock', resolve)).finally(() => process.chdir(cwd))
     try {
-      const { files, report } = await exported()
+      const { files, problems } = await exported()
       expect(Object.keys(files).sort()).toEqual(['AGENTS.md', 'kept.txt', 'session-metadata.json'])
-      expect(report.problemCount).toBe(0)
+      expect(problems).toEqual([])
     } finally {
       await new Promise((resolve) => server.close(resolve))
     }
@@ -356,10 +331,10 @@ describe('storage that fails', () => {
     put('bad.bin')
     put('zzz.txt', 'after it')
     readsAs('bad.bin', () => failingAfter([]))
-    const { files, report } = await exported()
+    const { files, problems } = await exported()
     expect(files).not.toHaveProperty('bad.bin')
     expect(files['zzz.txt']).toBe('after it')
-    expect(report.problems).toEqual([{ path: 'bad.bin', reason: 'read-error' }])
+    expect(problems).toEqual(['bad.bin: left out (i/o error)'])
     expect(captured.messages.mock.calls[0][1].extra.codes).toEqual({ EIO: 1 })
   })
 
@@ -367,49 +342,35 @@ describe('storage that fails', () => {
     put('bad.bin')
     put('zzz.txt', 'after it')
     readsAs('bad.bin', () => failingAfter(['first ', 'second']))
-    const { files, report } = await exported()
+    const { files, problems } = await exported()
     expect(files['bad.bin']).toBe('first second')
     expect(files['zzz.txt']).toBe('after it')
-    expect(report.problems).toEqual([{ path: 'bad.bin', reason: 'incomplete' }])
+    expect(problems).toEqual(['bad.bin: only partly included (i/o error)'])
   })
 
-  it('part-way through the last file is still in the report', async () => {
+  it('part-way through the last file is still listed', async () => {
     for (const name of fs.readdirSync(workspace)) if (name !== 'AGENTS.md') fs.rmSync(path.join(workspace, name))
     put('only.bin')
     readsAs('only.bin', () => failingAfter(['a', 'b', 'c']))
-    expect((await exported()).report.problems).toEqual([{ path: 'only.bin', reason: 'incomplete' }])
+    expect((await exported()).problems).toEqual(['only.bin: only partly included (i/o error)'])
   })
 
   it('part-way through the instructions ends the export', async () => {
     readsAs('AGENTS.md', () => failingAfter(['---\nname: Ed']))
-    const { error, reports } = await run()
-    expect(error?.message).toContain('AGENTS.md')
-    expect(reports).toEqual([{ status: 'failed', error: 'The agent\'s instructions (AGENTS.md) could not be read.' }])
-  })
-
-  it('for the report does not cost the export', async () => {
-    const stream = await exportAgentFull(slug, undefined, async () => { throw new Error('store is down') })
-    const chunks: Buffer[] = []
-    for await (const chunk of stream) chunks.push(Buffer.from(chunk as Buffer))
-    const reader = await openZipFromBuffer(Buffer.concat(chunks))
-    expect(reader.entries.map((entry) => entry.fileName)).toContain('kept.txt')
-    reader.close()
-    expect(captured.exceptions).toHaveBeenCalledOnce()
+    await expect(run()).rejects.toThrow('The agent\'s instructions (AGENTS.md) could not be read.')
   })
 })
 
 it('a client that leaves is not a failure to report', async () => {
   for (let i = 0; i < 30; i++) put(`blob-${i}`, Buffer.alloc(256 * 1024, i))
-  const reports: ExportReport[] = []
   const abort = new AbortController()
-  const stream = await exportAgentFull(slug, abort.signal, async (report) => { reports.push(report) })
+  const stream = await exportAgentFull(slug, abort.signal)
   stream.on('error', () => {})
   await new Promise((resolve) => stream.once('data', resolve))
   abort.abort()
   stream.destroy(new Error('client left'))
   await backgroundSettled()
   await vi.waitFor(() => expect(isHostExportBusy()).toBe(false))
-  expect(reports).toEqual([])
   expect(captured.exceptions).not.toHaveBeenCalled()
   expect(captured.messages).not.toHaveBeenCalled()
 })

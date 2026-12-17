@@ -1,8 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { apiFetch } from '@renderer/lib/api'
 import { uploadFileChunked, type UploadProgress } from '@renderer/lib/upload'
-import { downloadAgentExport } from '@renderer/lib/agent-export'
-import { showExportReport } from '@renderer/components/agents/export-report-toast'
+import { downloadBlob } from '@renderer/lib/download'
 import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useAnalyticsTracking } from '@renderer/context/analytics-context'
 import { useSkillsets } from '@renderer/hooks/use-skillsets'
@@ -13,7 +12,6 @@ import {
   hostExportStatusSchema,
   type HostExportStatus,
 } from '@shared/lib/services/export-status-schema'
-import type { CompletedExportReport } from '@shared/lib/services/export-report-schema'
 
 export const HOST_EXPORT_STATUS_QUERY_KEY = ['host-export-status'] as const
 const HOST_EXPORT_STATUS_POLL_MS = 2000
@@ -135,20 +133,32 @@ function settleHostExportStatus(queryClient: QueryClient) {
   void queryClient.invalidateQueries({ queryKey: HOST_EXPORT_STATUS_QUERY_KEY })
 }
 
+/** The server can only cut a running download off, which the browser calls "network error". */
+async function saveExport(...args: Parameters<typeof downloadBlob>): Promise<void> {
+  try {
+    await downloadBlob(...args)
+  } catch (cause) {
+    throw new Error('Export failed: the download stopped before it finished. Please try again.', { cause })
+  }
+}
+
 export function useExportAgentTemplate() {
   const queryClient = useQueryClient()
   const { track } = useAnalyticsTracking()
 
-  return useMutation<CompletedExportReport | null, Error, { agentSlug: string; agentName: string }>({
+  return useMutation<void, Error, { agentSlug: string; agentName: string }>({
     mutationFn: async ({ agentSlug, agentName }) => {
       track('template_exported')
-      return downloadAgentExport({
-        agentSlug,
-        type: 'template',
-        fallbackFilename: `${agentName || agentSlug}-template${AGENT_PACKAGE_EXTENSION}`,
+      const res = await apiFetch(`/api/agents/${encodeURIComponent(agentSlug)}/export-template`, {
+        method: 'POST',
       })
+      if (!res.ok) {
+        const data = await res.json()
+        throw new Error(data.error || 'Failed to export template')
+      }
+
+      await saveExport(res, `${agentName || agentSlug}-template${AGENT_PACKAGE_EXTENSION}`)
     },
-    onSuccess: showExportReport,
     onMutate: () => {
       markHostExportBusy(queryClient)
     },
@@ -163,20 +173,22 @@ export function useExportAgentFull() {
   const { track } = useAnalyticsTracking()
 
   return useMutation<
-    CompletedExportReport | null,
+    void,
     Error,
     { agentSlug: string; agentName: string; onProgress?: (bytesReceived: number) => void }
   >({
     mutationFn: async ({ agentSlug, agentName, onProgress }) => {
       track('agent_full_exported')
-      return downloadAgentExport({
-        agentSlug,
-        type: 'full',
-        fallbackFilename: `${agentName || agentSlug}-full${AGENT_PACKAGE_EXTENSION}`,
-        onProgress,
+      const res = await apiFetch(`/api/agents/${encodeURIComponent(agentSlug)}/export-full`, {
+        method: 'POST',
       })
+      if (!res.ok) {
+        const data = await res.json()
+        throw new Error(data.error || 'Failed to export agent')
+      }
+
+      await saveExport(res, `${agentName || agentSlug}-full${AGENT_PACKAGE_EXTENSION}`, onProgress)
     },
-    onSuccess: showExportReport,
     onMutate: () => {
       markHostExportBusy(queryClient)
     },

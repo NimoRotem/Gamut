@@ -74,10 +74,8 @@ import type {
 } from '@shared/lib/types/skillset'
 import type { ApiAgent } from '@shared/lib/types/api'
 import type { AgentFrontmatter } from '@shared/lib/types/agent'
-import { captureException } from '@shared/lib/error-reporting'
+import { captureException, captureMessage } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
-import { ExportFailedError, exportFailureMessage, ExportProblems } from './export-report'
-import type { ExportReport } from './export-report-schema'
 import { pruneInstalledTemplateIfInvalid, readSkillsetAuthScreen } from './skillset-reconcile'
 import type { SkillsetAuthContext } from '@shared/lib/skillset-provider/base-skillset-provider'
 
@@ -96,8 +94,12 @@ const ONBOARDING_SKILL_READ_LIMIT = MAX_TEMPLATE_PROMPT_SIZE + 16 * 1024
 /** Canonical prompt handoff file, plus a lowercase compatibility spelling. */
 const TEMPLATE_PROMPT_FILE_NAMES = ['PROMPT.md', 'prompt.md'] as const
 
+/** Added to an archive that is missing something: what, and why. Never carried on into the next export. */
+export const EXPORT_PROBLEMS_FILE = 'gamut-export-problems.txt'
+
 /** Files/dirs excluded from templates (matched by name at any level) */
 const TEMPLATE_EXCLUDE = new Set([
+  EXPORT_PROBLEMS_FILE,
   '.env',
   '.DS_Store',
   'node_modules',
@@ -123,6 +125,7 @@ const TEMPLATE_EXCLUDE_EXTENSIONS = new Set([
 
 /** Dirs/files excluded from full exports (matched by name at any level) */
 const FULL_EXPORT_EXCLUDE = new Set([
+  EXPORT_PROBLEMS_FILE,
   '.DS_Store',
   'node_modules',
   '__pycache__',
@@ -435,8 +438,39 @@ async function withHostExportLock<T>(fn: () => Promise<T>): Promise<T> {
 /** Entries queued in archiver ahead of the one it is writing: enough to keep it busy, few enough to bound open files. */
 const ZIP_APPEND_WINDOW = 4
 
-/** Told how the export ended, before its stream does, so whoever reads the stream can look it up after. */
-export type OnExportReport = (report: ExportReport) => Promise<void>
+/** What one export could not include as it is in the workspace. */
+class ExportProblems {
+  private readonly lines: string[] = []
+  private readonly codes: Record<string, number> = {}
+
+  constructor(
+    private readonly agentSlug: string,
+    private readonly type: 'full' | 'template',
+  ) {}
+
+  add(workspacePath: string, error: unknown, what = 'left out'): void {
+    console.warn(`[AgentExport] ${this.agentSlug}: ${workspacePath} ${what}:`, error)
+    const code = String((error as { code?: unknown } | null)?.code ?? 'unknown')
+    this.codes[code] = (this.codes[code] ?? 0) + 1
+    this.lines.push(`${workspacePath}: ${what} (${error instanceof Error ? error.message : String(error)})`)
+  }
+
+  /** The text for EXPORT_PROBLEMS_FILE, or null when there is nothing to say. Sentry gets counts: file names are the customer's. */
+  report(): string | null {
+    if (this.lines.length === 0) return null
+    captureMessage('Agent export left files out', {
+      level: 'warning',
+      tags: { area: 'agent-export', type: this.type },
+      extra: { agentSlug: this.agentSlug, count: this.lines.length, codes: this.codes },
+    })
+    return `These files could not be fully included in this export:\n\n${this.lines.join('\n')}\n`
+  }
+
+  failed(error: Error): void {
+    console.error(`[AgentExport] ${this.agentSlug}: ${this.type} export failed:`, error)
+    captureException(error, { tags: { area: 'agent-export', type: this.type }, extra: { agentSlug: this.agentSlug, codes: this.codes } })
+  }
+}
 
 /** The importer refuses an archive without them, so an export that cannot read them has nothing to deliver. */
 const INSTRUCTIONS_FILES = new Set(['AGENTS.md', 'CLAUDE.md'])
@@ -549,7 +583,6 @@ function createWorkspaceZipStream(
   ) => Promise<void>,
   signal: AbortSignal | undefined,
   zlibLevel: number,
-  onReport: OnExportReport | undefined,
 ): Readable {
   let released = false
   const release = () => {
@@ -605,38 +638,24 @@ function createWorkspaceZipStream(
   })
   archive.once('close', stopAppending)
 
-  // The report is a courtesy to the client; an export must not fail for it.
-  const report = async (ending: ExportReport): Promise<void> => {
-    try {
-      await onReport?.(ending)
-    } catch (error) {
-      captureException(error, { tags: { area: 'agent-export', op: 'store-report' } })
-    }
-  }
-
-  // Ends the export for a reason of its own (not a client that left). The
-  // report goes first: the client looks for it when its download breaks.
-  let failed = false
-  const fail = async (err: Error): Promise<void> => {
-    if (failed || archive.destroyed || signal?.aborted) return
-    failed = true
+  // Ends the export for a reason of its own, not a client that left.
+  const fail = (err: Error): void => {
+    if (stopped || archive.destroyed || signal?.aborted) return
     stopAppending()
-    problems.captureFailure(err)
-    await report({ status: 'failed', error: exportFailureMessage(err) })
+    problems.failed(err)
     stopArchive(err)
     release()
   }
-  const failInBackground = (err: Error) => background(fail(err), { name: 'agent-template.fail-export' })
 
   // on(), not once(): archiver can emit one error per queued entry, and the
   // first listener would be the only one. Zero listeners on the second error
   // is an uncaughtException, which quits the app. fail() acts once.
-  archive.on('error', failInBackground)
+  archive.on('error', fail)
 
   // A warning is what archiver emits when it drops an entry on its own (a
   // path it could not lstat). Every entry here is a stream `add` opened
   // itself, so a warning means something was dropped without a record of it.
-  archive.on('warning', failInBackground)
+  archive.on('warning', fail)
 
   // destroy() alone — a caller tearing the stream down without the request
   // abort signal firing — only destroys the Transform; archiver keeps its
@@ -652,7 +671,7 @@ function createWorkspaceZipStream(
   const archiveNameOf = createArchiveNames(files)
 
   const unreadableInstructions = (workspacePath: string, cause: unknown) =>
-    new ExportFailedError(`The agent's instructions (${workspacePath}) could not be read.`, { cause })
+    new Error(`The agent's instructions (${workspacePath}) could not be read.`, { cause })
 
   const add = async (workspacePath: string, entryName = workspacePath): Promise<void> => {
     await inFlightBelow(ZIP_APPEND_WINDOW)
@@ -665,15 +684,15 @@ function createWorkspaceZipStream(
       if (stat.kind !== 'file') throw new WorkspaceFileError('not-a-file')
       const name = await archiveNameOf(entryName)
       const source = await openExportSource(files, workspacePath, (error) => {
-        if (INSTRUCTIONS_FILES.has(workspacePath)) failInBackground(unreadableInstructions(workspacePath, error))
-        else problems.cutShort(workspacePath, error)
+        if (INSTRUCTIONS_FILES.has(workspacePath)) fail(unreadableInstructions(workspacePath, error))
+        else problems.add(workspacePath, error, 'only partly included')
       })
       opened = { stat, name, source }
     } catch (error) {
       if (INSTRUCTIONS_FILES.has(workspacePath)) {
         throw unreadableInstructions(workspacePath, error)
       }
-      problems.leftOut(workspacePath, error)
+      problems.add(workspacePath, error)
       return
     }
     const { stat, name, source } = opened
@@ -685,8 +704,7 @@ function createWorkspaceZipStream(
     source.once('close', () => sources.delete(source))
     // It reports a failed read instead of failing. Should it fail all the
     // same, archiver does not listen, and an unheard stream error quits the app.
-    source.once('error', failInBackground)
-    if (name !== entryName) problems.archivedAs(workspacePath, name)
+    source.once('error', fail)
     inFlight += 1
     archive.append(source, {
       name,
@@ -701,16 +719,6 @@ function createWorkspaceZipStream(
     if (stopped || signal?.aborted) return
     inFlight += 1
     archive.append(bytes, { name: entryName })
-  }
-
-  // Files are left out one at a time; a workspace that is gone (the agent was
-  // deleted, its volume went away) leaves out all the rest, and must not pass
-  // for an export.
-  const assertWorkspaceRemains = async (): Promise<void> => {
-    const entries = await files.list('').catch((error: unknown) => {
-      throw new ExportFailedError('The agent\'s files became unavailable during the export.', { cause: error })
-    })
-    if (entries.length === 0) throw new ExportFailedError('The agent\'s files became unavailable during the export.')
   }
 
   const onAbort = () => {
@@ -729,13 +737,15 @@ function createWorkspaceZipStream(
       // Every entry written: only now is it known which of them were cut short.
       await inFlightBelow(1)
       if (stopped || signal?.aborted || archive.destroyed) return
-      if (problems.any) await assertWorkspaceRemains()
-      problems.captureLeftOut()
-      await report(problems.completed())
-      if (signal?.aborted || archive.destroyed) return
+      const report = problems.report()
+      // A workspace that is gone leaves out all the rest; that is no export.
+      if (report !== null && (await files.list('')).length === 0) {
+        throw new Error('The agent\'s files became unavailable during the export.')
+      }
+      if (report !== null) addBytes(EXPORT_PROBLEMS_FILE, report)
       await archive.finalize()
     } catch (err) {
-      await fail(err instanceof Error ? err : new Error(String(err)))
+      fail(err instanceof Error ? err : new Error(String(err)))
     } finally {
       signal?.removeEventListener('abort', onAbort)
     }
@@ -744,11 +754,7 @@ function createWorkspaceZipStream(
   return archive
 }
 
-export async function exportAgentTemplate(
-  agentSlug: string,
-  signal?: AbortSignal,
-  onReport?: OnExportReport,
-): Promise<Readable> {
+export async function exportAgentTemplate(agentSlug: string, signal?: AbortSignal): Promise<Readable> {
   return withHostExportLock(async () => {
     const actor = await catalog.get(agentSlug)
     if (!actor) throw new Error('Agent workspace not found')
@@ -761,22 +767,18 @@ export async function exportAgentTemplate(
     const problems = new ExportProblems(agentSlug, 'template')
     const templateFiles = await walkTemplateFiles(
       workspaceTree(actor.files),
-      (dir, error) => problems.leftOut(`${dir}/`, error),
+      (dir, error) => problems.add(`${dir}/`, error),
     )
     return createWorkspaceZipStream(actor.files, problems, async (add) => {
       for (const workspacePath of templateFiles) {
         if (signal?.aborted) return
         await add(workspacePath, templatePathOf(workspacePath, templateFiles))
       }
-    }, signal, 9, onReport) // shareable .agent — size over host CPU
+    }, signal, 9) // shareable .agent — size over host CPU
   })
 }
 
-export async function exportAgentFull(
-  agentSlug: string,
-  signal?: AbortSignal,
-  onReport?: OnExportReport,
-): Promise<Readable> {
+export async function exportAgentFull(agentSlug: string, signal?: AbortSignal): Promise<Readable> {
   return withHostExportLock(async () => {
     const agent = await catalog.get(agentSlug)
     if (!agent) throw new Error('Agent workspace not found')
@@ -787,29 +789,24 @@ export async function exportAgentFull(
     // The session index is not a file of the workspace: the archive carries
     // it in its portable form, which an import takes back in. Without it an
     // import still has every conversation, only not its name.
-    let sessionMetadata: string | null = null
-    try {
-      // A file the actor did not find when it first used the index (its
-      // volume came back since) would otherwise be skipped below, not exported.
-      let notIngested: { error: unknown } | null = null
-      await sessions.ingestMetadataFile().catch((error: unknown) => { notIngested = { error } })
-      sessionMetadata = JSON.stringify(await sessions.exportMetadata(), null, 2)
-      if (notIngested) throw (notIngested as { error: unknown }).error
-    } catch (error) {
-      problems.leftOut(SESSION_METADATA_FILE, error)
-    }
+    // A file the actor did not find when it first used the index (its volume
+    // came back since) would otherwise be skipped below, not exported.
+    await sessions.ingestMetadataFile().catch((error: unknown) => problems.add(SESSION_METADATA_FILE, error))
+    const sessionMetadata = await sessions.exportMetadata().catch((error: unknown) => {
+      problems.add('session names', error)
+      return null
+    })
     return createWorkspaceZipStream(
       files,
       problems,
       async (add, addBytes) => {
-        if (sessionMetadata !== null) addBytes(SESSION_METADATA_FILE, sessionMetadata)
+        if (sessionMetadata) addBytes(SESSION_METADATA_FILE, JSON.stringify(sessionMetadata, null, 2))
         await walkFullExportFiles(files, async (workspacePath) => {
           if (workspacePath !== SESSION_METADATA_FILE) await add(workspacePath, templatePathOf(workspacePath, rootFiles))
-        }, (dir, error) => problems.leftOut(`${dir}/`, error), signal)
+        }, (dir, error) => problems.add(`${dir}/`, error), signal)
       },
       signal,
       1, // large workspaces — level 9 pegs 0.5 vCPU hosts
-      onReport,
     )
   })
 }
