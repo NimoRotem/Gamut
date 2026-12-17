@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { IntegrationRowActions } from './integration-row-actions'
 import { useAgentConnectedAccounts } from '@renderer/hooks/use-connected-accounts'
@@ -105,5 +105,41 @@ describe('IntegrationRowActions — delete account flow', () => {
       ([path, init]) => path === '/api/agents/test-agent/connected-accounts' && (init?.method ?? 'GET') === 'GET'
     )
     expect(agentAccountCalls.length).toBeGreaterThanOrEqual(2)
+  })
+
+  it.each([
+    { name: 'an expired platform sign-in shows the reconnect link', status: 424, body: { code: 'platform_reconnect_required', error: 'Invalid or revoked access token' }, link: true },
+    { name: 'any other failure shows its message', status: 502, body: { error: 'Failed to delete the connection at the provider' }, link: false },
+  ])('keeps the dialog open when the delete fails: $name', async ({ status, body, link }) => {
+    mockApiFetch.mockImplementation((path: string, init?: { method?: string }) => {
+      if (path === '/api/connected-accounts/acc-1' && init?.method === 'DELETE') {
+        return Promise.resolve({ ok: false, status, json: async () => body } as Response)
+      }
+      throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${path}`)
+    })
+
+    const user = userEvent.setup()
+    renderWithProviders(<IntegrationRowActions type="oauth" id="acc-1" name="My GitHub Account" toolkit="github" />)
+    const confirmDelete = async () => {
+      const buttons = await screen.findAllByRole('button', { name: /^delete$/i })
+      return buttons[buttons.length - 1]
+    }
+
+    await user.click(screen.getByTestId('integration-row-actions-delete-oauth-acc-1'))
+    await user.click(await confirmDelete())
+
+    const alert = await screen.findByRole('alert')
+    if (link) {
+      expect(within(alert).getByRole('link', { name: /reconnect in settings/i })).toHaveAttribute('href', '/settings/platform')
+    } else {
+      expect(alert).toHaveTextContent('Failed to delete the connection at the provider')
+      expect(within(alert).queryByRole('link')).toBeNull()
+    }
+    expect(await confirmDelete()).toBeEnabled()
+
+    await user.click(screen.getByRole('button', { name: /^cancel$/i }))
+    await user.click(screen.getByTestId('integration-row-actions-delete-oauth-acc-1'))
+    await screen.findByRole('alertdialog')
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 })

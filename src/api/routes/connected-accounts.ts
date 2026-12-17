@@ -17,6 +17,8 @@ import { getAccountProviderUserId } from '@shared/lib/config/settings'
 import { Authenticated, OwnsAccount, IsAdmin, Or } from '../middleware/auth'
 import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
 import { background } from '@shared/lib/background'
+import { captureException } from '@shared/lib/error-reporting'
+import { attribution, runWithAttribution } from '@shared/lib/platform-attribution'
 import { recheckAgentDrives } from '../lib/mount-change'
 import { logAuditEvent } from '@shared/lib/services/audit-log-service'
 import { countActiveTriggersPerAccount, cancelTriggersForConnectedAccount } from '@shared/lib/services/webhook-trigger-service'
@@ -28,6 +30,7 @@ import {
 } from '@shared/lib/services/connection-sync-service'
 import { getServerAdapter } from '@shared/lib/account-providers/server-adapters'
 import { findAgentRuntimeError } from '@shared/lib/agent-runtime-errors/agent-runtime-error'
+import { ComposioApiError, isPlatformComposioActive } from '@shared/lib/composio/client'
 import type { BaseAccountProvider } from '@shared/lib/account-providers/base-account-provider'
 
 const connectedAccountsRouter = new Hono()
@@ -160,9 +163,10 @@ function deleteReplacedConnection(
   connectionId: string,
 ): void {
   if (replaced.providerName === providerName && replaced.providerConnectionId === connectionId) return
-  background((async () => {
-    await getAccountProviderByName(replaced.providerName).deleteConnection(replaced.providerConnectionId, replaced.toolkitSlug)
-  })().catch((err) => console.warn('[reconnect] Failed to delete old remote connection:', err)), { name: 'connected-accounts-route.delete-old-connection' })
+  background(
+    () => getAccountProviderByName(replaced.providerName).deleteConnection(replaced.providerConnectionId, replaced.toolkitSlug),
+    { name: 'connected-accounts-route.delete-old-connection' },
+  )
 }
 
 // POST /api/connected-accounts/initiate - Start OAuth flow
@@ -642,11 +646,27 @@ connectedAccountsRouter.delete('/:id', Or(OwnsAccount(), IsAdmin()), async (c) =
     // orphaned status='active' and keep feeding the live subscription (SUP-221).
     await cancelTriggersForConnectedAccount(id)
 
+    // Only the platform can be retried into revoking the token. An own key or Nango whose
+    // credentials are gone would never delete, so those stay best-effort.
+    const platform = existing.providerName === 'composio' && await isPlatformComposioActive()
     try {
-      const accountProvider = getAccountProviderByName(existing.providerName)
-      await accountProvider.deleteConnection(existing.providerConnectionId, existing.toolkitSlug)
+      // The platform proxy deletes a connection only for the member who owns it, so an admin acts as the owner.
+      const owner = platform && existing.userId ? await attribution.fromUserId(existing.userId) : null
+      await runWithAttribution(owner, () =>
+        getAccountProviderByName(existing.providerName).deleteConnection(existing.providerConnectionId, existing.toolkitSlug, { revokeRequired: platform }))
     } catch (error) {
-      console.warn('Failed to delete connection from provider:', error)
+      if (!platform) {
+        console.warn('Failed to delete connection from provider:', error)
+      } else {
+        const runtimeError = findAgentRuntimeError(error)
+        if (runtimeError) return runtimeError.toHttpResponse()
+        if (error instanceof ComposioApiError && error.statusCode === 429) {
+          return c.json({ error: error.message }, 429)
+        }
+        console.error('Failed to delete connection from provider:', error)
+        captureException(error, { tags: { component: 'connected-accounts', operation: 'delete' }, extra: { accountId: id } })
+        return c.json({ error: 'Failed to delete the connection at the provider' }, 502)
+      }
     }
 
     let assignedAgentSlugs: string[] | null = null

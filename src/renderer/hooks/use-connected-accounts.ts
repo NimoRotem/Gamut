@@ -123,8 +123,10 @@ export function useDeleteConnectedAccount() {
       })
 
       if (!res.ok) {
-        const error = await res.json().catch(() => ({}))
-        throw new Error(error.error || 'Failed to delete account')
+        const body = await res.json().catch(() => ({}))
+        const runtimeError = agentRuntimeErrorBodySchema.safeParse(body)
+        if (runtimeError.success) throw new AgentRuntimeRequestError(res.status, runtimeError.data)
+        throw new Error(body.error || 'Failed to delete account')
       }
       warnIfLiveRefreshFailed(await res.json().catch(() => ({})))
     },
@@ -133,6 +135,10 @@ export function useDeleteConnectedAccount() {
       queryClient.invalidateQueries({ queryKey: ['agent-connected-accounts'] })
       queryClient.removeQueries({ queryKey: ['account-agents', accountId] })
       queryClient.removeQueries({ queryKey: ['scope-policies', accountId] })
+    },
+    // Triggers are cancelled before the provider delete, so the counts change even when it fails.
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['trigger-counts-per-account'] })
     },
   })
 }

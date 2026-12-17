@@ -99,8 +99,8 @@ export class ComposioAccountProvider extends BaseAccountProvider {
     return composioGetConnection(connectionId, composioAuthOf(credentials))
   }
 
-  async deleteConnection(connectionId: string): Promise<void> {
-    return composioDeleteConnection(connectionId)
+  async deleteConnection(connectionId: string, _toolkitSlug?: string, options?: { revokeRequired?: boolean }): Promise<void> {
+    return composioDeleteConnection(connectionId, options)
   }
 
   async makeApiCall(params: {

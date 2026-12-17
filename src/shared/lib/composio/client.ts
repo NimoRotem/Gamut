@@ -22,6 +22,7 @@ type ComposioApiVersion = 'v3' | 'v3.1'
 interface ComposioError {
   error: string | { message?: string; slug?: string; suggested_fix?: string; type?: string }
   message?: string
+  code?: string
 }
 
 class ComposioApiError extends Error {
@@ -438,10 +439,19 @@ export async function getConnection(
 /**
  * Delete a connection.
  */
-export async function deleteConnection(connectionId: string): Promise<void> {
-  await composioFetch(`/connected_accounts/${connectionId}`, {
-    method: 'DELETE',
-  })
+export async function deleteConnection(connectionId: string, options?: { revokeRequired?: boolean }): Promise<void> {
+  const auth = await resolveComposioAuth()
+  // Only the platform proxy revokes tokens on delete; a local key deletes at Composio directly.
+  const headers = options?.revokeRequired && auth.platformToken ? { 'x-platform-revoke-required': '1' } : undefined
+  try {
+    await composioFetch(`/connected_accounts/${connectionId}`, { method: 'DELETE', headers }, 'v3', auth)
+  } catch (error) {
+    // Already gone counts as deleted. The platform proxy marks that case, since its
+    // plain 404 also means "another member's connection"; a local key talks to Composio directly.
+    const gone = error instanceof ComposioApiError && error.statusCode === 404 &&
+      (auth.platformToken === null || error.details?.code === 'connected_account_gone')
+    if (!gone) throw error
+  }
 }
 
 // ============================================================================

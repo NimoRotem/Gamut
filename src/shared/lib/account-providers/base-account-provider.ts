@@ -75,7 +75,15 @@ export abstract class BaseAccountProvider {
     credentials?: ProviderCredentials,
   ): Promise<ProviderConnection>
 
-  abstract deleteConnection(connectionId: string, toolkitSlug?: string): Promise<void>
+  /**
+   * `revokeRequired`: keep the connection when its token can't be revoked at the
+   * provider, so the caller can report the failure and the user can retry.
+   */
+  abstract deleteConnection(
+    connectionId: string,
+    toolkitSlug?: string,
+    options?: { revokeRequired?: boolean },
+  ): Promise<void>
 
   /**
    * Forward an API call through this provider's auth. Handles token

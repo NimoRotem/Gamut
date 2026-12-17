@@ -209,9 +209,15 @@ export class NangoAccountProvider extends BaseAccountProvider {
   async deleteConnection(connectionId: string, toolkitSlug?: string): Promise<void> {
     const nangoSlug = toolkitSlug ? getProviderSlug(toolkitSlug, 'nango') : undefined
     const qs = nangoSlug ? `?provider_config_key=${encodeURIComponent(nangoSlug)}` : ''
-    await this.nangoFetch(`/connections/${encodeURIComponent(connectionId)}${qs}`, {
-      method: 'DELETE',
-    })
+    try {
+      await this.nangoFetch(`/connections/${encodeURIComponent(connectionId)}${qs}`, {
+        method: 'DELETE',
+      })
+    } catch (err) {
+      // Already gone at Nango: the delete has nothing left to do.
+      if (err instanceof NangoApiError && err.statusCode === 404) return
+      throw err
+    }
   }
 
   async makeApiCall(params: {

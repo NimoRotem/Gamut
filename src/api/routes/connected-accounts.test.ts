@@ -105,8 +105,13 @@ vi.mock('@shared/lib/account-providers', async () => {
 
 // The Shopify adapter starts its grant and reads the finished grant's store from Composio.
 const mockComposioFetch = vi.fn()
+const mockIsPlatformComposioActive = vi.fn(async () => true)
 vi.mock('@shared/lib/composio/client', () => ({
   composioFetch: (...args: unknown[]) => mockComposioFetch(...args),
+  isPlatformComposioActive: () => mockIsPlatformComposioActive(),
+  ComposioApiError: class ComposioApiError extends Error {
+    constructor(message: string, readonly statusCode: number) { super(message) }
+  },
   getOrCreateAuthConfig: async () => ({ id: 'ac_shopify' }),
   resolveComposioAuth: async () => ({ localApiKey: null, platformToken: 'plat', userId: null }),
 }))
@@ -181,7 +186,28 @@ vi.mock('@shared/lib/services/connection-sync-service', () => ({
 // A drive on the account may have come back for an agent that started without it.
 vi.mock('../lib/mount-change', () => ({ recheckAgentDrives: () => mockRecheckAgentDrives() }))
 
+const mockCaptureException = vi.fn()
+vi.mock('@shared/lib/error-reporting', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@shared/lib/error-reporting')>()),
+  captureException: (...args: unknown[]) => mockCaptureException(...args),
+}))
+
+let actingAs: unknown = null
+const mockFromUserId = vi.fn(async (userId: string) => ({ owner: userId }))
+vi.mock('@shared/lib/platform-attribution', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@shared/lib/platform-attribution')>()
+  return {
+    ...actual,
+    attribution: { ...actual.attribution, fromUserId: (userId: string) => mockFromUserId(userId) },
+    runWithAttribution: async (auth: unknown, fn: () => unknown) => {
+      actingAs = auth
+      try { return await fn() } finally { actingAs = null }
+    },
+  }
+})
+
 import connectedAccountsRouter from './connected-accounts'
+import { ComposioApiError } from '@shared/lib/composio/client'
 import { PlatformReconnectRequiredError } from '@shared/lib/agent-runtime-errors/platform-reconnect-required/platform-reconnect-required-error'
 
 function createApp() {
@@ -200,6 +226,8 @@ describe('connected-accounts reconnect flow', () => {
     mockDbInsertValues.mockResolvedValue(undefined)
     mockDbDeleteWhere.mockResolvedValue(undefined)
     mockDeleteConnection.mockResolvedValue(undefined)
+    mockNangoDeleteConnection.mockResolvedValue(undefined)
+    mockIsPlatformComposioActive.mockResolvedValue(true)
     mockCancelTriggersForConnectedAccount.mockResolvedValue(undefined)
     mockCountActiveTriggersPerAccount.mockResolvedValue({})
   })
@@ -602,7 +630,7 @@ describe('connected-accounts reconnect flow', () => {
       expect(res.status).toBe(200)
       expect(await res.json()).toEqual({ success: true, liveRefresh: true })
       expect(mockCancelTriggersForConnectedAccount).toHaveBeenCalledWith('existing-acc')
-      expect(mockDeleteConnection).toHaveBeenCalledWith('remote-conn', 'github')
+      expect(mockDeleteConnection).toHaveBeenCalledWith('remote-conn', 'github', { revokeRequired: true })
       expect(mockDbDeleteWhere).toHaveBeenCalledWith({ col: 'id', val: 'existing-acc' })
       expect(mockLogAuditEvent).toHaveBeenCalledWith({
         userId: 'local',
@@ -622,26 +650,64 @@ describe('connected-accounts reconnect flow', () => {
       expect(mockSyncConnectedAccountAgents).toHaveBeenCalledWith(['agent-a'])
     })
 
-    it('still deletes the local row when remote provider cleanup fails', async () => {
+    it.each([
+      { name: 'platform Composio keeps the row', providerName: 'composio', platform: true, error: new Error('remote unavailable'), status: 502, body: { error: 'Failed to delete the connection at the provider' } },
+      { name: 'platform Composio passes a rate limit through', providerName: 'composio', platform: true, error: new ComposioApiError('slow down', 429), status: 429, body: { error: 'slow down' } },
+      {
+        name: 'platform Composio asks to reconnect a dead platform key',
+        providerName: 'composio',
+        platform: true,
+        error: new Error('x', { cause: new PlatformReconnectRequiredError('x') }),
+        status: 424,
+        body: expect.objectContaining({ code: 'platform_reconnect_required' }),
+      },
+      { name: 'an own Composio key stays best-effort', providerName: 'composio', platform: false, error: new Error('no key'), status: 200 },
+      { name: 'Nango stays best-effort', providerName: 'nango', platform: true, error: new Error('no key'), status: 200 },
+    ])('when the provider delete fails, $name', async ({ providerName, platform, error, status, body }) => {
+      mockDbSelectLimit.mockResolvedValue([{
+        id: 'existing-acc',
+        providerConnectionId: 'remote-conn',
+        providerName,
+        toolkitSlug: 'github',
+        userId: 'owner-user',
+      }])
+      mockIsPlatformComposioActive.mockResolvedValue(platform)
+      const providerDelete = providerName === 'nango' ? mockNangoDeleteConnection : mockDeleteConnection
+      providerDelete.mockRejectedValue(error)
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+      const res = await app.request('http://localhost/api/connected-accounts/existing-acc', {
+        method: 'DELETE',
+      })
+
+      expect(providerDelete).toHaveBeenCalledWith('remote-conn', 'github', { revokeRequired: providerName === 'composio' && platform })
+      expect(res.status).toBe(status)
+      expect(mockDbDeleteWhere).toHaveBeenCalledTimes(status === 200 ? 1 : 0)
+      expect(mockCaptureException).toHaveBeenCalledTimes(status === 502 ? 1 : 0)
+      expect(mockFromUserId).toHaveBeenCalledTimes(providerName === 'composio' && platform ? 1 : 0)
+      if (body) expect(await res.json()).toEqual(body)
+    })
+
+    it('deletes the provider connection as the account owner', async () => {
       mockDbSelectLimit.mockResolvedValue([{
         id: 'existing-acc',
         providerConnectionId: 'remote-conn',
         providerName: 'composio',
         toolkitSlug: 'github',
+        userId: 'owner-user',
       }])
-      mockDeleteConnection.mockRejectedValue(new Error('remote unavailable'))
-
-      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      mockDeleteConnection.mockImplementation(async () => {
+        expect(actingAs).toEqual({ owner: 'owner-user' })
+      })
 
       const res = await app.request('http://localhost/api/connected-accounts/existing-acc', {
         method: 'DELETE',
       })
 
       expect(res.status).toBe(200)
-      expect(await res.json()).toEqual({ success: true, liveRefresh: true })
-      expect(mockCancelTriggersForConnectedAccount).toHaveBeenCalledWith('existing-acc')
-      expect(mockDbDeleteWhere).toHaveBeenCalledWith({ col: 'id', val: 'existing-acc' })
-      expect(warnSpy).toHaveBeenCalledWith('Failed to delete connection from provider:', expect.any(Error))
+      expect(mockFromUserId).toHaveBeenCalledWith('owner-user')
+      expect(mockDeleteConnection).toHaveBeenCalledTimes(1)
     })
 
     it('does not run cleanup when the account does not exist', async () => {

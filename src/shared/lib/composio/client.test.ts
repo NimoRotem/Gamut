@@ -27,6 +27,7 @@ const mockFetch = vi.fn()
 vi.stubGlobal('fetch', mockFetch)
 
 import {
+  deleteConnection,
   getConnection,
   getConnectionToken,
   proxyExecute,
@@ -1105,5 +1106,60 @@ describe('getConnection', () => {
     mockFetch.mockResolvedValue({ ok: true, json: async () => ({ id: 'conn-1', status: 'ACTIVE', toolkit: { slug: 'slack' }, state: { val: { displayName } } }) })
 
     expect((await getConnection('conn-1')).displayName).toBe(expected)
+  })
+})
+
+describe('deleteConnection', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockGetEffectiveComposioApiKey.mockReturnValue('test-api-key')
+  })
+
+  afterEach(() => {
+    mockGetPlatformAccessToken.mockReturnValue(null)
+  })
+
+  function mockNotFound(body: unknown) {
+    mockFetch.mockResolvedValue({ ok: false, status: 404, json: async () => body })
+  }
+
+  it('treats the platform proxy\'s gone answer as deleted', async () => {
+    mockGetEffectiveComposioApiKey.mockReturnValue(undefined)
+    mockGetPlatformAccessToken.mockReturnValue('platform-key')
+    mockNotFound({ message: 'Connected account not found', code: 'connected_account_gone' })
+
+    await expect(deleteConnection('conn-1')).resolves.toBeUndefined()
+  })
+
+  it('keeps the platform proxy\'s other 404s as errors', async () => {
+    mockGetEffectiveComposioApiKey.mockReturnValue(undefined)
+    mockGetPlatformAccessToken.mockReturnValue('platform-key')
+    mockNotFound({ message: 'Connected account not found' })
+
+    await expect(deleteConnection('conn-1')).rejects.toMatchObject({ statusCode: 404 })
+  })
+
+  it('treats Composio\'s own 404 on a local key as deleted', async () => {
+    mockNotFound({ error: { message: 'Connected account not found' } })
+
+    await expect(deleteConnection('conn-1')).resolves.toBeUndefined()
+  })
+
+  it.each([
+    { name: 'platform, revoke required', platform: true, revokeRequired: true, header: '1' },
+    { name: 'platform, revoke optional', platform: true, revokeRequired: false, header: null },
+    { name: 'platform, no options', platform: true, revokeRequired: undefined, header: null },
+    { name: 'local key, revoke required', platform: false, revokeRequired: true, header: null },
+  ])('sends the revoke-required header only to the platform proxy when asked ($name)', async ({ platform, revokeRequired, header }) => {
+    if (platform) {
+      mockGetEffectiveComposioApiKey.mockReturnValue(undefined)
+      mockGetPlatformAccessToken.mockReturnValue('platform-key')
+    }
+    mockFetch.mockResolvedValue({ ok: true, status: 200, json: async () => ({}) })
+
+    await deleteConnection('conn-1', revokeRequired === undefined ? undefined : { revokeRequired })
+
+    const sent = mockFetch.mock.calls[0][1].headers as Headers
+    expect(sent.get('x-platform-revoke-required')).toBe(header)
   })
 })
