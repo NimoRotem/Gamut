@@ -57,6 +57,11 @@ export interface CloudWorkspaceStatus {
    */
   discoveryFailed: boolean
   /**
+   * The platform rejected the connected key (401), for example after the user
+   * turned on 2FA, which revokes desktop keys. Only reconnecting fixes it.
+   */
+  reconnectRequired: boolean
+  /**
    * Platform's status for the org's workspace (`deployed`, `deploying`,
    * `destroyed`, …), or null when it has none. How the Local/Cloud switch says
    * why a workspace that exists isn't running.
@@ -73,6 +78,7 @@ const NOT_AVAILABLE: CloudWorkspaceStatus = Object.freeze({
   orgId: null,
   hasValidToken: false,
   discoveryFailed: false,
+  reconnectRequired: false,
   status: null,
 })
 
@@ -81,6 +87,11 @@ const NOT_FOUND: CloudWorkspaceStatus = Object.freeze({ ...NOT_AVAILABLE, availa
 const DISCOVERY_FAILED: CloudWorkspaceStatus = Object.freeze({
   ...NOT_FOUND,
   discoveryFailed: true,
+})
+
+const RECONNECT_REQUIRED: CloudWorkspaceStatus = Object.freeze({
+  ...DISCOVERY_FAILED,
+  reconnectRequired: true,
 })
 
 /**
@@ -398,7 +409,9 @@ export async function getCloudWorkspace(
   try {
     deployments = await fetchDeployments(account.token)
   } catch (error) {
-    // Unreachable platform, 401, malformed body — we don't know whether a
+    // The platform rejected the key itself: a retry can't help, a reconnect can.
+    if (error instanceof CloudWorkspaceError && error.status === 401) return RECONNECT_REQUIRED
+    // Unreachable platform, malformed body — we don't know whether a
     // workspace exists. Report it as such (the card offers a retry rather than
     // "create one"), and don't wipe a still-valid stored token.
     reportFailureOnce('discover', error)
@@ -455,6 +468,7 @@ export async function getCloudWorkspace(
     orgId: deployed.org_id,
     hasValidToken,
     discoveryFailed: false,
+    reconnectRequired: false,
     status: deployed.status,
   }
 }

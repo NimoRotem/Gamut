@@ -213,6 +213,18 @@ describe('pressing Cloud without a live workspace', () => {
     expect(mockSwitchTarget).not.toHaveBeenCalled()
   })
 
+  // A retry can't fix a rejected key, so the banner sends the user to Reconnect.
+  it('offers Reconnect when the platform rejected this app’s key', async () => {
+    freshCheckFinds({ ...NOT_DEPLOYED, discoveryFailed: true, reconnectRequired: true, status: null })
+    await pressCloud()
+
+    const [shown, options] = mockToast.mock.calls[0]
+    expect(shown).toBe('Your Gamut sign-in expired')
+    options.action.onClick()
+    expect(mockOpenSettings).toHaveBeenCalledWith('platform')
+    expect(mockOpenExternalUrl).not.toHaveBeenCalled()
+  })
+
   // Discovery failing is an answer, not an error: the backend degrades rather
   // than throwing. Either way, never "there is none".
   it.each([

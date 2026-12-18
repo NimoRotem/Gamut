@@ -294,6 +294,17 @@ describe('presentationForTurnError', () => {
     expect(await provider.presentationForTurnError(undefined, INSUFFICIENT, undefined)).toBeNull()
   })
 
+  it('asks to reconnect when the proxy rejects the key, also for a history row with no status', async () => {
+    const REVOKED = 'API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"Invalid or revoked access token"}} · Please run /login'
+    const expected = {
+      severity: 'error',
+      icon: 'info',
+      message: '**Your Gamut sign-in expired or was revoked.** [Reconnect in Settings → Account](/settings/platform).',
+    }
+    expect(await provider.presentationForTurnError(401, REVOKED, 'authentication_failed')).toEqual(expected)
+    expect(await provider.presentationForTurnError(undefined, REVOKED, 'authentication_failed')).toEqual(expected)
+  })
+
   describe('403 model_not_in_plan (SUP-1143)', () => {
     const NOT_IN_PLAN = 'API Error: 403 {"type":"error","error":{"type":"model_not_in_plan","message":"claude-fable-5-1 is not included in your workspace\'s plan. Upgrade your plan to use it.","model":"claude-fable-5-1"}} · Please run /login'
 

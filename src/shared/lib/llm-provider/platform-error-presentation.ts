@@ -127,6 +127,15 @@ export function parsePlatformErrorResponse(
   const raw = extractErrorMessage(body)
   const inferred = status ?? inferErrorStatus(raw)
 
+  // The proxy rejected this app's key (e.g. revoked when 2FA was turned on).
+  if (inferred === 401) {
+    return {
+      severity: 'error',
+      icon: 'info',
+      message: '**Your Gamut sign-in expired or was revoked.** [Reconnect in Settings → Account](/settings/platform).',
+    }
+  }
+
   if (isSpendCap(inferred, raw)) {
     return {
       severity: 'warning',

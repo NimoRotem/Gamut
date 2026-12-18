@@ -8,6 +8,7 @@ import {
   refreshCloudWorkspace,
 } from './cloud-workspace-service'
 import {
+  CloudWorkspaceError,
   exchangeGrantAtDeployment,
   fetchDeployments,
   requestDeploymentGrant,
@@ -184,6 +185,7 @@ describe('getCloudWorkspace', () => {
       orgId: null,
       hasValidToken: false,
       discoveryFailed: false,
+      reconnectRequired: false,
       status: null,
     })
     expect(mockFetchDeployments).not.toHaveBeenCalled()
@@ -227,6 +229,13 @@ describe('getCloudWorkspace', () => {
       discoveryFailed: true,
     })
     // A transient discovery failure must not clear a still-valid stored token.
+    expect(mockClearRecord).not.toHaveBeenCalled()
+  })
+
+  it('asks for a reconnect when the platform rejects the key (401)', async () => {
+    mockFetchDeployments.mockRejectedValue(new CloudWorkspaceError('Deployment discovery failed (401).', 401))
+    const status = await getCloudWorkspace()
+    expect(status).toMatchObject({ found: false, discoveryFailed: true, reconnectRequired: true })
     expect(mockClearRecord).not.toHaveBeenCalled()
   })
 
