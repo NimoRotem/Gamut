@@ -116,4 +116,3 @@ export async function listActiveComposioTriggers(): Promise<ActiveComposioTrigge
     isDisabled: Boolean(item.disabled_at),
   }))
 }
-

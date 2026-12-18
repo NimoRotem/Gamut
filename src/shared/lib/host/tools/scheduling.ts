@@ -201,7 +201,7 @@ export async function listScheduledTasks({ agentSlug }: HostToolRequest): Promis
     return resolved(`Scheduled tasks:\n\n${lines.join('\n\n')}`)
   } catch (error) {
     console.error('[HostTools] Error handling list_scheduled_tasks:', error)
-    return rejected(String(error))
+    return rejected(errorMessage(error))
   }
 }
 

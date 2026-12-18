@@ -152,7 +152,7 @@ async function composioRequest(
     // Extract message from nested error object if present
     const errorMessage = String(
       errorDetails?.message ||
-      (typeof errorDetails?.error === 'object' ? errorDetails.error.message : undefined) ||
+      (isRecord(errorDetails?.error) ? errorDetails.error.message : undefined) ||
       `Composio API error: ${response.status}`
     ).slice(0, 300)
 
@@ -160,7 +160,7 @@ async function composioRequest(
     const platformKeyRejected =
       platformToken !== null &&
       response.status === 401 &&
-      typeof errorDetails?.error === 'object' &&
+      isRecord(errorDetails?.error) &&
       errorDetails.error.type === 'authentication_error'
 
     throw new ComposioApiError(

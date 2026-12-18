@@ -39,7 +39,7 @@ import {
   ComposioRedactedTokenError,
   composioFetch,
 } from './client'
-import { enableComposioTrigger } from './triggers'
+import { deleteComposioTrigger, enableComposioTrigger } from './triggers'
 import { envelopeToResponse } from '../proxy/composio-envelope'
 import { findAgentRuntimeError } from '../agent-runtime-errors/agent-runtime-error'
 import { PlatformReconnectRequiredError } from '../agent-runtime-errors/platform-reconnect-required/platform-reconnect-required-error'
@@ -1194,6 +1194,12 @@ describe('trigger calls', () => {
     mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'x'.repeat(301) } }), { status: 422 }))
 
     await expect(enableComposioTrigger('GITHUB_COMMIT_EVENT', 'ca_1')).rejects.toMatchObject({ message: 'x'.repeat(300) })
+  })
+
+  it('keeps the status when the error field is null', async () => {
+    mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: null }), { status: 404 }))
+
+    await expect(deleteComposioTrigger('ti_1')).rejects.toMatchObject({ message: 'Composio API error: 404', statusCode: 404 })
   })
 })
 

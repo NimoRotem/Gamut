@@ -549,6 +549,16 @@ describe('get_available_triggers', () => {
     expect(mockGetAvailableTriggers).not.toHaveBeenCalled()
   })
 
+  it("returns Composio's reason without the error class", async () => {
+    mockGetAvailableTriggers.mockRejectedValueOnce(new Error('API rate limit exceeded'))
+
+    const result = await getAvailableTriggersTool(request('get_available_triggers', 'tool-avail-fail', {
+      connected_account_id: 'ca_1',
+    }))
+
+    expect(reasonOf(result)).toBe('API rate limit exceeded')
+  })
+
   it('resolves with empty message when no triggers available', async () => {
     mockGetAvailableTriggers.mockResolvedValue([])
 
