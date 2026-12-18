@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { formatFileSize } from '@shared/lib/utils/format-file-size'
-import { TitleCode, type CustomPreview } from './custom-previews'
+import type { CustomPreview } from './custom-previews'
+import { TitleCode } from '../requests/inline-markdown'
 
 // A path with direction controls could display as another file name, so it keeps today's card.
 const REPO = '^(?![^]*[\u202a-\u202e\u2066-\u2069])repos/([^/]+)/([^/]+)'

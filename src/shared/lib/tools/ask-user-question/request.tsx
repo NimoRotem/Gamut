@@ -9,7 +9,7 @@ import { DeclineButton } from '../requests/decline-button'
 import { RequestItemShell } from '../requests/request-item-shell'
 import { RequestItemActions } from '../requests/request-item-actions'
 import { useSubPagination } from '../requests/pending-request-stack'
-import { linkify } from '@renderer/lib/linkify'
+import { InlineMarkdown } from '../requests/inline-markdown'
 import { cn } from '@shared/lib/utils/cn'
 
 interface Question {
@@ -235,7 +235,7 @@ export function QuestionRequestItem({
         description: questions.length > 1 ? (
           <div className="mt-3 space-y-2">
             {questions.slice(1).map((q, i) => (
-              <p key={i} className="whitespace-pre-line text-sm font-medium leading-5 text-foreground">{typeof q.question === 'string' ? linkify(q.question) : q.question}</p>
+              <p key={i} className="whitespace-pre-line text-sm font-medium leading-5 text-foreground"><InlineMarkdown>{q.question}</InlineMarkdown></p>
             ))}
           </div>
         ) : undefined,
@@ -244,7 +244,7 @@ export function QuestionRequestItem({
 
   return (
     <RequestItemShell
-      title={titleText}
+      title={<InlineMarkdown>{titleText}</InlineMarkdown>}
       icon={<HelpCircle />}
       theme="blue"
       sessionId={sessionId}
@@ -284,10 +284,10 @@ export function QuestionRequestItem({
                   />
                   <div className="flex-1 min-w-0">
                     <div className={cn('text-sm text-foreground', isSelected ? 'font-medium' : 'font-normal')}>
-                      {option.label}
+                      <InlineMarkdown inertLinks>{option.label}</InlineMarkdown>
                     </div>
                     {option.description && (
-                      <div className="text-xs leading-4 text-muted-foreground whitespace-pre-line">{option.description}</div>
+                      <div className="text-xs leading-4 text-muted-foreground whitespace-pre-line"><InlineMarkdown inertLinks>{option.description}</InlineMarkdown></div>
                     )}
                   </div>
                 </label>

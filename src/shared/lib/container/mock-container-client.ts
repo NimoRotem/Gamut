@@ -2414,6 +2414,25 @@ export class MockContainerClient extends EventEmitter implements ContainerClient
         },
       },
     ])],
+    // A question written the way agents write them: inline Markdown in the
+    // question, labels and descriptions, next to a cron line that is not Markdown.
+    ['ask markdown question', new UserInputRequestScenario([
+      {
+        name: 'AskUserQuestion',
+        input: {
+          questions: [{
+            question: 'When should `dream` run? It reviews **every session** of the day. See [how schedules work](https://example.com/docs/schedules).',
+            header: 'Schedule',
+            options: [
+              { label: '**Nightly** at `03:00`', description: 'Runs as `0 3 * * *`, *after* the day\'s sessions end.' },
+              { label: 'Every six hours', description: 'Cron 0 */6 * * *' },
+              { label: 'Cron 0 3 * * *', description: 'The same nightly run, written as you would type it. See [cron syntax](https://example.com/docs/cron).' },
+            ],
+            multiSelect: false,
+          }],
+        },
+      },
+    ])],
     // Note: scenarios are matched by substring in insertion order, so
     // longer/more-specific triggers must come first to avoid being shadowed
     // by shorter prefixes.

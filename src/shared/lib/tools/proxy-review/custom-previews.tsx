@@ -39,8 +39,3 @@ export function useCustomPreview(toolkit: string, method: string, targetPath: st
   const { title } = read.customPreview
   return { title: typeof title === 'string' ? title : title(targetPath), preview: read.preview }
 }
-
-/** A name from the request, set off in the title the way the endpoint titles set off code. Each wrapped line keeps its own chip. */
-export function TitleCode({ children }: { children?: ReactNode }) {
-  return <code className="rounded bg-muted px-1 py-px font-mono text-[0.9em] [box-decoration-break:clone] [-webkit-box-decoration-break:clone] whitespace-pre-wrap">{children}</code>
-}

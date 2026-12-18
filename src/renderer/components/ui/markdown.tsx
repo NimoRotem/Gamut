@@ -1,6 +1,6 @@
 import { createElement, useContext, useMemo, useState, type ReactNode } from 'react'
 import ReactMarkdown, { type Components, type Options as ReactMarkdownOptions } from 'react-markdown'
-import { REMARK_PLUGINS } from '@renderer/lib/remark-plugins'
+import { INLINE_REMARK_PLUGINS, REMARK_PLUGINS } from '@renderer/lib/remark-plugins'
 import { createMarkdownUrlTransform, hasUrlScheme, markdownUrlTransform } from '@renderer/lib/markdown-url-transform'
 import { rehypePictureLayout } from '@renderer/lib/rehype-picture-layout'
 import { Link, type LinkProps } from '@tanstack/react-router'
@@ -105,9 +105,11 @@ export interface MarkdownProps {
   folder?: string
   /** Draw images as framed pictures: capped, with loading and failure states, opening their file. */
   imageFrame?: boolean
+  /** Parse inline Markdown only, so text that starts like a list, heading, quote or rule stays as written. */
+  inline?: boolean
 }
 
-export function Markdown({ children, components, rehypePlugins, imageAliases, agentSlug, folder, imageFrame }: MarkdownProps) {
+export function Markdown({ children, components, rehypePlugins, imageAliases, agentSlug, folder, imageFrame, inline }: MarkdownProps) {
   // The URL step records each file link and picture it makes, so they open that path without resolving it again.
   const [agentFileLinks] = useState(() => new Map<string, string>())
   // Kept apart from the aliases: new components would remount every picture and drop its loaded state.
@@ -139,7 +141,7 @@ export function Markdown({ children, components, rehypePlugins, imageAliases, ag
     return imageAliases ? createMarkdownUrlTransform({ aliases: imageAliases }) : markdownUrlTransform
   }, [imageAliases, agentSlug, folder, agentFileLinks])
   return (
-    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={imageFrame ? [rehypePictureLayout, ...(rehypePlugins ?? [])] : rehypePlugins} components={merged} urlTransform={urlTransform}>
+    <ReactMarkdown remarkPlugins={inline ? INLINE_REMARK_PLUGINS : REMARK_PLUGINS} rehypePlugins={imageFrame ? [rehypePictureLayout, ...(rehypePlugins ?? [])] : rehypePlugins} components={merged} urlTransform={urlTransform}>
       {children}
     </ReactMarkdown>
   )
