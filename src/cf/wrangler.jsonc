@@ -84,6 +84,9 @@
   // several database round trips. Cloudflare decides from the Worker's own traffic, and leaves the
   // Worker where requests arrive when moving it does not help.
   "placement": { "mode": "smart" },
+  // CPU time per request for the Worker and its Durable Objects: the 5-minute maximum, not the 30 s
+  // default, so a large export or upload, or a burst of transcript reads, is not killed part way.
+  "limits": { "cpu_ms": 300000 },
   // An object on older code restarts when a caller on a newer deploy reaches it (object-version.ts).
   "version_metadata": { "binding": "VERSION" },
   "observability": { "enabled": true }
