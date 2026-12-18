@@ -117,11 +117,39 @@ describe('CloudflareAgentActor', () => {
       { type: 'user', uuid: 'u1', message: { role: 'user', content: 'Summarize the Q3 pipeline\nby region' } },
       { type: 'assistant', uuid: 'a1', message: { role: 'assistant', content: [{ type: 'text', text: 'EMEA leads with 12 deals.' }] } },
     ]
-    const { client, crossed } = overRpc({ messages: { withCompact: async () => entries }, sessions: { subagentTranscript: async () => entries } })
+    const { client, crossed } = overRpc({
+      messages: { withCompact: async () => entries },
+      sessions: { subagentTranscript: async () => entries, workflowAgentTranscript: async () => entries },
+    })
 
     expect(await client.messages.withCompact('s1')).toEqual(entries)
     expect(await client.sessions.subagentTranscript('s1', 'agent-1')).toEqual(entries)
-    expect(crossed.map((value) => value instanceof ReadableStream)).toEqual([true, true])
+    expect(await client.sessions.workflowAgentTranscript('s1', 'run-1', 'agent-1')).toEqual(entries)
+    expect(crossed.map((value) => value instanceof ReadableStream)).toEqual([true, true, true])
+  })
+
+  it('takes the list itself from an agent object still on older code during a deploy', async () => {
+    const entries = [{ type: 'user', uuid: 'u1', message: { role: 'user', content: 'Summarize the Q3 pipeline' } }]
+    const object: ActorObject = { actorCall: async () => ({ value: structuredClone(entries) }) }
+    const client = new CloudflareAgentActor('sales-agent', reaching(object))
+
+    expect(await client.messages.withCompact('s1')).toEqual(entries)
+  })
+
+  it('reads back a row that arrives in many small pieces', async () => {
+    const entries = [{ type: 'assistant', uuid: 'a1', message: { role: 'assistant', content: 'EMEA leads with 12 deals. '.repeat(400) } }, { type: 'user', uuid: 'u2' }]
+    const bytes = new TextEncoder().encode(entries.map((entry) => `${JSON.stringify(entry)}\n`).join(''))
+    const pieces = new ReadableStream<Uint8Array>({
+      type: 'bytes',
+      start(controller) {
+        for (let at = 0; at < bytes.length; at += 7) controller.enqueue(bytes.slice(at, at + 7))
+        controller.close()
+      },
+    })
+    const object: ActorObject = { actorCall: async () => ({ value: pieces }) }
+    const client = new CloudflareAgentActor('sales-agent', reaching(object))
+
+    expect(await client.messages.withCompact('s1')).toEqual(entries)
   })
 
   it("runs the op for the user the caller's request acts for, and for no user when the caller has none", async () => {
@@ -142,7 +170,7 @@ describe('CloudflareAgentActor', () => {
 
   it('sends every op to the object under its own path, and dispose never', async () => {
     const paths: string[] = []
-    const object: ActorObject = { actorCall: async (path) => { paths.push(path); return { value: ['messages.follow', 'messages.subscribe', 'messages.withCompact', 'sessions.subagentTranscript'].includes(path) ? new ReadableStream({ type: 'bytes', start: (c) => c.close() }) : undefined } } }
+    const object: ActorObject = { actorCall: async (path) => { paths.push(path); return { value: path === 'messages.follow' || path === 'messages.subscribe' ? new ReadableStream({ type: 'bytes', start: (c) => c.close() }) : undefined } } }
     const client = new CloudflareAgentActor('sales-agent', reaching(object))
     const expected: string[] = []
     const callAll = async (owner: object, prefix: string): Promise<void> => {
