@@ -626,8 +626,8 @@ function getOrCreateEventSource(
           browserActive: current?.browserActive ?? false,
           computerUseApp: current?.computerUseApp ?? null,
           computerUseAppIcon: current?.computerUseAppIcon ?? null,
-          activeStartTime: current?.activeStartTime ?? null,
-          isCompacting: current?.isCompacting ?? false,
+          activeStartTime: data.turnStartedAt === undefined ? (current?.activeStartTime ?? null) : data.turnStartedAt,
+          isCompacting: data.isCompacting ?? current?.isCompacting ?? false,
           contextUsage: current?.contextUsage ?? null,
           activeSubagents: connectedSubagents ?? (current?.activeSubagents ?? []),
           completedSubagents: connectedCompletedSubagents,
@@ -712,7 +712,7 @@ function getOrCreateEventSource(
           isWaitingBackground: false,
           // Turn-scoped: a new turn only.
           ...(queuedMidTurn ? {} : {
-            activeStartTime: Date.now(),
+            activeStartTime: typeof data.turnStartedAt === 'number' ? data.turnStartedAt : Date.now(),
             isCompacting: false,
             activeSubagents: [],
             completedSubagents: null,

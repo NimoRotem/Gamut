@@ -334,6 +334,14 @@ describe('pending user-input request lifecycle (characterization)', () => {
   describe('main stream: computer use (divergent clearing rules)', () => {
     const TOOL = 'mcp__computer-use__computer_click'
 
+    it('keeps a compaction in the snapshot while a request waits on the user', async () => {
+      client.emit({ type: 'system', subtype: 'status', status: 'compacting' })
+      await simulateToolUse(TOOL, 'cu-compacting-1', {})
+      expect(sessions().isAwaitingInput(SESSION_ID)).toBe(true)
+
+      expect(sessions().isCompacting(SESSION_ID)).toBe(true)
+    })
+
     it('opens into the computer-use store, NOT the input-request store', async () => {
       await simulateToolUse(TOOL, 'cu-open-1', {})
 

@@ -214,6 +214,8 @@ export class LiveSession {
    * that connects now reads it from the snapshot). Cleared when a turn starts.
    */
   waitingBackground: boolean
+  /** When the current turn started: sent on `session_active` and in the snapshot, so every viewer times the turn alike. */
+  turnStartedAt: number | null
   /** Waiting on the user: a cache of the request store's projection, kept by `syncAwaiting`. */
   isAwaitingInput: boolean
   /** Claimed by recovery after the runtime died mid-turn: errors wait until the resume fails. */
@@ -308,6 +310,7 @@ export class LiveSession {
     this.runtimeState = prior?.runtimeState ?? null
     this.turnGeneration = prior?.turnGeneration ?? 0
     this.waitingBackground = prior?.waitingBackground ?? false
+    this.turnStartedAt = prior?.turnStartedAt ?? null
     // The awaiting cache only means something while its source survives,
     // which it does: the request store is the agent's.
     this.isAwaitingInput = prior?.isAwaitingInput ?? false
@@ -382,6 +385,11 @@ export class LiveSession {
   // ===========================================================================
   // Reads
   // ===========================================================================
+
+  /** Read apart from `activity()`, where a request waiting on the user outranks it. */
+  isCompacting(): boolean {
+    return this.isActive && this.stream.isCompacting
+  }
 
   activity(): SessionActivity {
     return computeActivity({
@@ -482,6 +490,7 @@ export class LiveSession {
       this.response.messageQueued()
     } else {
       // Turn-scoped.
+      this.turnStartedAt = Date.now()
       this.subagents.clear()
       this.stream.newTurn()
       this.response.newTurn()
@@ -499,7 +508,7 @@ export class LiveSession {
     if (!(options.keepOpenRequests && wasActive)) this.settleTurnBoundaryRequests('started')
     // queuedMidTurn: the app keeps the turn-scoped state (compaction,
     // thinking, running subagents) a real boundary would clear.
-    this.ctx.emit({ type: 'session_active', isActive: true, queuedMidTurn: wasActive })
+    this.ctx.emit({ type: 'session_active', isActive: true, queuedMidTurn: wasActive, turnStartedAt: this.turnStartedAt })
     this.publish({ type: 'session_active', isActive: true })
     // The boundary settled the last turn's parked requests, so this picks up
     // only waits that survive a new message: a review or re-auth card.
@@ -657,6 +666,9 @@ export class LiveSession {
       // Only the turn ended. The renderer resets its streaming state off this
       // frame as it does off session_idle, but keeps the task list.
       this.waitingBackground = true
+      // Ends the stopped turn's labels: a send or wake from this wait joins it, as the app's live view does.
+      this.stream.newTurn()
+      this.turnStartedAt = null
       const turnOutcome = this.settle('cancelled')
       this.ctx.emit({
         type: 'session_waiting_background',
@@ -1297,7 +1309,8 @@ export class LiveSession {
         return
       }
       case 'status':
-        if (content.status === 'compacting') this.stream.compactionStarted()
+        // A stopped turn's late frame starts no compaction: nothing would end it.
+        if (content.status === 'compacting' && !this.isInterrupted) this.stream.compactionStarted()
         // The CLI is composing its next request, the moment it drains its
         // queue: queued messages it picked up are persisted with no stream
         // event of their own, so clients refetch to show them.
@@ -1305,7 +1318,7 @@ export class LiveSession {
         return
       case 'compact_boundary':
         // For SDK paths that announce compaction only with the boundary.
-        this.stream.compactionStarted()
+        if (!this.isInterrupted) this.stream.compactionStarted()
         return
       case 'api_retry':
         this.stream.retrying(content)
@@ -1413,6 +1426,8 @@ export class LiveSession {
     // The wake a stopped task was waiting for: the runtime settles it now.
     this.cancelSettleAfterStop()
     if (this.isActive) return
+    // The stream's turn-scoped labels, as in markActive.
+    this.stream.newTurn()
     // A turn the runtime starts on its own after a full stop: the new process
     // reports the old one's tasks in a turn that calls no model and shows
     // nothing. Announced at its first output, if it has any. Everything that
@@ -1434,10 +1449,11 @@ export class LiveSession {
   private announceTurn(): void {
     this.quietTurn = false
     this.isActive = true
+    this.turnStartedAt = Date.now()
     this.response.newTurn()
     this.response.beginStreamedText()
     this.settleTurnBoundaryRequests('started')
-    this.ctx.emit({ type: 'session_active', isActive: true })
+    this.ctx.emit({ type: 'session_active', isActive: true, turnStartedAt: this.turnStartedAt })
     this.publish({ type: 'session_active', isActive: true })
     // As in markActive: only waits that survive a new turn.
     this.syncAwaiting()
@@ -1462,6 +1478,9 @@ export class LiveSession {
       this.ctx.runtime.unexpectedDeath()
       return
     }
+    // A user stop's turn ends at its result, which can land before or after the stop is answered.
+    // A restart the container makes itself keeps its turn.
+    if (classification.isInterrupt && this.ctx.stopInFlight()) this.stream.newTurn()
     // Every terminal flag settles before the one emit, so no in-between state
     // (active, nothing streaming) reads as working and races a connector.
     // The awaiting cache clears only where the session is actually settling;

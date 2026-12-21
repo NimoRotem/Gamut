@@ -740,6 +740,66 @@ describe('useMessageStream', () => {
     expect(result.current.isCompacting).toBe(false)
   })
 
+  it('takes compaction state from the connected snapshot, which a late viewer never heard as an event', async () => {
+    const { useMessageStream } = await getHookModule()
+    const { result } = renderHook(
+      () => useMessageStream('session-1', 'agent-1'),
+      { wrapper: createWrapper() }
+    )
+
+    act(() => {
+      MockEventSource.instances[0].simulateMessage({ type: 'connected', isActive: true, isCompacting: true })
+    })
+    expect(result.current.isCompacting).toBe(true)
+
+    // An older host sends no field: the hook keeps what it knew.
+    act(() => {
+      MockEventSource.instances[0].simulateMessage({ type: 'connected', isActive: true })
+    })
+    expect(result.current.isCompacting).toBe(true)
+
+    // A reconnect after a missed compact_complete: the snapshot clears it.
+    act(() => {
+      MockEventSource.instances[0].simulateMessage({ type: 'connected', isActive: true, isCompacting: false })
+    })
+    expect(result.current.isCompacting).toBe(false)
+  })
+
+  it('times the turn from the server\'s start, not from when this viewer heard of it', async () => {
+    const { useMessageStream } = await getHookModule()
+    const { result } = renderHook(
+      () => useMessageStream('session-1', 'agent-1'),
+      { wrapper: createWrapper() }
+    )
+
+    act(() => {
+      MockEventSource.instances[0].simulateMessage({ type: 'connected', isActive: true, turnStartedAt: 500 })
+    })
+    expect(result.current.activeStartTime).toBe(500)
+
+    act(() => {
+      MockEventSource.instances[0].simulateMessage({ type: 'session_active', isActive: true, turnStartedAt: 1_000 })
+    })
+    expect(result.current.activeStartTime).toBe(1_000)
+
+    // A reconnect mid-turn hands back the same start, so the turn keeps its identity.
+    act(() => {
+      MockEventSource.instances[0].simulateMessage({ type: 'connected', isActive: true, turnStartedAt: 1_000 })
+    })
+    expect(result.current.activeStartTime).toBe(1_000)
+
+    // An older host sends no start: the hook keeps what it knew.
+    act(() => {
+      MockEventSource.instances[0].simulateMessage({ type: 'connected', isActive: true })
+    })
+    expect(result.current.activeStartTime).toBe(1_000)
+
+    act(() => {
+      MockEventSource.instances[0].simulateMessage({ type: 'connected', isActive: false, turnStartedAt: null })
+    })
+    expect(result.current.activeStartTime).toBeNull()
+  })
+
   it('keeps compacting through a mid-turn session_active (queued message)', async () => {
     // Queueing a message during a manual /compact re-broadcasts session_active for
     // the SAME turn. Compaction is still running, so the label and its boundary line

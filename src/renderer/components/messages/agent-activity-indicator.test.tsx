@@ -378,6 +378,39 @@ describe('AgentActivityIndicator', () => {
     expect(screen.getByTestId('todo-status-pending')).toBeInTheDocument()
   })
 
+  it("leaves a fork's copied rows out of the timer and the task list", () => {
+    mockStreamState.isActive = true
+    mockStreamState.activeStartTime = null
+    mockMessages.push(
+      { id: 'copied-prompt', type: 'user', content: { text: 'Plan the work' }, createdAt: new Date(Date.now() - 104000), forked: true },
+      {
+        id: 'copied-plan',
+        type: 'assistant',
+        content: { text: '' },
+        toolCalls: [{
+          id: 'tc-1',
+          name: 'TodoWrite',
+          input: { todos: [{ content: 'Parent task', status: 'in_progress', activeForm: 'Doing the parent task' }] },
+          result: 'ok',
+        }],
+        createdAt: new Date(Date.now() - 100000),
+        forked: true,
+      },
+    )
+
+    const { unmount } = render(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
+
+    expect(screen.getByText('Working...')).toBeInTheDocument()
+    expect(screen.queryByText('Parent task')).not.toBeInTheDocument()
+    expect(screen.queryByText('10s')).not.toBeInTheDocument()
+
+    // The fork's own prompt starts its timer.
+    unmount()
+    mockMessages.push({ id: 'own-prompt', type: 'user', content: { text: 'Go on' }, createdAt: new Date() })
+    render(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
+    expect(screen.getByText('10s')).toBeInTheDocument()
+  })
+
   it('does not show todo list when all items are completed', () => {
     mockStreamState.isActive = true
     mockStreamState.activeStartTime = Date.now()

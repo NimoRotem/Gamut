@@ -78,9 +78,7 @@ test.describe('Message queueing while agent is working', () => {
     // "Compacting..." status must survive it, with the ghost below the line —
     // the queued message is picked up on the far side of the boundary.
 
-    // Settle a first turn before starting the one that compacts. compact_start
-    // is a one-shot broadcast and the connected frame carries no compaction
-    // snapshot, so a client that subscribes late never learns compaction began.
+    // Settle a first turn before starting the one that compacts.
     // The first message is what creates the session and navigates to it — under
     // CI load that hand-off outran the mock's compacting status and the whole
     // compaction came and went before the stream was listening.
