@@ -1030,7 +1030,6 @@ import { runtimeCapabilities } from '@shared/lib/facts/capabilities'
 import { osOf } from '@shared/lib/facts/facts-schema'
 import { declareServerCapabilities } from '@shared/lib/facts/server-facts'
 import { workspaceFilesGoByPath } from '@shared/lib/workspace-confinement/testing'
-import { backgroundSettled } from '@shared/lib/background'
 import { IMPORT_ANSWER_WITHIN_MS } from './agent-import-job'
 
 // This file watches or replaces Node's `fs`, which the native workspace calls do not go through.
@@ -2477,26 +2476,27 @@ describe('POST /api/agents/import-template', () => {
       finishImport = () => resolve({ slug: 'imported-agent', name: 'Imported Agent' } as any)
     }))
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      const form = buildImportForm('full')
-      form.append('pollResult', 'true')
-      const answer = postFormData(app, '/api/agents/import-template', form)
-      await vi.advanceTimersByTimeAsync(IMPORT_ANSWER_WITHIN_MS)
-      const res = await answer
-      expect(res.status).toBe(202)
-      const { importId } = await res.json() as { importId: string }
+    onTestFinished(() => { vi.useRealTimers() })
+    const form = buildImportForm('full')
+    form.append('pollResult', 'true')
+    let res: Response | undefined
+    const answer = postFormData(app, '/api/agents/import-template', form).then((r) => { res = r })
+    // The wait starts only once the upload is read, a few ticks after the request does.
+    for (let step = 0; step < 10 && !res; step++) await vi.advanceTimersByTimeAsync(IMPORT_ANSWER_WITHIN_MS)
+    await answer
+    vi.useRealTimers()
+    expect(res?.status).toBe(202)
+    const { importId } = await res!.json() as { importId: string }
 
-      const running = await app.request(`http://localhost/api/agents/import-template/${importId}`)
-      expect(running.status).toBe(202)
+    const running = await app.request(`http://localhost/api/agents/import-template/${importId}`)
+    expect(running.status).toBe(202)
 
-      finishImport()
-      await backgroundSettled()
+    finishImport()
+    await vi.waitFor(async () => {
       const finished = await app.request(`http://localhost/api/agents/import-template/${importId}`)
       expect(finished.status).toBe(201)
       await expect(finished.json()).resolves.toEqual(expect.objectContaining({ slug: 'imported-agent' }))
-    } finally {
-      vi.useRealTimers()
-    }
+    })
   })
 
   it('answers an unknown import id with 404', async () => {
