@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { globMatches, hasDotSegment, matchesAnyApiPattern, matchesToolPattern, parseApiPattern } from './patterns'
 import { evaluateRules, toolSchemaHash, validateRuleDraft, type ActiveRule, type RuleDraft } from './engine'
 import { buildApiRuleInput, buildMcpRuleInput } from './input'
+import { setRuleRunner } from './sandbox'
 
 describe('API patterns', () => {
   const m = (pattern: string, method: string, path: string) => matchesAnyApiPattern([pattern], method, path)
@@ -233,6 +234,48 @@ describe('evaluateRules', () => {
     expect(result.decision).toBe('review')
     expect(result.heldBy?.outcome.result).toMatch(/timeout|budget_exceeded/)
     expect(result.evaluations.map((e) => e.ruleId)).toEqual(['slow'])
+  })
+
+  describe('a rule whose code times out', () => {
+    afterEach(() => setRuleRunner(null))
+
+    /** A runner that answers with `results` in turn, each after `delayMs`, and counts its runs. */
+    function scriptedRunner(results: Array<'timeout' | 'true'>, delayMs = 0) {
+      const runs = { count: 0 }
+      setRuleRunner({
+        checkSyntax: async () => null,
+        async run() {
+          const result = results[Math.min(runs.count, results.length - 1)]
+          runs.count++
+          await new Promise((resolve) => setTimeout(resolve, delayMs))
+          return { result }
+        },
+      })
+      return runs
+    }
+
+    it('runs it once more, so a stall on a busy host does not send the request to review', async () => {
+      const runs = scriptedRunner(['timeout', 'true'])
+      const result = await evaluateRules([rule({})], sendInput('To: a@acme.com\r\n\r\n'), 'review')
+      expect(result.decision).toBe('allow')
+      expect(result.evaluations.map((e) => e.outcome.result)).toEqual(['true'])
+      expect(runs.count).toBe(2)
+    })
+
+    it('sends the request to review when the second run times out too', async () => {
+      const runs = scriptedRunner(['timeout'])
+      const result = await evaluateRules([rule({})], sendInput('To: a@acme.com\r\n\r\n'), 'review')
+      expect(result.decision).toBe('review')
+      expect(result.evaluations.map((e) => e.outcome.result)).toEqual(['timeout'])
+      expect(runs.count).toBe(2)
+    })
+
+    it('does not run it again once the request\'s time budget is spent', async () => {
+      const runs = scriptedRunner(['timeout', 'true'], 20)
+      const result = await evaluateRules([rule({})], sendInput('To: a@acme.com\r\n\r\n'), 'review', { budgetMs: 10 })
+      expect(result.decision).toBe('review')
+      expect(runs.count).toBe(1)
+    })
   })
 
   it('skips MCP rules whose tool schema changed', async () => {
