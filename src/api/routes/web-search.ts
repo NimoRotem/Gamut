@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { IsAgent } from '../middleware/auth'
 import { activeWebProviderFrom } from '@shared/lib/web-provider'
 import { applyAllowedSites } from '@shared/lib/web-provider/allowed-sites'
+import { ExpectedWebError } from '@shared/lib/web-provider/expected-web-error'
 import { WebSearchRequestSchema } from '@shared/lib/web-provider/web-search-request-schema'
 import { getSettings } from '@shared/lib/config/settings'
 import { captureException } from '@shared/lib/error-reporting'
@@ -61,7 +62,9 @@ webSearch.post('/search', async (c) => {
     console.log(`[web-search] ${provider.id} returned ${cappedHits.length} hits${removed > 0 ? ` (${removed} removed by policy)` : ''} for "${safeQuery}"`)
     return c.json({ hits: cappedHits, ...(warnings.length > 0 ? { warnings } : {}) })
   } catch (err) {
-    captureException(err, { tags: { component: 'web-search', operation: 'search' } })
+    if (!(err instanceof ExpectedWebError)) {
+      captureException(err, { tags: { component: 'web-search', operation: 'search' } })
+    }
     return c.json({ error: err instanceof Error ? err.message : 'Web search failed' }, 502)
   }
 })

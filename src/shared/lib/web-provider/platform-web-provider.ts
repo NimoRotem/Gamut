@@ -1,8 +1,10 @@
+import { z } from 'zod'
 import { getPlatformProxyBaseUrl } from '@shared/lib/platform-auth/config'
 import { getPlatformAccessToken, platformAccessTokenFrom } from '@shared/lib/services/platform-auth-service'
 import type { ApiKeyStatus } from '../config/settings'
 import { NonRetryableError } from '../utils/retry'
 import { BaseWebProvider, type WebProviderSettings } from './base-web-provider'
+import { ExpectedWebError } from './expected-web-error'
 import {
   buildExaContentsBody,
   buildExaSearchBody,
@@ -24,10 +26,15 @@ const PROXY_REMEDIES: Record<number, string> = {
   402: 'your Gamut account has a billing issue. Resolve billing, or switch to Native or Exa under the Web provider setting in Settings.',
 }
 
+// The proxy forwards Exa's own 401/402/403 unchanged, so only its own error body means the caller was refused.
+const ProxyErrorBodySchema = z.object({ type: z.literal('error'), error: z.object({ type: z.string() }) })
+
+class ProxyRefusal extends NonRetryableError {}
+
 function mapPlatformWebError(err: unknown, surface: 'search' | 'fetch'): unknown {
-  const remedy = err instanceof NonRetryableError && err.status ? PROXY_REMEDIES[err.status] : undefined
+  const remedy = err instanceof ProxyRefusal && err.status ? PROXY_REMEDIES[err.status] : undefined
   if (!remedy) return err
-  return new Error(`Platform web ${surface} is unavailable: ${remedy}`)
+  return new ExpectedWebError(`Platform web ${surface} is unavailable: ${remedy}`)
 }
 
 /** Gamut web vendor: Exa shape via platform proxy (Bearer). Credential is the platform login. */
@@ -60,7 +67,7 @@ export class PlatformWebProvider extends BaseWebProvider {
   private async requireToken(surface: 'search' | 'fetch', settings?: WebProviderSettings): Promise<string> {
     const token = await this.apiKeyFor(settings)
     if (!token) {
-      throw new Error(
+      throw new ExpectedWebError(
         `Platform web ${surface} is unavailable: you are not signed into Gamut. Sign in, or pick a different provider under the Web provider setting in Settings.`,
       )
     }
@@ -94,6 +101,12 @@ export class PlatformWebProvider extends BaseWebProvider {
     } catch (err) {
       throw mapPlatformWebError(err, 'fetch')
     }
+  }
+
+  protected override async statusError(res: Response): Promise<Error> {
+    if (!PROXY_REMEDIES[res.status]) return super.statusError(res)
+    const fromProxy = ProxyErrorBodySchema.safeParse(await res.json().catch(() => undefined)).success
+    return fromProxy ? new ProxyRefusal(`${this.name} request failed: ${res.status}`, res.status) : super.statusError(res)
   }
 
   async validateKey(): Promise<{ valid: boolean; error?: string }> {

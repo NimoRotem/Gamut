@@ -18,6 +18,7 @@ vi.mock('@shared/lib/error-reporting', () => ({ captureException: vi.fn() }))
 
 import { captureException } from '@shared/lib/error-reporting'
 import { PageUnreadableError } from '@shared/lib/web-provider/page-unreadable-error'
+import { ExpectedWebError } from '@shared/lib/web-provider/expected-web-error'
 import webFetch from './web-fetch'
 
 function makeApp() {
@@ -151,8 +152,11 @@ describe('POST /api/web-fetch/fetch', () => {
     expect(captureException).toHaveBeenCalledTimes(1)
   })
 
-  it('passes on why a page is unreadable without reporting it as a fault', async () => {
-    const fetchFn = vi.fn().mockRejectedValue(new PageUnreadableError('could not read this page (HTTP 404)'))
+  it.each([
+    ['an unreadable page', PageUnreadableError],
+    ['an expected outcome', ExpectedWebError],
+  ] as const)('passes on %s without reporting it as a fault', async (_case, ErrorClass) => {
+    const fetchFn = vi.fn().mockRejectedValue(new ErrorClass('could not read this page (HTTP 404)'))
     mockGetActiveWebProvider.mockReturnValue({ id: 'parallel', fetch: fetchFn })
     const res = await fetchReq({ url: 'https://a.com/missing' })
     expect(res.status).toBe(502)

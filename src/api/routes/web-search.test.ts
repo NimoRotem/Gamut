@@ -17,6 +17,8 @@ vi.mock('@shared/lib/config/settings', () => ({
 vi.mock('@shared/lib/error-reporting', () => ({ captureException: vi.fn() }))
 
 import webSearch from './web-search'
+import { captureException } from '@shared/lib/error-reporting'
+import { ExpectedWebError } from '@shared/lib/web-provider/expected-web-error'
 
 function makeApp() {
   const app = new Hono()
@@ -118,6 +120,16 @@ describe('POST /api/web-search/search', () => {
     mockGetActiveWebProvider.mockReturnValue({ search: vi.fn().mockRejectedValue(new Error('vendor down')) })
     const res = await search({ query: 'q' })
     expect(res.status).toBe(502)
+    expect(captureException).toHaveBeenCalledTimes(1)
+  })
+
+  it('passes on an expected outcome without reporting it as a fault', async () => {
+    const err = new ExpectedWebError('Platform web search is unavailable: your Gamut account has a billing issue.')
+    mockGetActiveWebProvider.mockReturnValue({ search: vi.fn().mockRejectedValue(err) })
+    const res = await search({ query: 'q' })
+    expect(res.status).toBe(502)
+    expect(await res.json()).toEqual({ error: err.message })
+    expect(captureException).not.toHaveBeenCalled()
   })
 
   it('400 when the query exceeds the max length', async () => {
