@@ -59,6 +59,17 @@ const turnStarts = () => {
   client.emit({ type: 'system', subtype: 'session_state_changed', state: 'running' })
   client.emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'm1' } } })
 }
+const turnStartsAt = (now: number) => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+  turnStarts()
+  clock.mockRestore()
+}
+const backgroundTaskStarts = () =>
+  client.emit({
+    type: 'user',
+    tool_use_result: { backgroundTaskId: 'bg-1' },
+    message: { content: [{ type: 'tool_result', tool_use_id: 'tool-bg-1', content: 'Running' }] },
+  })
 const streams = (text: string) =>
   client.emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } })
 
@@ -82,9 +93,7 @@ describe('LiveSessions.follow', () => {
     it('starts from the connected snapshot, as of the last event, then hears every event', async () => {
       const before = viewer()
       await sessions().follow(SESSION, undefined, before.onFrame)
-      const now = vi.spyOn(Date, 'now').mockReturnValue(1_000)
-      turnStarts()
-      now.mockRestore()
+      turnStartsAt(1_000)
 
       const v = viewer()
       await sessions().follow(SESSION, undefined, v.onFrame)
@@ -135,11 +144,7 @@ describe('LiveSessions.follow', () => {
     ])('tells a viewer that joins after %s mid-compaction that nothing is compacting', async (_, background, then) => {
       turnStarts()
       if (background) {
-        client.emit({
-          type: 'user',
-          tool_use_result: { backgroundTaskId: 'bg-1' },
-          message: { content: [{ type: 'tool_result', tool_use_id: 'tool-bg-1', content: 'Running' }] },
-        })
+        backgroundTaskStarts()
       }
       client.emit({ type: 'system', subtype: 'status', status: 'compacting' })
       sessions().markInterrupted(SESSION, { processKept: background })
@@ -156,11 +161,7 @@ describe('LiveSessions.follow', () => {
       ['after its task finished before the stopped turn ended', true],
     ])('tells a viewer that joins during a wake the stop let run, %s, that nothing is compacting', async (_, retired) => {
       turnStarts()
-      client.emit({
-        type: 'user',
-        tool_use_result: { backgroundTaskId: 'bg-1' },
-        message: { content: [{ type: 'tool_result', tool_use_id: 'tool-bg-1', content: 'Running' }] },
-      })
+      backgroundTaskStarts()
       client.emit({ type: 'system', subtype: 'status', status: 'compacting' })
       const turnGenerationBefore = sessions().turnGeneration(SESSION)
       const back = sessions().stopping(SESSION)
@@ -180,11 +181,7 @@ describe('LiveSessions.follow', () => {
 
     it('tells a viewer that joins during a wake after a stop answered before its result that nothing is compacting', async () => {
       turnStarts()
-      client.emit({
-        type: 'user',
-        tool_use_result: { backgroundTaskId: 'bg-1' },
-        message: { content: [{ type: 'tool_result', tool_use_id: 'tool-bg-1', content: 'Running' }] },
-      })
+      backgroundTaskStarts()
       client.emit({ type: 'system', subtype: 'status', status: 'compacting' })
       client.emit({ type: 'system', subtype: 'task_updated', task_id: 'bg-1', patch: { status: 'completed' } })
       // The stop's answer and the stopped turn's result travel on separate connections.
@@ -201,14 +198,8 @@ describe('LiveSessions.follow', () => {
     })
 
     it('keeps the turn of a query the container restarts on its own', async () => {
-      const now = vi.spyOn(Date, 'now').mockReturnValue(1_000)
-      turnStarts()
-      now.mockRestore()
-      client.emit({
-        type: 'user',
-        tool_use_result: { backgroundTaskId: 'bg-1' },
-        message: { content: [{ type: 'tool_result', tool_use_id: 'tool-bg-1', content: 'Running' }] },
-      })
+      turnStartsAt(1_000)
+      backgroundTaskStarts()
       client.emit({ type: 'system', subtype: 'status', status: 'compacting' })
       client.emit({ type: 'result', subtype: 'success', is_error: true, terminal_reason: 'aborted_streaming' })
 
@@ -221,9 +212,7 @@ describe('LiveSessions.follow', () => {
     it('gives a viewer the start of a turn the runtime began on its own', async () => {
       const live = viewer()
       await sessions().follow(SESSION, undefined, live.onFrame)
-      const now = vi.spyOn(Date, 'now').mockReturnValue(2_000)
-      turnStarts()
-      now.mockRestore()
+      turnStartsAt(2_000)
 
       expect(live.events().find((event) => event.type === 'session_active')).toMatchObject({ turnStartedAt: 2_000 })
     })
@@ -248,14 +237,8 @@ describe('LiveSessions.follow', () => {
     })
 
     it('keeps the turn\'s start while only background work runs after it', async () => {
-      const now = vi.spyOn(Date, 'now').mockReturnValue(1_000)
-      turnStarts()
-      now.mockRestore()
-      client.emit({
-        type: 'user',
-        tool_use_result: { backgroundTaskId: 'bg-1' },
-        message: { content: [{ type: 'tool_result', tool_use_id: 'tool-bg-1', content: 'Running' }] },
-      })
+      turnStartsAt(1_000)
+      backgroundTaskStarts()
       client.emit({ type: 'result', subtype: 'success' })
 
       const v = viewer()
