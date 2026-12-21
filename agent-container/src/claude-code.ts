@@ -1329,6 +1329,8 @@ export class ClaudeCodeProcess extends EventEmitter {
         // subprocess loses PATH, HOME, ANTHROPIC_API_KEY, connected-account env
         // vars, and anything else set on the container.
         ...(this.llmRuntime ? withoutProviderCredentials(process.env) : process.env),
+        // The image's NODE_ENV=production is the server's. With it, npm in the agent's Bash skips devDependencies.
+        NODE_ENV: process.env.NODE_ENV === 'production' ? undefined : process.env.NODE_ENV,
         ...(this.llmRuntime ? withoutProviderCredentials(this.customEnvVars ?? {}) : this.customEnvVars),
         ...Object.fromEntries(Object.entries({ ...this.llmRuntime?.env, ...this.llmProxy?.env }).map(([key, value]) => [key, value || undefined])),
         // Platform services use the host-injected credentials across every
