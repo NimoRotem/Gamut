@@ -7,6 +7,7 @@ export interface VolumeSettingsInput {
   name: string
   source?: VolumeSource
   visibility: 'public' | 'private'
+  readOnly?: boolean
 }
 
 async function checkedResponse(response: Response): Promise<Response> {

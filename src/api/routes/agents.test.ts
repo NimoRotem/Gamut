@@ -973,7 +973,7 @@ import type { ApiAgent } from '@shared/lib/types/api'
 import { getAgent, getAgentRecord, getAgentWithListing, getAgentWithStatus, listAgentsToList, listAgentsWithStatus, updateAgentAvatar } from '@shared/lib/services/agent-service'
 import { countMembersWithMinRole, countOtherMembers, listAgentMembers } from '@shared/lib/services/agent-members-service'
 import { loginFillAccountSchema } from '../../../agent-container/src/login-schema'
-import { attachMount, canRemoveMount, getMounts, removeMount, resolveMountPath } from '@shared/lib/services/mount-service'
+import { addMount, attachMount, canRemoveMount, getMounts, removeMount, resolveMountPath } from '@shared/lib/services/mount-service'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
 import { appendMentions } from '@shared/lib/utils/mentions'
 import { appendComputerUseNote } from '@shared/lib/utils/computer-use-note'
@@ -13250,6 +13250,9 @@ describe('drive changes on a running agent', () => {
   it('adds a drive read-only when asked', async () => {
     expect((await postJson(createApp(), '/api/agents/drives-read-only/mounts', { volumeId: 'v1', readOnly: true })).ok).toBe(true)
     expect(attachMount).toHaveBeenLastCalledWith('drives-read-only', 'v1', expect.anything(), { readOnly: true })
+    vi.mocked(addMount).mockResolvedValueOnce({ id: 'm2', volumeId: 'v2', volumeName: 'notes' } as never)
+    expect((await postJson(createApp(), '/api/agents/drives-read-only/mounts', { type: 'local', config: { path: '/notes' }, readOnly: true })).ok).toBe(true)
+    expect(addMount).toHaveBeenLastCalledWith('drives-read-only', 'local', { path: '/notes' }, expect.anything(), expect.objectContaining({ readOnly: true }))
   })
 
   it('answers 404 to removing a drive the caller may not remove, and lets nothing go', async () => {

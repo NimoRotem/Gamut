@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const volumes = vi.hoisted(() => ({
-  mounts: [] as ({ restricted: true; id: string; volumeName: string } | { id: string; volumeId?: string; name: string; volumeName: string; type: string; hostPath: string | null; health?: unknown; global?: true; sourceReadOnly?: boolean })[],
+  mounts: [] as ({ restricted: true; id: string; volumeName: string } | { id: string; volumeId?: string; name: string; volumeName: string; type: string; hostPath: string | null; health?: unknown; global?: true; sourceReadOnly?: boolean; readOnly?: boolean })[],
   definitions: [] as { id: string; name: string; hostPath: string; canManage?: boolean }[],
   canModifyMounts: true,
   canDetachRestricted: false,
@@ -239,9 +239,28 @@ describe('saved volume picker', () => {
     await userEvent.click(screen.getByRole('button', { name: /add drive/i }))
     expect(screen.getByRole('menuitem', { name: /code.*added/i })).toHaveAttribute('aria-disabled', 'true')
     expect(screen.getByRole('menuitem', { name: /new drive/i })).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('menuitem', { name: /notes/i }))
+    await userEvent.click(screen.getByRole('menuitem', { name: /^notes/i }))
     expect(volumes.handleAttach).toHaveBeenCalledWith('v2')
     expect(volumes.handleCreateMount).not.toHaveBeenCalled()
+  })
+  it('adds a saved drive read only from its row in one click, and says so once added', async () => {
+    render(<HomeVolumes agentSlug="a1" />)
+    await userEvent.click(screen.getByRole('button', { name: /add drive/i }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Add read-only: notes' }))
+    expect(volumes.handleAttach).toHaveBeenCalledOnce()
+    expect(volumes.handleAttach).toHaveBeenCalledWith('v2', true)
+    cleanup()
+    volumes.mounts = [{ ...MOUNT, readOnly: true }]
+    render(<HomeVolumes agentSlug="a1" />)
+    await userEvent.click(screen.getByRole('button', { name: /add drive/i }))
+    expect(screen.getByRole('menuitem', { name: /code.*added · read only/i })).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.queryByRole('menuitem', { name: 'Add read-only: code' })).not.toBeInTheDocument()
+  })
+  it('reaches the read-only action from the keyboard', async () => {
+    render(<HomeVolumes agentSlug="a1" />)
+    await userEvent.click(screen.getByRole('button', { name: /add drive/i }))
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}{Enter}')
+    expect(volumes.handleAttach).toHaveBeenCalledWith('v2', true)
   })
   it('retains the existing folder picker for adding a new source', async () => {
     render(<HomeVolumes agentSlug="a1" />)
@@ -253,7 +272,7 @@ describe('saved volume picker', () => {
     expect(screen.getByTestId('selected-volume-folder')).toHaveTextContent('/new/folder')
     await userEvent.click(screen.getByRole('button', { name: 'Create and add' }))
     expect(window.electronAPI!.openDirectory).toHaveBeenCalledOnce()
-    expect(volumes.handleCreateMount).toHaveBeenCalledWith({ name: 'folder', source: { type: 'local', config: { path: '/new/folder' } }, visibility: 'private' })
+    expect(volumes.handleCreateMount).toHaveBeenCalledWith({ name: 'folder', source: { type: 'local', config: { path: '/new/folder' } }, visibility: 'private', readOnly: false })
   })
   it('attaches saved volumes remotely without offering the native folder picker', async () => {
     mockCanUseHostFeatures.mockReturnValue(false)
@@ -262,7 +281,7 @@ describe('saved volume picker', () => {
     render(<HomeVolumes agentSlug="a1" />)
     await userEvent.click(screen.getByRole('button', { name: /add drive/i }))
     expect(screen.queryByRole('menuitem', { name: /new drive/i })).not.toBeInTheDocument()
-    await userEvent.click(screen.getByRole('menuitem', { name: /notes/i }))
+    await userEvent.click(screen.getByRole('menuitem', { name: /^notes/i }))
     expect(volumes.handleAttach).toHaveBeenCalledWith('v2')
   })
   it('creates and attaches with the OS picker, with New Drive after a separator', async () => {
@@ -276,7 +295,7 @@ describe('saved volume picker', () => {
     await userEvent.clear(screen.getByLabelText('Name'))
     await userEvent.type(screen.getByLabelText('Name'), 'Reports')
     await userEvent.click(screen.getByRole('button', { name: 'Create and add' }))
-    expect(volumes.handleCreateMount).toHaveBeenCalledWith({ name: 'Reports', source: { type: 'local', config: { path: '/new/folder' } }, visibility: 'private' })
+    expect(volumes.handleCreateMount).toHaveBeenCalledWith({ name: 'Reports', source: { type: 'local', config: { path: '/new/folder' } }, visibility: 'private', readOnly: false })
     expect(volumes.handleAttach).not.toHaveBeenCalled()
   })
   it('hides attachment and removal controls from viewers', async () => {

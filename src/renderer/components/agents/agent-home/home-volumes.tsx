@@ -88,7 +88,7 @@ export function HomeVolumes({ agentSlug, hiddenVolumeId, className }: HomeVolume
           ))}
         </div>
       ) : volumes.mounts.length === 0 && (
-        <HomeEmptyState description={`Add a saved drive${volumes.canCreateMount ? ' or create a new one' : ''} to give this agent read/write access.`} />
+        <HomeEmptyState description={`Add a saved drive${volumes.canCreateMount ? ' or create a new one' : ''} to give this agent access.`} />
       )}
 
       <div className="mt-3 px-4">
@@ -125,16 +125,21 @@ export function HomeVolumes({ agentSlug, hiddenVolumeId, className }: HomeVolume
                 <DropdownMenuContent align="end" className="w-72">
                   <DropdownMenuLabel>Saved drives</DropdownMenuLabel>
                   {volumes.definitions.map(volume => {
-                    const attached = volumes.mounts.some(m => m.volumeId === volume.id && !m.global)
+                    const attached = volumes.mounts.find(m => m.volumeId === volume.id && !m.global)
                     return (
-                      <DropdownMenuItem key={volume.id} disabled={attached} onSelect={() => { void volumes.handleAttach(volume.id) }}>
-                        <VolumeIcon type={volume.type} className="h-4 w-4 shrink-0" />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate">{volume.name}</span>
-                          {(volume.sourceLabel ?? volume.hostPath) && <span className="block truncate text-xs text-muted-foreground">{volume.sourceLabel ?? volume.hostPath}</span>}
-                        </span>
-                        {attached && <span className="text-xs text-muted-foreground">Added</span>}
-                      </DropdownMenuItem>
+                      <div key={volume.id} className={cn('group flex items-center rounded-item', !attached && 'hover:bg-accent focus-within:bg-accent')}>
+                        <DropdownMenuItem className="min-w-0 flex-1 focus:bg-transparent" disabled={!!attached} onSelect={() => { void volumes.handleAttach(volume.id) }}>
+                          <VolumeIcon type={volume.type} className="h-4 w-4 shrink-0" />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate">{volume.name}</span>
+                            {(volume.sourceLabel ?? volume.hostPath) && <span className="block truncate text-xs text-muted-foreground">{volume.sourceLabel ?? volume.hostPath}</span>}
+                          </span>
+                          {attached && <span className="text-xs text-muted-foreground">{attached.readOnly ? 'Added · Read only' : 'Added'}</span>}
+                        </DropdownMenuItem>
+                        {!attached && <DropdownMenuItem aria-label={`Add read-only: ${volume.name}`}
+                          className="mr-1 shrink-0 text-xs text-muted-foreground opacity-0 focus:bg-foreground/10 focus:text-foreground group-focus-within:opacity-100 group-hover:opacity-100 [@media(any-pointer:coarse)]:opacity-100"
+                          onSelect={() => { void volumes.handleAttach(volume.id, true) }}>Add read-only</DropdownMenuItem>}
+                      </div>
                     )
                   })}
                   {volumes.canCreateMount && <>

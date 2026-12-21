@@ -4,6 +4,7 @@ import { useUser } from '@renderer/context/user-context'
 import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
 import { Label } from '@renderer/components/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@renderer/components/ui/select'
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
 import { VolumeVisibilityLabel, VolumeVisibilitySelect } from './volume-visibility-select'
 import type { VolumeDetails } from './volume-details-schema'
@@ -55,6 +56,13 @@ export function VolumeDetailsFields({ value, onChange, disabled, isGlobal = fals
         onValueChange={visibility => onChange({ ...value, visibility })} />
         : <p className="text-sm"><VolumeVisibilityLabel value={value.visibility} /></p>}
       {isGlobal && isAdmin && <p className="text-xs text-muted-foreground">Turn off global access before changing visibility.</p>}
+    </div>}
+    {value.readOnly !== undefined && <div className="space-y-2">
+      <Label htmlFor="volume-agent-access">This agent&apos;s access</Label>
+      <Select value={value.readOnly ? 'read' : 'write'} disabled={disabled} onValueChange={next => onChange({ ...value, readOnly: next === 'read' })}>
+        <SelectTrigger id="volume-agent-access" className="text-sm font-medium"><SelectValue /></SelectTrigger>
+        <SelectContent><SelectItem value="write">Can write</SelectItem><SelectItem value="read">Read-only</SelectItem></SelectContent>
+      </Select>
     </div>}
   </>
 }

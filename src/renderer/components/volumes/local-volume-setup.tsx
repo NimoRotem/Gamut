@@ -40,7 +40,7 @@ function LocalVolumeSetup({ initialConfig, initialDetails, onSubmit, onBack, onC
   }
 
   return <>
-    <VolumeSetupHeader title="Set up local drive" description="Choose a name for this folder. Agents you add it to get read/write access." Logo={Folder} steps={['Source', 'Details']} step={1} />
+    <VolumeSetupHeader title="Set up local drive" description="Choose a name for this folder." Logo={Folder} steps={['Source', 'Details']} step={1} />
     <form onSubmit={event => { event.preventDefault(); void onSubmit(config, details) }} className="space-y-4">
       <VolumeDetailsFields value={details} onChange={value => { setDetails(value); clearError() }} disabled={isSaving || isPicking}>
         <FolderLocationField location={config.path || null} onClick={() => { void changeFolder() }} disabled={isSaving || isPicking} />
