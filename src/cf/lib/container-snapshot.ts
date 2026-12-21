@@ -45,6 +45,7 @@ export const IMAGE_ENV: Record<string, string> = {
   AGENT_BROWSER_INIT_SCRIPTS: '/opt/gamut/browser-init/clipboard-capture.js',
   DISABLE_AUTOUPDATER: '1',
   BUN_INSTALL_CACHE_DIR: '/workspace/.bun-cache',
+  PYTHONUNBUFFERED: '1',
 }
 
 /**
