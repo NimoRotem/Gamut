@@ -53,6 +53,7 @@ import { mediaResponse, messagesListRequest, pagedMessagesResponse } from '../me
 import { readLimitedJsonBody } from '../lib/read-limited-json-body'
 import { waitForClientGone } from '../lib/wait-for-client-gone'
 import { UploadFormError, readUploadForm, type UploadForm } from '../lib/upload-form'
+import { answerImport, readImport } from './agent-import-job'
 import { Authenticated, AgentRead, AgentUser, AgentAdmin, IsAdmin, ResolveAgent, getAgentId, getResolvedAgent, getAuthorizedAgentRole, getMeetingParticipant, getRequestDeviceId, canUseAgent, getReadableAgentIds } from '../middleware/auth'
 import {
   listAgentsToList,
@@ -1059,43 +1060,58 @@ agents.post('/import-template', uploadRequestBodyLimit, async (c) => {
   try {
     form = await readUploadForm(c.req.raw)
     const { fields: formData, chunk, file } = form
-
-    // Check if this is a chunked upload
-    if (chunk) {
-      return await handleChunkedImport(c, formData, chunk)
-    }
-
-    // Legacy single-request upload
-    if (!file) {
-      return c.json({ error: 'No file or chunk provided' }, 400)
-    }
-
-    if (file.size > MAX_COMPRESSED_SIZE) {
-      return c.json({ error: formatUploadTooLargeMessage(file.size, MAX_COMPRESSED_SIZE) }, 413)
-    }
-
-    const arrayBuffer = await file.arrayBuffer()
-    const zipBuffer = Buffer.from(arrayBuffer)
-
-    return await processImport(c, zipBuffer, formData)
+    let markStarted!: () => void
+    const started = new Promise<void>((resolve) => { markStarted = resolve })
+    const work = chunk
+      ? handleChunkedImport(c, formData, chunk, markStarted)
+      : handleSingleImport(c, formData, file, markStarted)
+    return await answerImport(c, {
+      userId: getCurrentUserId(c),
+      work,
+      started,
+      pollable: formData.get('pollResult') === 'true',
+      failure: (error) => importFailureResponse(c, error),
+    })
   } catch (error) {
-    if (error instanceof UploadTooLargeError) {
-      return c.json({ error: error.message }, 413)
-    }
-    if (error instanceof UploadConflictError) {
-      return c.json({ error: error.message }, 409)
-    }
-    if (error instanceof UploadFormError) {
-      return c.json({ error: error.message }, 400)
-    }
-    const message = error instanceof Error ? error.message : 'Failed to import template'
-    console.error('Failed to import template:', error)
-    captureException(error, { tags: { component: 'agents', operation: 'import-template' } })
-    return c.json({ error: message }, 500)
+    return importFailureResponse(c, error)
   } finally {
     await form?.end()
   }
 })
+
+// GET /api/agents/import-template/:importId - The result of an import that answered 202
+agents.get('/import-template/:importId', async (c) => {
+  return await readImport(c, getCurrentUserId(c), c.req.param('importId'))
+})
+
+function importFailureResponse(c: Context, error: unknown): Response {
+  if (error instanceof UploadTooLargeError) {
+    return c.json({ error: error.message }, 413)
+  }
+  if (error instanceof UploadConflictError) {
+    return c.json({ error: error.message }, 409)
+  }
+  if (error instanceof UploadFormError) {
+    return c.json({ error: error.message }, 400)
+  }
+  const message = error instanceof Error ? error.message : 'Failed to import template'
+  console.error('Failed to import template:', error)
+  captureException(error, { tags: { component: 'agents', operation: 'import-template' } })
+  return c.json({ error: message }, 500)
+}
+
+// Legacy single-request upload
+async function handleSingleImport(c: Context, formData: FormData, file: File | null, markStarted: () => void) {
+  if (!file) {
+    return c.json({ error: 'No file or chunk provided' }, 400)
+  }
+  if (file.size > MAX_COMPRESSED_SIZE) {
+    return c.json({ error: formatUploadTooLargeMessage(file.size, MAX_COMPRESSED_SIZE) }, 413)
+  }
+  const zipBuffer = Buffer.from(await file.arrayBuffer())
+  markStarted()
+  return await processImport(c, zipBuffer, formData)
+}
 
 type ParsedChunkFields =
   | { ok: true; uploadId: string; chunkIndex: number; totalChunks: number }
@@ -1125,7 +1141,7 @@ function parseChunkFields(formData: FormData): ParsedChunkFields {
   return { ok: true, uploadId, chunkIndex, totalChunks }
 }
 
-async function handleChunkedImport(c: Context, formData: FormData, chunk: UploadChunkBytes) {
+async function handleChunkedImport(c: Context, formData: FormData, chunk: UploadChunkBytes, markStarted: () => void) {
   const parsed = parseChunkFields(formData)
   if (!parsed.ok) return c.json({ error: parsed.error }, 400)
 
@@ -1141,6 +1157,7 @@ async function handleChunkedImport(c: Context, formData: FormData, chunk: Upload
     if (assembled.size > MAX_COMPRESSED_SIZE) {
       return c.json({ error: formatUploadTooLargeMessage(assembled.size, MAX_COMPRESSED_SIZE) }, 413)
     }
+    markStarted()
     // A ZIP reader seeks, so it needs a file: import from one instead of pinning
     // the whole (up to 500MB) ZIP in memory.
     return await processImport(c, { filePath: await assembled.toFile() }, formData)

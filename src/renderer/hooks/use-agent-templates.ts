@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { apiFetch } from '@renderer/lib/api'
 import { uploadFileChunked, type UploadProgress } from '@renderer/lib/upload'
 import { downloadBlob } from '@renderer/lib/download'
+import { readHttpError } from '@renderer/lib/http-error'
 import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useAnalyticsTracking } from '@renderer/context/analytics-context'
 import { useSkillsets } from '@renderer/hooks/use-skillsets'
@@ -200,6 +201,42 @@ export function useExportAgentFull() {
 
 export type ImportProgress = UploadProgress
 
+const IMPORT_POLL_MS = 2_000
+/** About an hour of polls. The host keeps a result for an hour after the import ends. */
+const IMPORT_MAX_POLLS = 1_800
+const IMPORT_MAX_POLL_FAILURES = 5
+
+interface ImportPending {
+  status: 'importing'
+  importId: string
+}
+
+function isImportPending(value: unknown): value is ImportPending {
+  return typeof value === 'object' && value !== null && (value as Partial<ImportPending>).status === 'importing'
+}
+
+/** Polls an import the host answered with 202 until it reports its result. */
+export async function waitForImport(importId: string): Promise<ApiAgentTemplateInstallResult> {
+  let failures = 0
+  for (let poll = 0; poll < IMPORT_MAX_POLLS; poll++) {
+    await new Promise((resolve) => setTimeout(resolve, IMPORT_POLL_MS))
+    let res: Response
+    try {
+      res = await apiFetch(`/api/agents/import-template/${encodeURIComponent(importId)}`)
+    } catch (error) {
+      // The import goes on while the workspace blips, so a few failed polls are not its result.
+      failures++
+      if (failures >= IMPORT_MAX_POLL_FAILURES) throw error
+      continue
+    }
+    failures = 0
+    if (res.status === 202) continue
+    if (!res.ok) throw await readHttpError(res, 'Failed to import the agent.')
+    return await res.json() as ApiAgentTemplateInstallResult
+  }
+  throw new Error('The import is still not finished. Check your agents before you import the file again.')
+}
+
 export function useImportAgentTemplate() {
   const queryClient = useQueryClient()
   const { track } = useAnalyticsTracking()
@@ -211,13 +248,14 @@ export function useImportAgentTemplate() {
   >({
     meta: { skipGlobalErrorToast: true },
     mutationFn: async ({ file, mode, name, onProgress }) => {
-      return uploadFileChunked<ApiAgentTemplateInstallResult>({
+      const answer = await uploadFileChunked<ApiAgentTemplateInstallResult | ImportPending>({
         url: '/api/agents/import-template',
         file,
-        // `name` replaces the one the package carries.
-        fields: { mode: mode || 'template', ...(name ? { name } : {}) },
+        // `name` replaces the one the package carries. `pollResult` lets a long import answer 202.
+        fields: { mode: mode || 'template', pollResult: 'true', ...(name ? { name } : {}) },
         onProgress,
       })
+      return isImportPending(answer) ? await waitForImport(answer.importId) : answer
     },
     onSuccess: (result) => {
       track('agent_created', {

@@ -1030,6 +1030,8 @@ import { runtimeCapabilities } from '@shared/lib/facts/capabilities'
 import { osOf } from '@shared/lib/facts/facts-schema'
 import { declareServerCapabilities } from '@shared/lib/facts/server-facts'
 import { workspaceFilesGoByPath } from '@shared/lib/workspace-confinement/testing'
+import { backgroundSettled } from '@shared/lib/background'
+import { IMPORT_ANSWER_WITHIN_MS } from './agent-import-job'
 
 // This file watches or replaces Node's `fs`, which the native workspace calls do not go through.
 workspaceFilesGoByPath()
@@ -2467,6 +2469,40 @@ describe('POST /api/agents/import-template', () => {
       templatePrompt: 'Summarize the latest customer interviews',
     }))
     expect(getAgentTemplatePrompt).toHaveBeenCalledWith('imported-agent')
+  })
+
+  it('answers 202 for a long import when the client polls, then serves the result', async () => {
+    let finishImport!: () => void
+    vi.mocked(importAgentFromTemplate).mockImplementation(() => new Promise((resolve) => {
+      finishImport = () => resolve({ slug: 'imported-agent', name: 'Imported Agent' } as any)
+    }))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const form = buildImportForm('full')
+      form.append('pollResult', 'true')
+      const answer = postFormData(app, '/api/agents/import-template', form)
+      await vi.advanceTimersByTimeAsync(IMPORT_ANSWER_WITHIN_MS)
+      const res = await answer
+      expect(res.status).toBe(202)
+      const { importId } = await res.json() as { importId: string }
+
+      const running = await app.request(`http://localhost/api/agents/import-template/${importId}`)
+      expect(running.status).toBe(202)
+
+      finishImport()
+      await backgroundSettled()
+      const finished = await app.request(`http://localhost/api/agents/import-template/${importId}`)
+      expect(finished.status).toBe(201)
+      await expect(finished.json()).resolves.toEqual(expect.objectContaining({ slug: 'imported-agent' }))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('answers an unknown import id with 404', async () => {
+    const res = await app.request('http://localhost/api/agents/import-template/22222222-2222-4222-8222-222222222222')
+
+    expect(res.status).toBe(404)
   })
 })
 
