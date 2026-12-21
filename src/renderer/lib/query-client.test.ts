@@ -20,10 +20,10 @@ beforeEach(() => {
 
 describe('handleMutationError', () => {
   it('reports to Sentry and toasts the error message by default', () => {
-    handleMutationError(new Error('boom'))
+    handleMutationError(new Error('Upload aborted'))
     expect(mockCapture).toHaveBeenCalledTimes(1)
     expect(mockCapture.mock.calls[0][1]).toMatchObject({ tags: { source: 'mutation' } })
-    expect(mockToastError).toHaveBeenCalledWith('boom')
+    expect(mockToastError).toHaveBeenCalledWith('Upload aborted')
   })
 
   it('skips the toast (but still reports) when skipGlobalErrorToast is set', () => {
@@ -87,6 +87,15 @@ describe('handleMutationError', () => {
   it('passes through a thrown string', () => {
     handleMutationError('plain string error')
     expect(mockToastError).toHaveBeenCalledWith('plain string error')
+  })
+
+  it.each([
+    ['an upload', Object.assign(new Error('Upload aborted'), { name: 'AbortError' })],
+    ['a fetch', new DOMException('signal is aborted without reason', 'AbortError')],
+  ])('ignores %s its caller aborted (no report, no toast)', (_, aborted) => {
+    handleMutationError(aborted)
+    expect(mockCapture).not.toHaveBeenCalled()
+    expect(mockToastError).not.toHaveBeenCalled()
   })
 })
 
