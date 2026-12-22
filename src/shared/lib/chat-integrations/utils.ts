@@ -75,7 +75,7 @@ export function describeUnsupportedRequest(event: UserRequestEvent, appLink?: Ap
     case 'login_request':
       return `The agent needs you to sign in to a website, which isn't safe to do in chat.${tail}`
     case 'question_request':
-      return `The agent wants your approval${event.questions[0]?.question ? ` (${event.questions[0].question})` : ''}, which isn't supported in this chat.${tail}`
+      return `${event.questions[0]?.question ?? 'The agent wants your approval.'}\n\nIt can't be approved in this chat.${tail}`
     case 'script_run_request':
       return `The agent wants to run a script, which needs your approval.${tail}`
     case 'capability_review_request':

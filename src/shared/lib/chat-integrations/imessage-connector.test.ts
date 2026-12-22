@@ -1085,10 +1085,11 @@ describe('IMessageConnector requests stay with the chat they were sent to', () =
     connector = createConnector()
     const ws = wireUp(connector)
     vi.mocked(sendGatewayMessage).mockClear()
-    await connector.sendUserRequestCard(DM, approval as any)
+    const card = '🔐 *Context7 — Permission Request*\nAllow querying docs via Context7?'
+    await connector.sendUserRequestCard(DM, { ...approval, questions: [{ question: card }] } as any)
 
     expect(sendGatewayMessage).not.toHaveBeenCalled()
     expect((connector as any).pendingApprovals.size).toBe(0)
-    expect(parseSent(ws).map(m => (m.data as any).parts[0].value)).toEqual(["The agent wants your approval (Allow?), which isn't supported in this chat. Open Gamut on your desktop to continue."])
+    expect(parseSent(ws).map(m => (m.data as any).parts[0].value)).toEqual([`${card}\n\nIt can't be approved in this chat. Open Gamut on your desktop to continue.`])
   })
 })
