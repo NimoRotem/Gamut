@@ -610,8 +610,7 @@ export class SlowCompactionScenario implements MockScenario {
 
     // Well clear of the echo above (the live session ends compaction at the first
     // user message that FOLLOWS the compacting status) and of any subscribe
-    // hand-off: compact_start is one-shot, so a client that is not listening
-    // yet never learns compaction began.
+    // hand-off.
     setTimeout(() => {
       client.emitStreamMessage(sessionId, {
         type: 'system',

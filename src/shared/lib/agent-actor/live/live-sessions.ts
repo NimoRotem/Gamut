@@ -153,6 +153,15 @@ export class LiveSessions {
     return this.states.get(sessionId)?.isWaitingBackground() ?? false
   }
 
+  isCompacting(sessionId: string): boolean {
+    return this.states.get(sessionId)?.isCompacting() ?? false
+  }
+
+  turnStartedAt(sessionId: string): number | null {
+    const state = this.states.get(sessionId)
+    return state?.isActive ? state.turnStartedAt : null
+  }
+
   hasOnlyUntrackedBackgroundWork(sessionId: string): boolean {
     return this.states.get(sessionId)?.hasOnlyUntrackedBackgroundWork() ?? false
   }
@@ -342,6 +351,10 @@ export class LiveSessions {
         // A background task can run while the turn is still streaming, so
         // the task list alone does not say whether the turn's output ended.
         isWaitingBackground: this.isWaitingBackground(sessionId),
+        // compact_start is sent once: a viewer that joins mid-compaction learns it here.
+        isCompacting: this.isCompacting(sessionId),
+        // A late viewer's timer counts from here, not from the last prompt it can see.
+        turnStartedAt: this.turnStartedAt(sessionId),
         slashCommands: slashCommands.length > 0 ? slashCommands : undefined,
         // Always the array, even empty: an absent list reads as "unchanged"
         // to a reconnecting client, which would keep tasks that ended while

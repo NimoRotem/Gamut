@@ -1152,6 +1152,36 @@ describe('MessageList', () => {
     expect(mockClearCompacting).not.toHaveBeenCalled()
   })
 
+  it('keeps a compaction the snapshot reports when the page loads with earlier boundaries', () => {
+    // A fork's copied boundary and an older one are already there when a late viewer arrives mid-compaction.
+    mockStreamState.isCompacting = true
+    mockMessagesData.data = [
+      createCompactBoundary({ summary: 'Copied', forked: true }),
+      createCompactBoundary({ summary: 'Older' }),
+    ]
+
+    const { rerender } = renderWithProviders(
+      <MessageList sessionId="s-1" agentSlug="agent-1" />
+    )
+    expect(mockClearCompacting).not.toHaveBeenCalled()
+
+    // A resync that drops the loaded boundaries brings no new one.
+    const loaded = mockMessagesData.data
+    mockMessagesData.data = []
+    rerender(
+      <MessageList sessionId="s-1" agentSlug="agent-1" />
+    )
+    expect(mockClearCompacting).not.toHaveBeenCalled()
+
+    // This compaction's own boundary lands with the SSE end event missed.
+    // At the same count: the newest boundary's identity, not the count, says it is new.
+    mockMessagesData.data = [loaded[1], createCompactBoundary({ summary: 'New boundary' })]
+    rerender(
+      <MessageList sessionId="s-1" agentSlug="agent-1" />
+    )
+    expect(mockClearCompacting).toHaveBeenCalledWith('s-1')
+  })
+
   // ---- Pending message detection ----
 
   it('calls onPendingMessageAppeared when a message with the pending uuid is fetched', () => {

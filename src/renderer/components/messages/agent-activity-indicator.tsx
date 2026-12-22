@@ -90,16 +90,13 @@ export function AgentActivityIndicator({ sessionId, agentSlug }: AgentActivityIn
   // Falls back to last persisted user message timestamp (for page refresh recovery).
   // Queued (mid-turn) messages don't start a turn — skipping them keeps the
   // elapsed timer anchored to the turn-starting prompt after a refresh.
+  // A fork's copied rows are the source session's history, not this session's turn or plan.
+  const ownMessages = useMemo(() => messages?.filter((message) => !message.forked), [messages])
   const timerStartTime = useMemo(() => {
     if (activeStartTime) return new Date(activeStartTime)
-    if (!messages) return null
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (isTurnStartingUserMessage(messages[i])) {
-        return new Date(messages[i].createdAt)
-      }
-    }
-    return null
-  }, [activeStartTime, messages])
+    const turnStart = ownMessages?.findLast(isTurnStartingUserMessage)
+    return turnStart ? new Date(turnStart.createdAt) : null
+  }, [activeStartTime, ownMessages])
 
   const elapsed = useElapsedTimer(isActive ? timerStartTime : null)
   const activeTurn = isActive ? JSON.stringify([agentSlug, sessionId, timerStartTime?.getTime()]) : null
@@ -123,8 +120,8 @@ export function AgentActivityIndicator({ sessionId, agentSlug }: AgentActivityIn
   // whole transcript on every per-delta re-render driven by useMessageStream —
   // only when the persisted message list actually changes.
   const { todos, activeItem } = useMemo<{ todos: Todo[] | null; activeItem: Todo | null }>(
-    () => deriveTaskList(messages),
-    [messages]
+    () => deriveTaskList(ownMessages),
+    [ownMessages]
   )
 
 

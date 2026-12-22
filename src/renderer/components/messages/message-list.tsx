@@ -433,20 +433,22 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
 
   // Safety net: if isCompacting is true but a NEW compact boundary appears in fetched
   // messages, compaction is done and the SSE compact_complete event was missed.
-  // Track the boundary count baseline when not compacting, then detect increases.
-  const boundaryCountRef = useRef(0)
-  const boundaryCount = useMemo(
-    () => messages?.filter(m => m.type === 'compact_boundary').length ?? 0,
+  // The baseline is the newest boundary the page first loaded with (a fork's or an
+  // older compaction's must not end the one the snapshot reports), re-taken whenever
+  // not compacting.
+  const newestBoundaryRef = useRef<string | null | undefined>(undefined)
+  const newestBoundaryId = useMemo(
+    () => messages && (messages.findLast((message) => message.type === 'compact_boundary')?.id ?? null),
     [messages]
   )
   useEffect(() => {
-    if (isCompacting && boundaryCount > boundaryCountRef.current) {
+    if (newestBoundaryId === undefined) return
+    if (newestBoundaryRef.current === undefined || !isCompacting) {
+      newestBoundaryRef.current = newestBoundaryId
+    } else if (newestBoundaryId !== null && newestBoundaryId !== newestBoundaryRef.current) {
       clearCompacting(sessionId)
     }
-    if (!isCompacting) {
-      boundaryCountRef.current = boundaryCount
-    }
-  }, [isCompacting, boundaryCount, sessionId])
+  }, [isCompacting, newestBoundaryId, sessionId])
 
   // Read-only transcripts have no composer or banner to take over a provider error.
   const currentRoutedError = useMemo(
