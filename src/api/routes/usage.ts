@@ -76,59 +76,54 @@ usage.get('/', async (c) => {
     byModel: Map<string, { cost: number; totalTokens: number }>
   }>()
 
-  // Process agents in batches to balance throughput and memory usage.
-  // Each agent's JSONL files are read with pLimit concurrency internally.
-  const BATCH_SIZE = 3
-  for (let i = 0; i < agents.length; i += BATCH_SIZE) {
-    const batch = agents.slice(i, i + BATCH_SIZE)
-    const results = await Promise.all(
-      batch.map(async (agent) => {
-        try {
-          const dailyData = await agent.usage.daily({ since })
-          return { agent, dailyData }
-        } catch {
-          return null
-        }
-      })
-    )
+  // Every agent at once: an actor bounds how many reads of its own process run together.
+  const results = await Promise.all(
+    agents.map(async (agent) => {
+      try {
+        const dailyData = await agent.usage.daily({ since })
+        return { agent, dailyData }
+      } catch {
+        return null
+      }
+    })
+  )
 
-    for (const result of results) {
-      if (!result) continue
-      const { agent, dailyData } = result
+  for (const result of results) {
+    if (!result) continue
+    const { agent, dailyData } = result
 
-      for (const day of dailyData) {
-        let entry = dateMap.get(day.date)
-        if (!entry) {
-          entry = { totalCost: 0, totalTokens: 0, byAgent: new Map(), byModel: new Map() }
-          dateMap.set(day.date, entry)
-        }
+    for (const day of dailyData) {
+      let entry = dateMap.get(day.date)
+      if (!entry) {
+        entry = { totalCost: 0, totalTokens: 0, byAgent: new Map(), byModel: new Map() }
+        dateMap.set(day.date, entry)
+      }
 
-        const dayTokens = day.inputTokens + day.outputTokens + day.cacheCreationTokens + day.cacheReadTokens
-        entry.totalCost += day.totalCost
-        entry.totalTokens += dayTokens
+      const dayTokens = day.inputTokens + day.outputTokens + day.cacheCreationTokens + day.cacheReadTokens
+      entry.totalCost += day.totalCost
+      entry.totalTokens += dayTokens
 
-        const existing = entry.byAgent.get(agent.slug)
-        if (existing) {
-          existing.cost += day.totalCost
-          existing.totalTokens += dayTokens
-        } else {
-          entry.byAgent.set(agent.slug, {
-            agentSlug: agent.slug,
-            agentName: agent.name,
-            cost: day.totalCost,
-            totalTokens: dayTokens,
-          })
-        }
+      const existing = entry.byAgent.get(agent.slug)
+      if (existing) {
+        existing.cost += day.totalCost
+        existing.totalTokens += dayTokens
+      } else {
+        entry.byAgent.set(agent.slug, {
+          agentSlug: agent.slug,
+          agentName: agent.name,
+          cost: day.totalCost,
+          totalTokens: dayTokens,
+        })
+      }
 
-        for (const mb of day.modelBreakdowns) {
-          const normalizedName = normalizeModelName(mb.modelName)
-          const totalTokens = mb.inputTokens + mb.outputTokens + mb.cacheCreationTokens + mb.cacheReadTokens
-          const prev = entry.byModel.get(normalizedName)
-          entry.byModel.set(normalizedName, {
-            cost: (prev?.cost ?? 0) + mb.cost,
-            totalTokens: (prev?.totalTokens ?? 0) + totalTokens,
-          })
-        }
+      for (const mb of day.modelBreakdowns) {
+        const normalizedName = normalizeModelName(mb.modelName)
+        const totalTokens = mb.inputTokens + mb.outputTokens + mb.cacheCreationTokens + mb.cacheReadTokens
+        const prev = entry.byModel.get(normalizedName)
+        entry.byModel.set(normalizedName, {
+          cost: (prev?.cost ?? 0) + mb.cost,
+          totalTokens: (prev?.totalTokens ?? 0) + totalTokens,
+        })
       }
     }
   }
