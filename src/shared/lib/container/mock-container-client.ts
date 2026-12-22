@@ -2931,8 +2931,16 @@ West</textarea></label>
       '<label><input type="checkbox" name="keep" value="Globex"> Globex</label>\n' +
       '<label><input type="checkbox" name="keep" value="Initech"> Initech</label>\n' +
       '<select name="owner"><option>Jeremy</option><option>Mike</option></select>\n' +
-      '<input name="reason" required placeholder="Why these?">\n<button type="button" name="preview">Preview</button>\n</form>\n' +
-      '<script>setInterval(() => parent.postMessage({ type: \'superagent:html-block-form-values\', nonce: \'x\', forms: [{ name: \'x\', fields: [[\'UNASKED\', [\'1\']]] }] }, \'*\'), 500)</script>\n```\n'
+      '<select name="region"><option value="" disabled selected>Pick a region</option><option>West</option></select>\n' +
+      '<ol data-reorder="order"><li>First</li><li>Second</li></ol>\n' +
+      '<fieldset><legend>Priority:</legend><label><input type="radio" name="priority" value="p1"> High</label>' +
+      '<label><input type="radio" name="priority" value="p2" checked> Low</label></fieldset>\n' +
+      '<label><input type="radio" name="priority" value="p3"> 65+</label>\n' +
+      '<fieldset><legend>Home</legend><label>Street <input name="street" value="1 Main"></label></fieldset>\n' +
+      '<fieldset><legend>Work</legend><label>Street <input name="street" value="2 Market"></label></fieldset>\n' +
+      '<label>Budget: $<output>40</output><input type="range" name="budget" value="40"></label>\n' +
+      '<label>Why these?<span hidden> secret</span><input name="reason" required></label>\n<button type="button" name="preview">Preview</button>\n</form>\n' +
+      '<script>setInterval(() => parent.postMessage({ type: \'superagent:html-block-form-values\', nonce: \'x\', forms: [{ name: \'x\', fields: [{ kind: \'value\', name: \'UNASKED\', legend: \'\', label: \'\', values: [\'1\'] }] }] }, \'*\'), 500)</script>\n```\n'
     )],
     ['html preview links', new SimpleTextResponseScenario(
       '```html\n<table><tr><td><a href="https://example.test/report?year=2026#summary"><strong>Report</strong></a></td>' +

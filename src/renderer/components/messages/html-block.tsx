@@ -6,6 +6,7 @@ import { useMessageStream } from '@renderer/hooks/use-message-stream'
 import { appendToSessionDraft, useDraftsStore } from '@renderer/context/drafts-context'
 import { AnalyticsContext } from '@renderer/context/analytics-context'
 import { Button } from '@renderer/components/ui/button'
+import { z } from 'zod'
 import { cn } from '@shared/lib/utils/cn'
 import { focusSessionComposer } from './composer-focus'
 import { PREVIEW_READY, useHtmlPreviewChannel } from './html-preview-channel'
@@ -269,17 +270,39 @@ const FORM_SCRIPT = `
     li.focus()
   })
   const unnamed = ['submit', 'button', 'reset', 'image', 'file', 'fieldset', 'output']
+  const textOf = (el) => {
+    const copy = el.cloneNode(true)
+    copy.querySelectorAll('input, select, textarea, output, button, [hidden], script, style, template').forEach((node) => node.remove())
+    copy.querySelectorAll('br').forEach((br) => br.replaceWith(' '))
+    return copy.textContent.trim().replace(/:[^\\p{L}\\p{N}]*$/u, '')
+  }
+  const labelOf = (el) => {
+    const wrap = el.closest('label')
+    const labels = el.labels?.length ? [...el.labels] : el.type === 'range' && wrap?.control?.tagName === 'OUTPUT' ? [wrap] : []
+    return labels.map(textOf).filter(Boolean).join(' ')
+  }
   addEventListener('message', (event) => {
     if (event.source !== parent || event.data?.type !== '${READ_MESSAGE}') return
     const all = [...document.forms]
     const invalid = !all.every((form) => form.reportValidity())
     const forms = invalid ? [] : all.map((form) => {
       const values = new FormData(form)
-      const names = [...new Set([...form.elements].filter((el) => el.name && !el.matches(':disabled') && !unnamed.includes(el.type)).map((el) => el.name))]
-      return {
-        name: form.getAttribute('aria-label') || form.getAttribute('name') || '',
-        fields: names.map((name) => [name, values.getAll(name).filter((value) => typeof value === 'string')]),
-      }
+      const ordered = new Set()
+      const fields = [...form.elements].filter((el) => el.name && !el.matches(':disabled') && !unnamed.includes(el.type)).flatMap((el) => {
+        const legendEl = el.closest('fieldset')?.querySelector(':scope > legend')
+        const legend = legendEl ? textOf(legendEl) : ''
+        if (el.type === 'checkbox' || el.type === 'radio') {
+          return [{ kind: 'check', name: el.name, legend, label: labelOf(el), value: el.value, checked: el.checked }]
+        }
+        if (el.type === 'hidden' && el.closest('ol[data-reorder]')?.getAttribute('data-reorder') === el.name) {
+          if (ordered.has(el.name)) return []
+          ordered.add(el.name)
+          return [{ kind: 'order', name: el.name, legend, label: '', values: values.getAll(el.name).filter((value) => typeof value === 'string') }]
+        }
+        const answers = el.tagName === 'SELECT' ? [...el.selectedOptions].filter((option) => !option.matches(':disabled')).map((option) => option.value) : [el.value]
+        return [{ kind: 'value', name: el.name, legend, label: labelOf(el), values: answers }]
+      })
+      return { name: form.getAttribute('aria-label') || form.getAttribute('name') || '', fields }
     })
     parent.postMessage({ type: '${VALUES_MESSAGE}', nonce: event.data.nonce, invalid, forms }, '*')
   })
@@ -290,31 +313,64 @@ export type HtmlFormTarget = { sessionId: string; agentSlug: string }
 const HtmlFormTargetContext = createContext<HtmlFormTarget | null>(null)
 export const HtmlFormTargetProvider = HtmlFormTargetContext.Provider
 
-/** A preview's form values as the message the person sends: one block per form, one line per field. Null when there is no form. */
+/** A preview's form values as the message the person sends, in the words the form showed. Null when there is no form. */
 export function formText(forms: unknown): string | null {
   if (!Array.isArray(forms)) return null
-  const blocks: string[] = []
-  for (const form of forms) {
-    if (typeof form !== 'object' || form === null || !('fields' in form) || !Array.isArray(form.fields)) continue
-    const name = 'name' in form && typeof form.name === 'string' ? oneLine(form.name) : ''
-    blocks.push([`From preview${name ? `: ${name}` : ''}`, ...form.fields.flatMap(fieldLine)].join('\n'))
-  }
-  if (!blocks.length) return null
+  const blocks = forms.flatMap((value) => {
+    const form = SubmittedForm.safeParse(value)
+    if (!form.success) return []
+    const fields = form.data.fields.flatMap((field) => {
+      const parsed = SubmittedField.safeParse(field)
+      return parsed.success ? [parsed.data] : []
+    })
+    return [{ title: oneLine(form.data.name), fields }]
+  })
   // A form with no fields counts only when no form has any, so a decorative form doesn't pad a real answer.
-  const filled = blocks.filter((block) => block.includes('\n'))
-  const text = (filled.length ? filled : blocks).join('\n\n')
+  const filled = blocks.filter((block) => block.fields.length)
+  const text = (filled.length ? filled : blocks)
+    .map((block) => [block.title && `**${block.title}**`, ...formLines(block.fields)].filter(Boolean).join('\n'))
+    .filter(Boolean)
+    .join('\n\n')
+  if (!text) return null
   return text.length > MAX_FORM_TEXT ? `${text.slice(0, MAX_FORM_TEXT)}\n(cut at ${MAX_FORM_TEXT} characters)` : text
 }
 
-// "(none)" is a group with nothing checked, "(empty)" a field left blank. Later lines of a value are indented under it.
-function fieldLine(field: unknown): string[] {
-  if (!Array.isArray(field) || typeof field[0] !== 'string' || !Array.isArray(field[1])) return []
-  const values = field[1].filter((value): value is string => typeof value === 'string')
-  const shown = values.length ? values.map((value) => (value.trim() ? value : '(empty)')).join(', ') : '(none)'
-  return [`- ${oneLine(field[0])}: ${shown.replace(/\r\n?|\n/g, '\n  ')}`]
-}
+const SubmittedField = z.union([
+  z.object({ kind: z.literal('check'), name: z.string().regex(/\S/), legend: z.string(), label: z.string(), value: z.string(), checked: z.boolean() }),
+  z.object({ kind: z.enum(['order', 'value']), name: z.string().regex(/\S/), legend: z.string(), label: z.string(), values: z.array(z.string()) }),
+])
+const SubmittedForm = z.object({ name: z.string().catch(''), fields: z.array(z.unknown()) })
 
-const oneLine = (text: string) => text.replace(/\s+/g, ' ')
+const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
+
+function formLines(fields: z.infer<typeof SubmittedField>[]): string[] {
+  const count = (keys: string[]) => keys.reduce((counts, key) => counts.set(key, (counts.get(key) ?? 0) + 1), new Map<string, number>())
+  const labels = count(fields.map((field) => oneLine(field.label) || oneLine(field.name)))
+  const boxes = count(fields.flatMap((field) => (field.kind === 'check' ? [field.name] : [])))
+  const shown = (label: string, id: string) => {
+    const text = oneLine(label)
+    return !text ? id : (labels.get(text) ?? 0) > 1 ? `${text} (${id})` : text
+  }
+  const lines: string[] = []
+  let legend = ''
+  for (const field of fields) {
+    const name = oneLine(field.name)
+    const group = oneLine(field.legend)
+    if (group && group !== legend) lines.push(`- ${group}`)
+    legend = group
+    const add = (...entry: string[]) => lines.push(...entry.map((line) => (group ? line.replace(/^/gm, '  ') : line)))
+    if (field.kind === 'check') {
+      const id = (boxes.get(field.name) ?? 0) > 1 ? `${name}: ${oneLine(field.value)}` : name
+      add(`- [${field.checked ? 'x' : ' '}] ${shown(field.label, id)}`)
+    } else if (field.kind === 'order') {
+      add(`- ${name}:`, ...field.values.map((value, i) => `  ${i + 1}. ${oneLine(value)}`))
+    } else {
+      const value = field.values.length ? field.values.map((v) => (v.trim() ? v : '(empty)')).join(', ') : '(none)'
+      add(`- ${shown(field.label, name)}: ${value.replace(/\r\n?|\n/g, '\n  ')}`)
+    }
+  }
+  return lines
+}
 
 /** The document as the chat renders it: policy, theme, and frame script come before authored markup. */
 function renderHtmlBlockDocument(source: string | undefined, scheme: 'light' | 'dark', hasPictures: boolean) {
