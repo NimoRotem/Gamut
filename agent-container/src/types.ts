@@ -72,6 +72,7 @@ export interface AgentCapabilityPolicies {
 }
 
 export interface CreateSessionRequest extends SessionWebProviders {
+  deadlineAtMs?: number; // The host's create timeout, as Unix time in milliseconds
   llmProviderId?: string;
   llmRuntime?: ConnectionRuntime;
   metadata?: Record<string, any>;

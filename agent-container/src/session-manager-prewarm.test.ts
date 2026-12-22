@@ -169,6 +169,52 @@ describe('SessionManager pre-warm pool', () => {
     expect(sessionCreationFailure(error)).toMatchObject({ inputAccepted: false, errorClass: 'executable_launch_failed', code: 'ENOENT' })
   })
 
+  it('disposes a disconnected create before submitting the first prompt', async () => {
+    const controller = new AbortController()
+    vi.spyOn(MockClaudeProcess.prototype, 'start').mockImplementationOnce(async () => {
+      controller.abort()
+    })
+    const send = vi.spyOn(MockClaudeProcess.prototype, 'sendMessage')
+
+    await expect(manager.createSession(baseRequest, controller.signal)).rejects.toBeInstanceOf(SessionInputNotAcceptedError)
+    expect(send).not.toHaveBeenCalled()
+    expect(MockClaudeProcess.spawned[0].disposeCalls).toBe(1)
+    expect(manager.getAllSessions()).toEqual([])
+    expect(persistedSessions.size).toBe(0)
+  })
+
+  it('disposes an expired create even if the socket has not signaled a disconnect', async () => {
+    const deadlineAtMs = Date.now() + 60_000
+    vi.spyOn(MockClaudeProcess.prototype, 'start').mockImplementationOnce(async () => {
+      vi.spyOn(Date, 'now').mockReturnValue(deadlineAtMs)
+    })
+    const send = vi.spyOn(MockClaudeProcess.prototype, 'sendMessage')
+
+    await expect(manager.createSession({ ...baseRequest, deadlineAtMs })).rejects.toThrow('Session creation deadline expired')
+    expect(send).not.toHaveBeenCalled()
+    expect(MockClaudeProcess.spawned[0].disposeCalls).toBe(1)
+    expect(manager.getAllSessions()).toEqual([])
+    expect(persistedSessions.size).toBe(0)
+  })
+
+  it('stops a disconnected create waiting for its session ID without claiming the prompt was rejected', async () => {
+    const controller = new AbortController()
+    const submitted = Promise.withResolvers<void>()
+    vi.spyOn(MockClaudeProcess.prototype, 'sendMessage').mockImplementationOnce(async () => {
+      submitted.resolve()
+    })
+    const creating = manager.createSession(baseRequest, controller.signal)
+    const aborted = expect(creating).rejects.toMatchObject({ name: 'AbortError' })
+
+    await submitted.promise
+    controller.abort()
+
+    await aborted
+    expect(MockClaudeProcess.spawned[0].disposeCalls).toBe(1)
+    expect(manager.getAllSessions()).toEqual([])
+    expect(persistedSessions.size).toBe(0)
+  })
+
   it('does not claim rejection when init fails after the initial input was submitted', async () => {
     vi.spyOn(MockClaudeProcess.prototype, 'sendMessage').mockImplementationOnce(async function (this: MockClaudeProcess) {
       this.emit('error', new Error('init response lost'))

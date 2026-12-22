@@ -34,7 +34,8 @@ class Client extends BaseContainerClient {
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 describe('runtime handoff rejection evidence', () => {
-  it('forwards the nonempty initial input and stable UUID to POST /sessions', async () => {
+  it('forwards the initial input, stable UUID, and deadline to POST /sessions', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(10_000)
     const fetch = vi.fn(async (_url: string, request: RequestInit) => {
       const body = JSON.parse(request.body as string)
       // The production route rejects falsy initialMessage before createSession.
@@ -48,7 +49,7 @@ describe('runtime handoff rejection evidence', () => {
     expect(fetch.mock.calls[0][0]).toMatch(/\/sessions$/)
     // `message_context` is the key the container's routes read (agent-container/src/types.ts).
     const sent = JSON.parse(fetch.mock.calls[0][1].body as string)
-    expect(sent).toMatchObject({ initialMessage: 'first input', initialMessageUuid: 'delivery-id', message_context: messageContext })
+    expect(sent).toMatchObject({ initialMessage: 'first input', initialMessageUuid: 'delivery-id', message_context: messageContext, deadlineAtMs: 70_000 })
     // The container keeps what its schema parses: a field renamed on one side would drop here.
     expect(messageContextSchema.parse(sent.message_context)).toEqual(messageContext)
   })

@@ -157,8 +157,10 @@ installVolumeStop(app, {
 });
 
 const createSession = (initialShouldQuery?: false) => async (c: Context) => {
+  const signal = c.req.raw.signal;
   try {
     const body = await c.req.json<CreateSessionRequest>();
+    signal.throwIfAborted();
 
     if (!body.initialMessage) {
       return c.json({ error: 'initialMessage is required', inputAccepted: false }, 400);
@@ -167,9 +169,10 @@ const createSession = (initialShouldQuery?: false) => async (c: Context) => {
     if (body.maxBrowserTabs) {
       tabManager.setMaxTabs(body.maxBrowserTabs);
     }
-    const session = await sessionManager.createSession({ ...body, initialShouldQuery });
+    const session = await sessionManager.createSession({ ...body, initialShouldQuery }, signal);
     return c.json(session, 201);
   } catch (error: any) {
+    if (signal.aborted) return new Response(null, { status: 499 });
     console.error('Error creating session:', error);
     // The Agent SDK attaches the spawn errno (`code`) and a failure class
     // (`errorClass`, e.g. 'executable_launch_failed') to CLI launch errors.
