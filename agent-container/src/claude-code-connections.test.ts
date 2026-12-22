@@ -216,6 +216,20 @@ describe('ClaudeCodeProcess runtime connection handling', () => {
     }
   })
 
+  it.each([
+    ['production', undefined, undefined],
+    ['production', 'development', 'development'],
+    ['development', undefined, 'development'],
+  ])("passes the agent's shell NODE_ENV %s with custom %s as %s", async (container, custom, expected) => {
+    vi.stubEnv('NODE_ENV', container)
+    claudeProcess = new ClaudeCodeProcess({
+      sessionId: 'node-env', workingDirectory: '/tmp', customEnvVars: custom ? { NODE_ENV: custom } : undefined,
+    })
+    await claudeProcess.start()
+    expect(calls[0].options.env).toMatchObject({ NODE_ENV: expected })
+    expect(process.env.NODE_ENV).toBe(container)
+  })
+
   async function startProcess(sessionId: string): Promise<ClaudeCodeProcess> {
     claudeProcess = new ClaudeCodeProcess({ sessionId, workingDirectory: '/tmp' })
     await claudeProcess.start()
