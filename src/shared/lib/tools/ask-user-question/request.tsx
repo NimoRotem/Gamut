@@ -203,7 +203,7 @@ export function QuestionRequestItem({
 
   const handleDecline = (reason?: string) => {
     submit(
-      (signal) => postAnswer({ decline: true, declineReason: reason || 'User declined to answer' }, signal),
+      (signal) => postAnswer({ decline: true, declineReason: reason }, signal),
       'declined',
     )
   }

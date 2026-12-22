@@ -23,6 +23,8 @@ export interface ToolRendererProps {
   agentSlug?: string
   /** AskUserQuestion only: questions that ended without an answer, by question text. */
   unansweredQuestions?: Record<string, UnansweredReason>
+  /** What the person wrote about not answering those questions, by question text. */
+  unansweredNotes?: Record<string, string>
 }
 
 /**

@@ -274,6 +274,8 @@ export interface ApiToolCall {
   taskDescription?: string
   /** An AskUserQuestion call's questions that ended without an answer, by question text. */
   unansweredQuestions?: Record<string, UnansweredReason>
+  /** What the person wrote about not answering those questions, by question text. */
+  unansweredNotes?: Record<string, string>
 }
 
 /**

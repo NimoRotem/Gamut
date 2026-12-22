@@ -19,7 +19,31 @@ describe('AskUserQuestion transcript view', () => {
     expect(screen.getByText('✓')).toBeInTheDocument()
   })
 
-  it('shows a skipped question as skipped, with the reason the agent read, and ticks nothing', () => {
+  it('shows a skipped question as skipped, with the reason from its note', () => {
+    render(
+      <ExpandedView
+        input={input}
+        result={'The user answered: "Which color?"=(no option selected) notes: Blue. The user skipped question 1; a skip is not a yes.'}
+        unansweredQuestions={{ 'Which color?': 'skipped' }}
+        unansweredNotes={{ 'Which color?': 'Blue' }}
+      />,
+    )
+    expect(screen.getByTestId('ask-user-question-unanswered')).toHaveTextContent('Skipped · Blue')
+    expect(screen.queryByText('✓')).not.toBeInTheDocument()
+  })
+
+  it('shows a question skipped without a reason as just skipped', () => {
+    render(
+      <ExpandedView
+        input={input}
+        result={'The user did not answer the questions.'}
+        unansweredQuestions={{ 'Which color?': 'skipped' }}
+      />,
+    )
+    expect(screen.getByTestId('ask-user-question-unanswered')).toHaveTextContent(/^Skipped$/)
+  })
+
+  it('shows a reason an older CLI recorded as the answer text', () => {
     render(
       <ExpandedView
         input={input}

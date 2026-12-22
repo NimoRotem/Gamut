@@ -31,9 +31,11 @@ function parseAnswers(result: string): Record<string, string> {
   return answers
 }
 
-function ExpandedView({ input, result, isError, unansweredQuestions }: ToolRendererProps) {
+function ExpandedView({ input, result, isError, unansweredQuestions, unansweredNotes }: ToolRendererProps) {
   const { questions } = parseInput(input)
   const answers = result && !isError ? parseAnswers(result) : {}
+
+  const reasonFor = (question: string) => unansweredNotes?.[question] ?? answers[question]
 
   return (
     <div className="space-y-3">
@@ -50,15 +52,16 @@ function ExpandedView({ input, result, isError, unansweredQuestions }: ToolRende
           <div className="text-xs font-medium">{q.question}</div>
 
           {/* Answer, or how the question went unanswered. An unanswered
-              question's answer text is the reason the agent read, so it is
-              shown as that, muted, never as a (green) answer. */}
+              question's note (or answer text, from older CLIs) is the reason
+              the agent read, so it is shown as that, muted, never as a (green)
+              answer. */}
           {unansweredQuestions?.[q.question] ? (
             <div
               className="bg-background text-muted-foreground rounded-item px-2 py-1 text-xs"
               data-testid="ask-user-question-unanswered"
             >
               <span className="font-medium">{UNANSWERED_LABELS[unansweredQuestions[q.question]]}</span>
-              {answers[q.question] && <span> · {answers[q.question]}</span>}
+              {reasonFor(q.question) && <span> · {reasonFor(q.question)}</span>}
             </div>
           ) : answers[q.question] && (
             <div className="bg-background text-green-800 dark:text-green-200 rounded-item px-2 py-1 text-xs">

@@ -14,7 +14,7 @@ import { outboundChatBody } from './outbound-chat-message'
 import { makeThinkingBlockId } from '@shared/lib/utils/thinking-block-id'
 import { isSyntheticPlaceholderMessage } from '@shared/lib/utils/synthetic-message'
 import { parseMonitorNotification, type MonitorNotification } from '@shared/lib/utils/monitor-notifications'
-import { unansweredQuestionsFrom, type UnansweredReason } from '@shared/lib/tools/types'
+import { unansweredNotesFrom, unansweredQuestionsFrom, type UnansweredReason } from '@shared/lib/tools/types'
 import type { PersonColor } from '@shared/lib/person-color'
 
 export interface TransformedThinkingBlock {
@@ -41,6 +41,8 @@ export interface TransformedMessage {
     taskDescription?: string
     /** An AskUserQuestion call's questions that ended without an answer, by question text. */
     unansweredQuestions?: Record<string, UnansweredReason>
+    /** What the person wrote about not answering those questions, by question text. */
+    unansweredNotes?: Record<string, string>
   }>
   createdAt: Date
   sender?: {
@@ -658,6 +660,9 @@ export function transformMessages(entries: (JsonlMessageEntry | JsonlSystemEntry
           const unansweredQuestions = block.name === 'AskUserQuestion'
             ? unansweredQuestionsFrom(toolResult?.toolUseResult?.annotations)
             : undefined
+          const unansweredNotes = unansweredQuestions
+            ? unansweredNotesFrom(toolResult?.toolUseResult?.annotations)
+            : undefined
           toolCalls.push({
             id: block.id,
             name: block.name,
@@ -668,6 +673,7 @@ export function transformMessages(entries: (JsonlMessageEntry | JsonlSystemEntry
             ...(typeof backgroundTaskId === 'string' && backgroundTaskId ? { backgroundTaskId } : {}),
             ...(typeof taskDescription === 'string' && taskDescription.trim() ? { taskDescription } : {}),
             ...(unansweredQuestions ? { unansweredQuestions } : {}),
+            ...(unansweredNotes ? { unansweredNotes } : {}),
           })
         }
       }

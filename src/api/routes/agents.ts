@@ -3852,11 +3852,14 @@ agents.post('/:id/sessions/:sessionId/answer-question', AgentUser(), async (c) =
     const actor = getResolvedAgent(c)
 
     if (decline) {
-      const reason = declineReason || 'User declined to answer'
+      // Older clients fill in this text when the person typed no reason.
+      const trimmed = typeof declineReason === 'string' ? declineReason.trim() : ''
+      const reason = trimmed && trimmed !== 'User declined to answer' ? trimmed : undefined
 
       // `skipped`: the person chose not to answer. The container ends the
-      // question as an annotated answer (the reason is what the agent reads)
-      // where the CLI supports it, and as a declined tool call otherwise.
+      // question as an annotated answer where the CLI supports it, and as a
+      // declined tool call otherwise. `reason` is there only when they typed
+      // one, and the agent reads it.
       const rejectResponse = await actor.container.fetch(
         `/inputs/${encodeURIComponent(toolUseId)}/reject`,
         {
@@ -3873,7 +3876,7 @@ agents.post('/:id/sessions/:sessionId/answer-question', AgentUser(), async (c) =
       }
 
       await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'declined')
-      trackServerEvent('request_declined', { type: 'question', withReason: !!declineReason })
+      trackServerEvent('request_declined', { type: 'question', withReason: !!reason })
       return c.json({ success: true, declined: true })
     }
 

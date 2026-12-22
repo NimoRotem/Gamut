@@ -7148,6 +7148,22 @@ describe('decision routes settle their request immediately', () => {
     expect(JSON.parse(String(init?.body))).toEqual({ reason: 'Not now', unanswered: 'skipped' })
   })
 
+  it.each([
+    ['none', undefined],
+    ['a blank one', '  '],
+    ['the default an older client fills in', 'User declined to answer'],
+  ])('sends no reason with a skipped question when the person typed none (%s)', async (_label, declineReason) => {
+    parkOpen('tool-dec-14', 'question')
+    const res = await postJson(app, '/api/agents/test-agent/sessions/sess-1/answer-question', {
+      toolUseId: 'tool-dec-14',
+      decline: true,
+      declineReason,
+    })
+    expect(res.status).toBe(200)
+    const [, init] = mockContainerFetch.mock.calls.at(-1)!
+    expect(JSON.parse(String(init?.body))).toEqual({ unanswered: 'skipped' })
+  })
+
   it('answers 409 to a decision whose request another decision settled between its gate and its claim', async () => {
     parkOpen('tool-dec-11', 'browser_input')
     // The gate saw it open; the other decision lands before this one claims.

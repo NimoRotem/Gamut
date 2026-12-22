@@ -293,6 +293,24 @@ describe('QuestionRequestItem', () => {
     })
   })
 
+  it.each([
+    ['a typed reason', 'Ask me tomorrow', 'Ask me tomorrow'],
+    ['no reason', '', undefined],
+  ])('declining with %s sends what the person typed and nothing in its place', async (_label, typed, sent) => {
+    const user = userEvent.setup()
+    mockApiFetch.mockResolvedValueOnce({ ok: true, json: () => ({}) })
+    render(<QuestionRequestItem {...defaultProps} questions={singleQuestion} />)
+
+    await user.click(screen.getByTestId('question-decline-btn-chevron'))
+    if (typed) await user.type(screen.getByTestId('question-decline-btn-reason-input'), typed)
+    await user.click(screen.getByTestId('question-decline-btn-reason-submit'))
+
+    await waitFor(() => expect(mockApiFetch).toHaveBeenCalled())
+    const body = JSON.parse(mockApiFetch.mock.calls.at(-1)![1].body)
+    expect(body.decline).toBe(true)
+    expect(body.declineReason).toBe(sent)
+  })
+
   it('shows error on API failure', async () => {
     const user = userEvent.setup()
     mockApiFetch.mockResolvedValueOnce({

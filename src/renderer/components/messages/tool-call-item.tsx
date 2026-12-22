@@ -277,6 +277,7 @@ function ToolCallItemComponent({ toolCall, messageCreatedAt, agentSlug, sessionI
               isError={toolCall.isError ?? false}
               agentSlug={agentSlug}
               unansweredQuestions={toolCall.unansweredQuestions}
+              unansweredNotes={toolCall.unansweredNotes}
             />
           ) : (
             // Fallback: generic JSON display
