@@ -75,7 +75,7 @@ Smell test: if you wrote
   const c = await parallel(b.map(...))
 that middle transform doesn't need the barrier. Rewrite as a pipeline with the transform inside a stage. When in doubt: pipeline.
 
-agent() calls that run on this machine are capped at 16 at a time per workflow — excess calls queue and run as slots free up. You can pass more items than that to parallel()/pipeline() and they all complete. Total agent count across a workflow's lifetime is capped at 1000 — a runaway-loop backstop set far above any real workflow. A single parallel()/pipeline() call accepts at most 4096 items; passing more is an explicit error, not a silent truncation.
+agent() calls that run on this machine are capped at min(16, max(4, available CPUs - 2)) at a time per workflow — excess calls queue and run as slots free up. You can pass more items than that to parallel()/pipeline() and they all complete. Total agent count across a workflow's lifetime is capped at 1000 — a runaway-loop backstop set far above any real workflow. A single parallel()/pipeline() call accepts at most 4096 items; passing more is an explicit error, not a silent truncation.
 
 When a barrier IS correct — dedup across all findings before expensive verification:
   const all = await parallel(DIMENSIONS.map(d => () => agent(d.prompt, {schema: FINDINGS_SCHEMA})))

@@ -33,7 +33,7 @@ import { startStubApi } from './stub-api.mjs';
 // Everything we vendor. `patches` are deliberate local edits applied to the
 // upstream text before it is compared or written — tiny and mechanical, and
 // each must still match upstream or the extractor fails (exit 2) so a human
-// looks.
+// looks. `from` is a string, or a RegExp without capture groups.
 const VENDORED = [
   {
     kind: 'workflow',
@@ -48,7 +48,10 @@ const VENDORED = [
     kind: 'skill',
     name: 'workflow-authoring',
     file: 'skills/workflow-authoring/SKILL.md',
-    patches: [],
+    // The CLI fills in the cap of the machine it runs on. State the rule our
+    // containers use instead (CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS in
+    // agent-container/src/claude-code.ts), which holds on every size.
+    patches: [{ from: /capped at \d+ at a time per workflow/, to: 'capped at min(16, max(4, available CPUs - 2)) at a time per workflow' }],
   },
 ];
 
@@ -257,11 +260,15 @@ function applyPatches(content, entry) {
   let out = content;
   for (const { from, to } of entry.patches ?? []) {
     const n = out.split(from).length - 1;
-    if (n === 0) fail(`local patch no longer applies to upstream ${entry.name}: ${JSON.stringify(from)} — review VENDORED patches`);
+    if (n === 0) fail(`local patch no longer applies to upstream ${entry.name}: ${showFrom(from)} — review VENDORED patches`);
     out = out.split(from).join(to);
-    console.log(`local patch: ${JSON.stringify(from)} -> ${JSON.stringify(to)} (${n}x)`);
+    console.log(`local patch: ${showFrom(from)} -> ${JSON.stringify(to)} (${n}x)`);
   }
   return out;
+}
+
+function showFrom(from) {
+  return from instanceof RegExp ? String(from) : JSON.stringify(from);
 }
 
 function escapeRe(s) {
