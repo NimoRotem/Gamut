@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { IMessageConnector } from './imessage-connector'
 import { markdownToPlainText } from '../markdown-render'
+import { IMESSAGE_GATEWAY_URL } from './config-schema'
+import { sendGatewayMessage } from './imessage-gateway-client'
 
 vi.mock('ws', () => {
   const MockWebSocket = vi.fn() as any
@@ -10,6 +12,11 @@ vi.mock('ws', () => {
 
 vi.mock('@shared/lib/error-reporting', () => ({
   captureException: vi.fn(),
+}))
+
+vi.mock('./imessage-gateway-client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./imessage-gateway-client')>()),
+  sendGatewayMessage: vi.fn(async (_config: unknown, message: { chatId?: string }) => ({ messageId: 'card-1', chatId: message.chatId ?? null })),
 }))
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
@@ -32,6 +39,14 @@ function createConnector(): IMessageConnector {
     phoneNumber: '+15551234567',
     token: 'test-token',
   })
+}
+
+function createHostedConnector(): IMessageConnector {
+  return new IMessageConnector({ gatewayUrl: IMESSAGE_GATEWAY_URL, phoneNumber: '+15551234567', token: 'test-token' })
+}
+
+function sentCardText(): string {
+  return vi.mocked(sendGatewayMessage).mock.calls.at(-1)![1].parts[0].value as string
 }
 
 function wireUp(connector: IMessageConnector): MockWs {
@@ -155,11 +170,10 @@ describe('IMessageConnector', () => {
 
   describe('approval flow (sendUserRequestCard → review)', () => {
     let connector: IMessageConnector
-    let ws: MockWs
 
     beforeEach(() => {
-      connector = createConnector()
-      ws = wireUp(connector)
+      connector = createHostedConnector()
+      wireUp(connector)
     })
 
     it('sends approval card text with reaction instructions', async () => {
@@ -171,11 +185,8 @@ describe('IMessageConnector', () => {
 
       await connector.sendUserRequestCard('chat-1', event as any)
 
-      const messages = parseSent(ws)
-      expect(messages).toHaveLength(1)
-      expect(messages[0].type).toBe('send_message')
-
-      const text = (messages[0].data as any).parts[0].value as string
+      expect(sendGatewayMessage).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ chatId: 'chat-1' }))
+      const text = sentCardText()
       expect(text).toContain('Run command: rm -rf /')
       expect(text).toContain('React with 👍 to allow, 👎 to deny.')
     })
@@ -204,9 +215,7 @@ describe('IMessageConnector', () => {
 
       await connector.sendUserRequestCard('chat-1', event as any)
 
-      const messages = parseSent(ws)
-      const text = (messages[0].data as any).parts[0].value as string
-      expect(text).toContain('Allow this action?')
+      expect(sentCardText()).toContain('Allow this action?')
     })
 
     it('emits allow response on thumbs-up reaction', async () => {
@@ -223,12 +232,13 @@ describe('IMessageConnector', () => {
 
       // Simulate a thumbs-up reaction from the external user
       ;(connector as any).handleReactionAdded({
+        messageId: 'card-1',
         reactionType: 'like',
         from: '+10005551234',
       })
       await Promise.resolve()
 
-      expect(handler).toHaveBeenCalledWith({ type: 'response', externalId: '', requestKind: 'review', requestId: 'tool-1', value: 'allow' })
+      expect(handler).toHaveBeenCalledWith({ type: 'response', externalId: 'chat-1', requestKind: 'review', requestId: 'tool-1', value: 'allow' })
     })
 
     it('emits deny response on thumbs-down reaction', async () => {
@@ -244,12 +254,13 @@ describe('IMessageConnector', () => {
       connector.onEvent(event => { if (event.type === 'response') handler(event) })
 
       ;(connector as any).handleReactionAdded({
+        messageId: 'card-1',
         reactionType: 'dislike',
         from: '+10005551234',
       })
       await Promise.resolve()
 
-      expect(handler).toHaveBeenCalledWith({ type: 'response', externalId: '', requestKind: 'review', requestId: 'tool-1', value: 'deny' })
+      expect(handler).toHaveBeenCalledWith({ type: 'response', externalId: 'chat-1', requestKind: 'review', requestId: 'tool-1', value: 'deny' })
     })
 
     it('removes pending approval after it is resolved', async () => {
@@ -262,6 +273,7 @@ describe('IMessageConnector', () => {
       await connector.sendUserRequestCard('chat-1', event as any)
 
       ;(connector as any).handleReactionAdded({
+        messageId: 'card-1',
         reactionType: 'like',
         from: '+10005551234',
       })
@@ -397,13 +409,13 @@ describe('IMessageConnector', () => {
       // User replies with "2" to select Blue
       ;(connector as any).handleMessageReceived({
         messageId: 'msg-reply',
-        chatId: '+15551234567',
+        chatId: 'chat-1',
         from: '+10005551234',
         parts: [{ type: 'text', value: '2' }],
       })
       await Promise.resolve()
 
-      expect(handler).toHaveBeenCalledWith({ type: 'response', externalId: '', requestKind: 'input', requestId: 'q-6', value: { 'Pick a color': 'Blue' } })
+      expect(handler).toHaveBeenCalledWith({ type: 'response', externalId: 'chat-1', requestKind: 'input', requestId: 'q-6', value: { 'Pick a color': 'Blue' } })
     })
 
     it('resolves question by exact label (case-insensitive)', async () => {
@@ -423,13 +435,13 @@ describe('IMessageConnector', () => {
 
       ;(connector as any).handleMessageReceived({
         messageId: 'msg-reply',
-        chatId: '+15551234567',
+        chatId: 'chat-1',
         from: '+10005551234',
         parts: [{ type: 'text', value: 'red' }],
       })
       await Promise.resolve()
 
-      expect(handler).toHaveBeenCalledWith({ type: 'response', externalId: '', requestKind: 'input', requestId: 'q-7', value: { 'Pick a color': 'Red' } })
+      expect(handler).toHaveBeenCalledWith({ type: 'response', externalId: 'chat-1', requestKind: 'input', requestId: 'q-7', value: { 'Pick a color': 'Red' } })
     })
 
     it('resolves question with raw text when no match', async () => {
@@ -449,13 +461,13 @@ describe('IMessageConnector', () => {
 
       ;(connector as any).handleMessageReceived({
         messageId: 'msg-reply',
-        chatId: '+15551234567',
+        chatId: 'chat-1',
         from: '+10005551234',
         parts: [{ type: 'text', value: 'Purple' }],
       })
       await Promise.resolve()
 
-      expect(handler).toHaveBeenCalledWith({ type: 'response', externalId: '', requestKind: 'input', requestId: 'q-8', value: { 'Pick a color': 'Purple' } })
+      expect(handler).toHaveBeenCalledWith({ type: 'response', externalId: 'chat-1', requestKind: 'input', requestId: 'q-8', value: { 'Pick a color': 'Purple' } })
     })
 
     it('does not emit a regular message when answering a question', async () => {
@@ -475,7 +487,7 @@ describe('IMessageConnector', () => {
 
       ;(connector as any).handleMessageReceived({
         messageId: 'msg-reply',
-        chatId: '+15551234567',
+        chatId: 'chat-1',
         from: '+10005551234',
         parts: [{ type: 'text', value: '1' }],
       })
@@ -499,7 +511,7 @@ describe('IMessageConnector', () => {
 
       ;(connector as any).handleMessageReceived({
         messageId: 'msg-reply',
-        chatId: '+15551234567',
+        chatId: 'chat-1',
         from: '+10005551234',
         parts: [{ type: 'text', value: '1' }],
       })
@@ -795,7 +807,7 @@ describe('IMessageConnector', () => {
 
   describe('pending approval denial on incoming message', () => {
     it('denies pending approval when a text message arrives', async () => {
-      const connector = createConnector()
+      const connector = createHostedConnector()
       wireUp(connector)
 
       const event = {
@@ -819,18 +831,18 @@ describe('IMessageConnector', () => {
       await Promise.resolve()
 
       expect(handler).toHaveBeenCalledTimes(1)
-      expect(handler).toHaveBeenCalledWith({ type: 'response', externalId: '', requestKind: 'review', requestId: 'tool-A', value: 'deny' })
+      expect(handler).toHaveBeenCalledWith({ type: 'response', externalId: 'chat-1', requestKind: 'review', requestId: 'tool-A', value: 'deny' })
     })
 
     it('denies multiple pending approvals when they have distinct IDs', async () => {
-      const connector = createConnector()
+      const connector = createHostedConnector()
       wireUp(connector)
 
       // Manually insert two pending approvals with distinct keys
       // (in practice Date.now() may collide when called in the same ms)
       const pendingApprovals = (connector as any).pendingApprovals as Map<string, any>
-      pendingApprovals.set('approval-1', { toolUseId: 'review:tool-A', sentMessageId: 'approval-1' })
-      pendingApprovals.set('approval-2', { toolUseId: 'review:tool-B', sentMessageId: 'approval-2' })
+      pendingApprovals.set('approval-1', { toolUseId: 'review:tool-A', chatId: 'chat-1' })
+      pendingApprovals.set('approval-2', { toolUseId: 'review:tool-B', chatId: 'chat-1' })
 
       const handler = vi.fn()
       connector.onEvent(event => { if (event.type === 'response') handler(event) })
@@ -852,7 +864,7 @@ describe('IMessageConnector', () => {
     })
 
     it('still emits the incoming message after denying approvals', async () => {
-      const connector = createConnector()
+      const connector = createHostedConnector()
       wireUp(connector)
 
       const event = {
@@ -992,5 +1004,92 @@ describe('IMessageConnector', () => {
       ;(connector as any)._connected = true
       expect(connector.isConnected()).toBe(true)
     })
+  })
+})
+
+describe('IMessageConnector requests stay with the chat they were sent to', () => {
+  // One connection carries the user's direct chat and every group they started with the line.
+  const DM = 'chat-dm'
+  const GROUP = 'chat-group'
+  let connector: IMessageConnector
+  let seen: Array<{ type: string; externalId?: string }>
+  let frameId = 0
+
+  function receive(type: string, data: Record<string, unknown>) {
+    return (connector as any).receive({ type, id: `frame-${++frameId}`, data }, 'socket')
+  }
+  function text(chatId: string, value: string) {
+    return { messageId: `msg-${++frameId}`, chatId, ...(chatId === GROUP && { chatName: 'Family' }), from: '+15557654321', parts: [{ type: 'text', value }] }
+  }
+  const responses = () => seen.filter(e => e.type === 'response')
+  const question = { type: 'question_request' as const, toolUseId: 'q-1', questions: [{ question: 'Which?', options: [{ label: 'Nopa' }, { label: 'Zuni' }] }] }
+  const approval = { type: 'question_request' as const, toolUseId: 'review:tool-1:test-agent', questions: [{ question: 'Allow?' }] }
+
+  beforeEach(() => {
+    connector = createHostedConnector()
+    wireUp(connector)
+    seen = []
+    connector.onEvent(event => { seen.push(event); return Promise.resolve('accepted') as any })
+  })
+
+  it('leaves the direct chat question to the direct chat', async () => {
+    await connector.sendUserRequestCard(DM, question as any)
+
+    await receive('message.received', text(GROUP, "what's for dinner?"))
+    expect(responses()).toEqual([])
+    expect(seen.filter(e => e.type === 'input').map(e => e.externalId)).toEqual([GROUP])
+
+    await receive('message.received', text(DM, '2'))
+    expect(responses()).toEqual([{ type: 'response', externalId: DM, requestKind: 'input', requestId: 'q-1', value: { 'Which?': 'Zuni' } }])
+  })
+
+  it('lets anyone in a group answer the group question', async () => {
+    await connector.sendUserRequestCard(GROUP, question as any)
+
+    await receive('message.received', text(GROUP, 'Nopa'))
+    expect(responses()).toEqual([{ type: 'response', externalId: GROUP, requestKind: 'input', requestId: 'q-1', value: { 'Which?': 'Nopa' } }])
+  })
+
+  it('denies only the approvals of the chat a message arrives in', async () => {
+    await connector.sendUserRequestCard(DM, approval as any)
+
+    await receive('message.received', text(GROUP, 'hi'))
+    expect(responses()).toEqual([])
+
+    await receive('reaction.added', { messageId: 'card-1', reactionType: 'like', from: '+15557654321' })
+    expect(responses()).toEqual([{ type: 'response', externalId: DM, requestKind: 'review', requestId: 'tool-1', value: 'allow' }])
+  })
+
+  it('answers an approval only by a reaction on its own message', async () => {
+    await connector.sendUserRequestCard(DM, approval as any)
+
+    await receive('reaction.added', { messageId: 'some-other-message', reactionType: 'like', from: '+15557654321' })
+    expect(responses()).toEqual([])
+
+    await receive('reaction.added', { messageId: 'card-1', reactionType: 'like', from: '+15557654321' })
+    expect(responses()).toEqual([{ type: 'response', externalId: DM, requestKind: 'review', requestId: 'tool-1', value: 'allow' }])
+  })
+
+  it('lets the next text through once a request is settled elsewhere', async () => {
+    await connector.sendUserRequestCard(DM, approval as any)
+    await connector.sendUserRequestCard(DM, question as any)
+    await connector.deliver({ externalId: DM } as any, { type: 'request-resolved', requestId: 'tool-1', kind: 'proxy_review' } as any)
+    await connector.deliver({ externalId: DM } as any, { type: 'request-resolved', requestId: 'q-1', kind: 'question' } as any)
+
+    await receive('message.received', text(DM, 'thanks'))
+    expect(responses()).toEqual([])
+    expect(seen.filter(e => e.type === 'input').map(e => e.externalId)).toEqual([DM])
+  })
+
+  it('points to the app for an approval on a gateway that cannot identify the message', async () => {
+    connector = createConnector()
+    const ws = wireUp(connector)
+    vi.mocked(sendGatewayMessage).mockClear()
+    const card = '🔐 *Context7 — Permission Request*\nAllow querying docs via Context7?'
+    await connector.sendUserRequestCard(DM, { ...approval, questions: [{ question: card }] } as any)
+
+    expect(sendGatewayMessage).not.toHaveBeenCalled()
+    expect((connector as any).pendingApprovals.size).toBe(0)
+    expect(parseSent(ws).map(m => (m.data as any).parts[0].value)).toEqual([`${card}\n\nIt can't be approved in this chat. Open Gamut on your desktop to continue.`])
   })
 })

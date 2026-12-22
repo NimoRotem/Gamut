@@ -1948,10 +1948,18 @@ export class AgentIntegrationManager implements Service {
     event: IntegrationResponseEvent,
   ): Promise<void> {
     const { requestId: toolUseId, externalId: chatId, value: response } = event
-    if (!(await this.isAllowed(integrationId, chatId ?? ''))) return // revoked/stale keyboard, or missing identity → fail closed
+    if (!chatId || !(await this.isAllowed(integrationId, chatId))) return // revoked/stale keyboard, or missing identity → fail closed
 
     const integration = await getIntegration(integrationId)
     if (!integration) return
+
+    const actor = await agents.require(integration.agentSlug)
+    const open = await actor.inputs.get(toolUseId)
+    if (open?.scope.sessionId && open.scope.sessionId !== (await getIntegrationSession(integrationId, chatId))?.sessionId) {
+      if (event.onReviewResult) event.onReviewResult(false)
+      else await this.replyAlreadyHandled(integrationId, chatId, toolUseId)
+      return
+    }
 
     // Handle proxy review decisions (tool approval requests)
     if (event.requestKind === 'review') {
@@ -1963,7 +1971,7 @@ export class AgentIntegrationManager implements Service {
         // Bound to this integration's agent: the id rides in from a chat
         // client, and submit returns false for a review that is
         // settled, of another kind, or another agent's.
-        const reviews = (await agents.require(integration.agentSlug)).inputs.reviews
+        const reviews = actor.inputs.reviews
         // Read before submitting (the review is gone after), only to audit a
         // rule decision — never in the way of the decision itself.
         let proposal: NonNullable<Awaited<ReturnType<typeof reviews.get>>>['ruleProposal']
@@ -2003,9 +2011,7 @@ export class AgentIntegrationManager implements Service {
       await this.replyAlreadyHandled(integrationId, chatId, toolUseId)
       return
     }
-    const actor = await agents.require(integration.agentSlug)
     // A way to verify it's you (loginWaysCard): the host clicks it on the page.
-    const open = await actor.inputs.get(toolUseId)
     if (open?.kind === 'login') {
       const label = answeredWayLabel(response)
       const picked = label && open.scope.sessionId

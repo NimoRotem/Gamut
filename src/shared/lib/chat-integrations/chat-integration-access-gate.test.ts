@@ -57,6 +57,8 @@ vi.mock('@shared/lib/services/agent-service', () => ({
 }))
 
 import { agentIntegrationManager } from '../agent-integrations/agent-integration-manager'
+import { createIntegrationSession } from '../agent-integrations/store'
+import { agents } from '@shared/lib/agent-actor'
 import { registerTasks } from '@shared/lib/background-work/testing/register-tasks'
 
 beforeEach(() => registerTasks(agentIntegrationManager))
@@ -399,8 +401,37 @@ describe('chat-integration callback access gate', () => {
     expect(mockSubmitReview).not.toHaveBeenCalled()
   })
 
+  it('answers a request only from the chat whose session raised it', async () => {
+    const id = insertAccess('c1', 'pending')
+    await approveChatAccess(id, 'owner')
+    await createIntegrationSession({ integrationId: INT, externalId: 'c1', sessionId: 'session-c1' })
+    const inputs = (await agents.require('test-agent')).inputs
+    await inputs.register({ id: 'other-review', kind: 'proxy_review', scope: { sessionId: 'session-c2' }, blocking: true, payload: {} })
+    await inputs.register({ id: 'other-question', kind: 'question', scope: { sessionId: 'session-c2' }, blocking: true, payload: {} })
+    await inputs.register({ id: 'own-review', kind: 'proxy_review', scope: { sessionId: 'session-c1' }, blocking: true, payload: {} })
+    const alreadyHandled = vi.spyOn(mgr as any, 'replyAlreadyHandled')
+    const onReviewResult = vi.fn()
+
+    await mgr.handleInteractiveResponse(INT, { type: 'response', externalId: 'c1', requestId: 'other-review', requestKind: 'review', value: 'allow', onReviewResult })
+    expect(mockSubmitReview).not.toHaveBeenCalled()
+    expect(onReviewResult).toHaveBeenCalledWith(false)
+    await mgr.handleInteractiveResponse(INT, { type: 'response', externalId: 'c1', requestId: 'other-question', requestKind: 'input', value: { q: 'a' } })
+    expect(alreadyHandled).toHaveBeenCalledWith(INT, 'c1', 'other-question')
+    expect(await inputs.get('other-question')).toBeTruthy()
+
+    await mgr.handleInteractiveResponse(INT, { type: 'response', externalId: 'c1', requestId: 'own-review', requestKind: 'review', value: 'allow', onReviewResult })
+    expect(mockSubmitReview).toHaveBeenCalledWith('test-agent', 'own-review', 'allow', undefined)
+  })
+
   it('chatId undefined → fails closed (empty string is not an allowed chat)', async () => {
     // Even if there were a row for '', the gate must reject it.
+    await callback(undefined)
+
+    expect(mockSubmitReview).not.toHaveBeenCalled()
+  })
+
+  it('chatId undefined → fails closed even where every chat is allowed', async () => {
+    testSqlite.prepare('UPDATE chat_integrations SET require_approval = 0').run()
     await callback(undefined)
 
     expect(mockSubmitReview).not.toHaveBeenCalled()
