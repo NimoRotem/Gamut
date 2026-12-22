@@ -211,6 +211,7 @@ const settings = {
         { id: 'claude-opus-4-8', supportedSpeeds: ['slow', 'normal', 'fast'] },
         { id: 'claude-opus-5', supportedSpeeds: ['slow', 'normal', 'fast'] },
         { id: 'claude-opus-5-5', supportedSpeeds: ['slow', 'normal', 'fast'] },
+        { id: 'claude-opus-5-6', supportedSpeeds: ['slow', 'normal', 'fast'] },
       ],
     },
   },

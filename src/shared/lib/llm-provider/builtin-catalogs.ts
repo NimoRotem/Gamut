@@ -59,6 +59,7 @@ const FLEX_AND_PRIORITY_SPEEDS: SpeedLevel[] = ['slow', 'normal', 'fast']
 const PRIORITY_ONLY_SPEEDS: SpeedLevel[] = ['normal', 'fast']
 
 // Anthropic fast mode covers Opus 5.5 and 5, and Fable 5.2 (not 5.1 or 5).
+// Opus 5.6's fast mode is Google Cloud only (2026-12-22), not the Claude API.
 // Opus 4.7's was removed 2026-07-24; Opus 4.8's is deprecated and is removed
 // 2026-11-30, after which a fast request errors instead of falling back, so the
 // picker stopped offering it early. Must match the Platform proxy's
@@ -183,12 +184,22 @@ export const CLAUDE_BARE_CATALOG: ModelDefinition[] = [
   {
     id: 'claude-sonnet-5-5',
     label: 'Sonnet 5.5',
+    family: 'sonnet',
+    icon: ICON,
+    supportedEfforts: ALL_EFFORTS,
+    pricing: pricingFor('claude-sonnet-5-5'),
+  },
+  {
+    // Sonnet 5.6 (2026-12-21): same price as 5.5. Thinking is always on, and a
+    // request that turns it off gets a 400.
+    id: 'claude-sonnet-5-6',
+    label: 'Sonnet 5.6',
     blurb: 'Balanced speed and capability',
     family: 'sonnet',
     isLatest: true,
     icon: ICON,
     supportedEfforts: ALL_EFFORTS,
-    pricing: pricingFor('claude-sonnet-5-5'),
+    pricing: pricingFor('claude-sonnet-5-6'),
   },
   {
     id: 'claude-opus-4-6',
@@ -229,13 +240,23 @@ export const CLAUDE_BARE_CATALOG: ModelDefinition[] = [
     // is medium, one level below Opus 5's high.
     id: 'claude-opus-5-5',
     label: 'Opus 5.5',
+    family: 'opus',
+    icon: ICON,
+    supportedEfforts: ALL_EFFORTS,
+    pricing: pricingFor('claude-opus-5-5'),
+  },
+  {
+    // Opus 5.6 (2026-12-21): same price and surface as 5.5 (thinking always
+    // on, API default effort medium). No fast mode on the Claude API yet.
+    id: 'claude-opus-5-6',
+    label: 'Opus 5.6',
     blurb: 'Most capable',
     family: 'opus',
     isLatest: true,
     isDefault: true,
     icon: ICON,
     supportedEfforts: ALL_EFFORTS,
-    pricing: pricingFor('claude-opus-5-5'),
+    pricing: pricingFor('claude-opus-5-6'),
   },
   {
     id: 'claude-fable-5',
@@ -290,12 +311,20 @@ export const BEDROCK_CATALOG: ModelDefinition[] = [
   {
     id: 'us.anthropic.claude-sonnet-5',
     label: 'Sonnet 5',
+    family: 'sonnet',
+    icon: ICON,
+    supportedEfforts: STANDARD_EFFORTS,
+    pricing: pricingFor('us.anthropic.claude-sonnet-5'),
+  },
+  {
+    id: 'us.anthropic.claude-sonnet-5-6',
+    label: 'Sonnet 5.6',
     blurb: 'Balanced speed and capability',
     family: 'sonnet',
     isLatest: true,
     icon: ICON,
     supportedEfforts: STANDARD_EFFORTS,
-    pricing: pricingFor('us.anthropic.claude-sonnet-5'),
+    pricing: pricingFor('us.anthropic.claude-sonnet-5-6'),
   },
   {
     id: 'us.anthropic.claude-opus-4-6-v1',
@@ -316,13 +345,22 @@ export const BEDROCK_CATALOG: ModelDefinition[] = [
   {
     id: 'us.anthropic.claude-opus-4-8',
     label: 'Opus 4.8',
+    family: 'opus',
+    icon: ICON,
+    supportedEfforts: ALL_EFFORTS,
+    pricing: pricingFor('us.anthropic.claude-opus-4-8'),
+  },
+  {
+    // Opus 5.6 is the first Opus 5.x with a `us.` profile on Bedrock.
+    id: 'us.anthropic.claude-opus-5-6',
+    label: 'Opus 5.6',
     blurb: 'Most capable',
     family: 'opus',
     isLatest: true,
     isDefault: true,
     icon: ICON,
     supportedEfforts: ALL_EFFORTS,
-    pricing: pricingFor('us.anthropic.claude-opus-4-8'),
+    pricing: pricingFor('us.anthropic.claude-opus-5-6'),
   },
   {
     id: 'us.anthropic.claude-fable-5',

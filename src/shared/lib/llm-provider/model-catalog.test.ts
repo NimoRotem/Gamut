@@ -44,20 +44,20 @@ describe('getProviderCatalog', () => {
         .map((model) => [model.icon, model.id])
 
     expect(defaultsByIcon('anthropic')).toEqual([
-      ['anthropic', 'claude-opus-5-5'],
+      ['anthropic', 'claude-opus-5-6'],
     ])
     expect(defaultsByIcon('bedrock')).toEqual([
-      ['anthropic', 'us.anthropic.claude-opus-4-8'],
+      ['anthropic', 'us.anthropic.claude-opus-5-6'],
     ])
     expect(defaultsByIcon('openrouter')).toEqual([
-      ['anthropic', 'claude-opus-5-5'],
+      ['anthropic', 'claude-opus-5-6'],
       ['openai', 'openai/gpt-5.5'],
       ['zai', 'z-ai/glm-5.2'],
       ['xai', 'x-ai/grok-4.7'],
       ['kimi', 'moonshotai/kimi-k3'],
     ])
     expect(defaultsByIcon('platform')).toEqual([
-      ['anthropic', 'claude-opus-5-5'],
+      ['anthropic', 'claude-opus-5-6'],
       ['openai', 'gpt-6.2-sol'],
       ['xai', 'grok-4.7'],
       ['gemini', 'gemini-4-carbon'],
@@ -86,23 +86,41 @@ describe('getProviderCatalog', () => {
     const catalog = getProviderCatalog('anthropic')
     const opusLatest = catalog.filter((m) => m.family === 'opus' && m.isLatest)
     expect(opusLatest).toHaveLength(1)
-    expect(opusLatest[0].id).toBe('claude-opus-5-5')
+    expect(opusLatest[0].id).toBe('claude-opus-5-6')
   })
 
-  it('keeps Opus 5 selectable but demoted once Opus 5.5 takes the family alias', async () => {
+  it('keeps Opus 5.5 and 5 selectable but demoted once Opus 5.6 takes the family alias', async () => {
     for (const providerId of ['anthropic', 'openrouter', 'platform'] as const) {
       const catalog = getProviderCatalog(providerId)
-      const opus5 = catalog.find((m) => m.id === 'claude-opus-5')!
-      expect(opus5).toMatchObject({ family: 'opus', label: 'Opus 5' })
-      expect(opus5.isLatest).toBeFalsy()
-      expect(opus5.isDefault).toBeFalsy()
-      expect(catalog.find((m) => m.id === 'claude-opus-5-5')).toMatchObject({
+      for (const [id, label] of [['claude-opus-5', 'Opus 5'], ['claude-opus-5-5', 'Opus 5.5']]) {
+        const older = catalog.find((m) => m.id === id)!
+        expect(older).toMatchObject({ family: 'opus', label })
+        expect(older.isLatest).toBeFalsy()
+        expect(older.isDefault).toBeFalsy()
+      }
+      const opus56 = catalog.find((m) => m.id === 'claude-opus-5-6')!
+      expect(opus56).toMatchObject({
         family: 'opus',
-        label: 'Opus 5.5',
+        label: 'Opus 5.6',
         isLatest: true,
         isDefault: true,
-        pricing: { inputPerMtok: 4, outputPerMtok: 20, speedMultipliers: { fast: 2 } },
+        pricing: { inputPerMtok: 4, outputPerMtok: 20, cacheReadPerMtok: 0.2 },
       })
+      expect(opus56.pricing?.speedMultipliers).toBeUndefined()
+    }
+  })
+
+  it('resolves the sonnet alias to Sonnet 5.6 and keeps Sonnet 5.5 selectable', async () => {
+    for (const providerId of ['anthropic', 'openrouter', 'platform'] as const) {
+      const catalog = getProviderCatalog(providerId)
+      expect(catalog.find((m) => m.id === 'claude-sonnet-5-5')!.isLatest).toBeFalsy()
+      expect(catalog.find((m) => m.id === 'claude-sonnet-5-6')).toMatchObject({
+        family: 'sonnet',
+        label: 'Sonnet 5.6',
+        isLatest: true,
+        pricing: { inputPerMtok: 2, outputPerMtok: 10, cacheReadPerMtok: 0.1 },
+      })
+      expect(await resolveModelForProvider('sonnet', providerId, 'agent')).toBe('claude-sonnet-5-6')
     }
   })
 
@@ -126,8 +144,8 @@ describe('getProviderCatalog', () => {
       expect(catalog.find((m) => m.id === id)!.supportedSpeeds).toEqual(['normal', 'fast'])
     }
     // Retired fast modes: 4.7's on 2026-07-24, 4.8's on 2026-11-30. Fable 5.1
-    // and 5 never had one.
-    for (const id of ['claude-opus-4-7', 'claude-opus-4-8', 'claude-fable-5', 'claude-fable-5-1']) {
+    // and 5 never had one. Opus 5.6's is Google Cloud only.
+    for (const id of ['claude-opus-4-7', 'claude-opus-4-8', 'claude-opus-5-6', 'claude-fable-5', 'claude-fable-5-1']) {
       expect(catalog.find((m) => m.id === id)!.supportedSpeeds).toBeUndefined()
     }
   })
@@ -139,11 +157,13 @@ describe('getProviderCatalog', () => {
     ['claude-sonnet-4-6', ['low', 'medium', 'high', 'max']],
     ['claude-sonnet-5', ['low', 'medium', 'high', 'xhigh', 'max']],
     ['claude-sonnet-5-5', ['low', 'medium', 'high', 'xhigh', 'max']],
+    ['claude-sonnet-5-6', ['low', 'medium', 'high', 'xhigh', 'max']],
     ['claude-opus-4-6', ['low', 'medium', 'high', 'max']],
     ['claude-opus-4-7', ['low', 'medium', 'high', 'xhigh', 'max']],
     ['claude-opus-4-8', ['low', 'medium', 'high', 'xhigh', 'max']],
     ['claude-opus-5', ['low', 'medium', 'high', 'xhigh', 'max']],
     ['claude-opus-5-5', ['low', 'medium', 'high', 'xhigh', 'max']],
+    ['claude-opus-5-6', ['low', 'medium', 'high', 'xhigh', 'max']],
     ['claude-fable-5-1', ['low', 'medium', 'high', 'xhigh', 'max']],
     ['claude-fable-5-2', ['low', 'medium', 'high', 'xhigh', 'max']],
   ])('anthropic %s accepts efforts %j', (id, efforts) => {
@@ -811,8 +831,8 @@ describe('resolveModelForProvider', () => {
   })
 
   it('resolves a bare family alias to that family latest id', async () => {
-    expect(await resolveModelForProvider('opus', 'anthropic', 'agent')).toBe('claude-opus-5-5')
-    expect(await resolveModelForProvider('sonnet', 'anthropic', 'agent')).toBe('claude-sonnet-5-5')
+    expect(await resolveModelForProvider('opus', 'anthropic', 'agent')).toBe('claude-opus-5-6')
+    expect(await resolveModelForProvider('sonnet', 'anthropic', 'agent')).toBe('claude-sonnet-5-6')
   })
 
   it('keeps an explicit Opus 5 pin on Opus 5 after 5.5 becomes latest', async () => {
@@ -828,7 +848,7 @@ describe('resolveModelForProvider', () => {
 
   it('falls back to the provider default (alias-resolved) for an unknown family-less alias', async () => {
     // Anthropic agent default is 'opus' → resolves to its latest concrete id.
-    expect(await resolveModelForProvider('mystery', 'anthropic', 'agent')).toBe('claude-opus-5-5')
+    expect(await resolveModelForProvider('mystery', 'anthropic', 'agent')).toBe('claude-opus-5-6')
     // Summarizer default 'haiku' → latest haiku.
     expect(await resolveModelForProvider('mystery', 'anthropic', 'summarizer')).toBe('claude-haiku-5-5')
   })
@@ -877,16 +897,16 @@ describe('resolveModelForProvider', () => {
   })
 
   it('resolves the SAME bare alias to each provider concrete id (cross-provider portability)', async () => {
-    expect(await resolveModelForProvider('opus', 'anthropic', 'agent')).toBe('claude-opus-5-5')
-    // Bedrock's opus family stays on 4.8 until AWS publishes an Opus 5 region id.
-    expect(await resolveModelForProvider('opus', 'bedrock', 'agent')).toBe('us.anthropic.claude-opus-4-8')
+    expect(await resolveModelForProvider('opus', 'anthropic', 'agent')).toBe('claude-opus-5-6')
+    expect(await resolveModelForProvider('opus', 'bedrock', 'agent')).toBe('us.anthropic.claude-opus-5-6')
+    expect(await resolveModelForProvider('sonnet', 'bedrock', 'agent')).toBe('us.anthropic.claude-sonnet-5-6')
   })
 
   it('falls back to the Bedrock default (concrete region id) for an Anthropic-only pin', async () => {
     // An Anthropic pin that does not exist in Bedrock's catalog AND has no
     // version segment would hit the default; but a versioned unknown passes
     // through. Use a bare unknown alias to exercise the default path.
-    expect(await resolveModelForProvider('unknown-alias', 'bedrock', 'agent')).toBe('us.anthropic.claude-sonnet-5')
+    expect(await resolveModelForProvider('unknown-alias', 'bedrock', 'agent')).toBe('us.anthropic.claude-sonnet-5-6')
   })
 
   it('resolves custom model ids and custom latest aliases through the effective catalog', async () => {
@@ -957,7 +977,7 @@ describe('resolveModelForProvider', () => {
 describe('resolveActiveProviderModel', () => {
   it('resolves against the active provider from settings', async () => {
     settingsMock.mockReturnValue({ llmProvider: 'bedrock' })
-    expect(await resolveActiveProviderModel('opus', 'agent')).toBe('us.anthropic.claude-opus-4-8')
+    expect(await resolveActiveProviderModel('opus', 'agent')).toBe('us.anthropic.claude-opus-5-6')
   })
 })
 

@@ -108,6 +108,25 @@ describe('pricingFor', () => {
     })
   })
 
+  it('prices Opus 5.6 and Sonnet 5.6 like 5.5, with no fast-mode multiplier', () => {
+    expect(pricingFor('claude-opus-5-6')).toEqual({
+      inputPerMtok: 4,
+      outputPerMtok: 20,
+      cacheCreationPerMtok: 5,
+      cacheCreation1hPerMtok: 8,
+      cacheReadPerMtok: 0.2,
+    })
+    expect(pricingFor('claude-sonnet-5-6')).toEqual({
+      inputPerMtok: 2,
+      outputPerMtok: 10,
+      cacheCreationPerMtok: 2.5,
+      cacheCreation1hPerMtok: 4,
+      cacheReadPerMtok: 0.1,
+    })
+    expect(pricingFor('us.anthropic.claude-opus-5-6')).toEqual(pricingFor('claude-opus-5-6'))
+    expect(pricingFor('us.anthropic.claude-sonnet-5-6')).toEqual(pricingFor('claude-sonnet-5-6'))
+  })
+
   it('charges Sonnet 5.5 cache reads at $0.10 from 2026-10-07 and $0.20 before', () => {
     const card = { inputPerMtok: 2, outputPerMtok: 10, cacheCreationPerMtok: 2.5, cacheCreation1hPerMtok: 4 }
     expect(pricingFor('claude-sonnet-5-5')).toEqual({ ...card, cacheReadPerMtok: 0.1 })
