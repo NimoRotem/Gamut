@@ -13,7 +13,7 @@
  * imessage-webhooks.ts and imessage-gateway-client.ts.
  */
 
-import type { AgentIntegrationRecord, IntegrationInputContext, IntegrationInputEvent, IntegrationInputResult, IntegrationSessionContext, IntegrationTool, PreparedIntegrationInput } from '../agent-integrations/types'
+import type { AgentIntegrationRecord, IntegrationInputContext, IntegrationInputEvent, IntegrationInputResult, IntegrationOutput, IntegrationSessionContext, IntegrationTool, PreparedIntegrationInput } from '../agent-integrations/types'
 import type { IntegrationRelayAttachment, IntegrationRelayHost } from '../agent-integrations/transport'
 import { relayAcceptResult } from '../agent-integrations/relay-transport'
 import { IntegrationSetupError } from '../agent-integrations/setup-types'
@@ -112,11 +112,12 @@ const APPROVAL_DENY_REACTIONS = new Set(['dislike'])
 
 interface PendingApproval {
   toolUseId: string
-  sentMessageId: string
+  chatId: string
 }
 
 interface PendingQuestion {
   toolUseId: string
+  chatId: string | undefined
   questions: Array<{
     question: string
     options: Array<{ label: string; value?: string }>
@@ -167,9 +168,7 @@ export class IMessageConnector extends ChatAgentIntegration {
       appUrl: await resolveAgentWebUrl(displaySlug(agent.name, integration.agentSlug)) })
     const filename = `${sanitizeUploadFilename(name)}.vcf`
     const caption = "Save me as a contact so I'm not just a number. Text me anytime."
-    // The HTTP response identifies this exact send. A socket event may be a replay
-    // or confirmation of a different message, so it cannot establish the default chat.
-    const confirmsDestination = this.mode === 'webhooks' || this.config.gatewayUrl.replace(/\/+$/, '') === IMESSAGE_GATEWAY_URL
+    const confirmsDestination = this.confirmsSends()
     let sent: GatewaySentMessage | undefined
     try {
       if (confirmsDestination) {
@@ -187,6 +186,14 @@ export class IMessageConnector extends ChatAgentIntegration {
     if (sent?.chatId) await saveIMessageSetupDestination(integration.id, this.config, sent.chatId)
   }
 
+  /**
+   * Whether a send can go over HTTP, whose response identifies this exact
+   * message. A socket event may be a replay or confirmation of a different one.
+   */
+  private confirmsSends(): boolean {
+    return this.mode === 'webhooks' || this.config.gatewayUrl.replace(/\/+$/, '') === IMESSAGE_GATEWAY_URL
+  }
+
   override getTools(context: IntegrationSessionContext): readonly IntegrationTool[] {
     return [...super.getTools(context), {
       name: 'default_destination',
@@ -199,6 +206,14 @@ export class IMessageConnector extends ChatAgentIntegration {
   override outboundSessionPrompt(context: IntegrationSessionContext): string {
     const direct = getIMessageSetupDestination(context.integration, this.config) === context.externalId
     return iMessageSessionPrompt(direct ? 'dm' : 'unconfirmed')
+  }
+
+  override async deliver(context: IntegrationSessionContext, output: IntegrationOutput): Promise<void> {
+    if (output.type !== 'request-resolved') return super.deliver(context, output)
+    this.pendingQuestions.delete(output.requestId)
+    for (const [key, approval] of this.pendingApprovals) {
+      if (approval.toolUseId.split(':')[1] === output.requestId) this.pendingApprovals.delete(key)
+    }
   }
 
   override async prepareInput(event: IntegrationInputEvent, context: IntegrationInputContext): Promise<PreparedIntegrationInput> {
@@ -244,11 +259,8 @@ export class IMessageConnector extends ChatAgentIntegration {
   private pendingApprovals: Map<string, PendingApproval> = new Map()
   private pendingQuestions: Map<string, PendingQuestion> = new Map()
 
-  // Track message.sent confirmations for upload flow
-  private sentMessageResolvers: Map<string, (messageId: string) => void> = new Map()
   private uploadResolvers: Map<string, (data: GatewayUpload) => void> = new Map()
   private nextUploadId = 0
-  private nextApprovalId = 0
 
   /** Bumped by each connect and disconnect; relayed events from an older connection are retried. */
   private generation = 0
@@ -432,7 +444,6 @@ export class IMessageConnector extends ChatAgentIntegration {
 
     this.pendingApprovals.clear()
     this.pendingQuestions.clear()
-    this.sentMessageResolvers.clear()
     this.uploadResolvers.clear()
 
     if (this.ws) {
@@ -585,7 +596,9 @@ export class IMessageConnector extends ChatAgentIntegration {
       case 'question_request': {
         // Handle proxy review requests (approval cards)
         if (event.toolUseId.startsWith('review:')) {
-          return this.sendApprovalCard(event, targetChatId)
+          return this.confirmsSends()
+            ? this.sendApprovalCard(event, targetChatId)
+            : this.sendTextAndReturn(describeUnsupportedRequest(event, appLink), targetChatId)
         }
         return this.sendQuestionCard(event, targetChatId)
       }
@@ -615,17 +628,11 @@ export class IMessageConnector extends ChatAgentIntegration {
     const displayText = questions?.[0]?.question || 'Allow this action?'
     const text = `${displayText}\n\nReact with 👍 to allow, 👎 to deny.`
 
-    // Over HTTP the gateway answers with the message's id, which reactions to
-    // it carry. Over the socket it isn't known yet; message.sent fills it in.
-    const sentId = await this.postMessage(targetChatId, [{ type: 'text', value: text }])
-    const messageId = sentId ?? `approval-${this.nextApprovalId++}`
+    const sent = await sendGatewayMessage(this.config, { chatId: targetChatId, parts: [{ type: 'text', value: text }] })
+    const chatId = sent.chatId ?? targetChatId
+    if (sent.messageId && chatId) this.pendingApprovals.set(sent.messageId, { toolUseId: event.toolUseId, chatId })
 
-    this.pendingApprovals.set(messageId, {
-      toolUseId: event.toolUseId,
-      sentMessageId: messageId,
-    })
-
-    return messageId
+    return sent.messageId ?? `approval-${Date.now()}`
   }
 
   private async sendQuestionCard(event: UserRequestEvent, targetChatId?: string): Promise<string> {
@@ -658,6 +665,7 @@ export class IMessageConnector extends ChatAgentIntegration {
     // Pending before it's sent, so a quick answer can't arrive ahead of it.
     this.pendingQuestions.set(event.toolUseId, {
       toolUseId: event.toolUseId,
+      chatId: targetChatId,
       questions: questions.map(q => ({
         question: q.question,
         options: q.options || [],
@@ -736,13 +744,7 @@ export class IMessageConnector extends ChatAgentIntegration {
         return this.handleMessageReceived(frame.data)
 
       case 'reaction.added':
-        return this.handleReactionAdded(frame.data, source) ? 'accepted' : 'ignored'
-
-      case 'message.sent':
-        // Matched to sends by order, which only the socket keeps. Over HTTP
-        // each send already returned its id.
-        if (source === 'socket') this.handleMessageSent(frame.data)
-        return 'ignored'
+        return this.handleReactionAdded(frame.data) ? 'accepted' : 'ignored'
 
       case 'message.failed':
         console.error('[IMessageConnector] Message delivery failed:', frame.data)
@@ -752,7 +754,7 @@ export class IMessageConnector extends ChatAgentIntegration {
         if (source === 'socket') this.emitTypingHint(this.config.phoneNumber)
         return 'ignored'
 
-      // Ignored events: message.delivered, message.read, typing.stopped, message.edited, reaction.removed
+      // Ignored events: message.sent, message.delivered, message.read, typing.stopped, message.edited, reaction.removed
       default:
         return 'ignored'
     }
@@ -791,19 +793,17 @@ export class IMessageConnector extends ChatAgentIntegration {
       }
     }
 
-    // Check if there's a pending question — resolve it with this message
-    if (this.pendingQuestions.size > 0) {
+    // A question asked in this chat — resolve it with this message
+    const question = [...this.pendingQuestions.values()].find(pending => pending.chatId === chatId)
+    if (question) {
       this.markRead(chatId)
-      this.resolveNextQuestion(text)
+      this.resolveQuestion(question, text)
       // Don't emit as a regular message — it's an answer to a question
       return 'accepted'
     }
 
-    // Check if there are pending approvals — deny them all and forward message
-    if (this.pendingApprovals.size > 0) {
-      this.denyAllPendingApprovals()
-      // Fall through to emit the message normally
-    }
+    // A new message denies this chat's pending approvals, then goes through normally
+    this.denyPendingApprovals(chatId)
 
     return this.emitMessage({
       externalMessageId: messageId,
@@ -818,56 +818,17 @@ export class IMessageConnector extends ChatAgentIntegration {
   }
 
   /** Returns whether the reaction answered an approval. */
-  private handleReactionAdded(data: any, source: EventSource = 'socket'): boolean {
+  private handleReactionAdded(data: any): boolean {
     if (!data) return false
     const reactionType = data.reactionType as string
-
-    // Check if this reaction is on a pending approval message
-    for (const [key, approval] of this.pendingApprovals) {
-      // Through webhooks, approvals carry their message's real id (the HTTP
-      // send returns it), and only a reaction on that message answers one: a
-      // relayed reaction can predate a restart, when other approvals were pending.
-      if (source === 'relay' && approval.sentMessageId !== data.messageId) continue
-      // Over the socket, match any pending approval (we can't perfectly match
-      // messageId since we use synthetic IDs, but the gateway will have the real one)
-      if (APPROVAL_ALLOW_REACTIONS.has(reactionType)) {
-        this.emitInteractiveResponse(approval.toolUseId, {
-          question: '_approval',
-          answer: '✅ Allow',
-        })
-        this.pendingApprovals.delete(key)
-        return true
-      }
-      if (APPROVAL_DENY_REACTIONS.has(reactionType)) {
-        this.emitInteractiveResponse(approval.toolUseId, {
-          question: '_approval',
-          answer: '❌ Deny',
-        })
-        this.pendingApprovals.delete(key)
-        return true
-      }
-    }
-    return false
-  }
-
-  private handleMessageSent(data: any): void {
-    if (!data) return
     const messageId = data.messageId as string
-    // Resolve any pending send confirmations
-    for (const [key, resolver] of this.sentMessageResolvers) {
-      resolver(messageId)
-      this.sentMessageResolvers.delete(key)
-      break
-    }
-
-    // Update pending approval IDs with real message IDs
-    for (const [syntheticId, approval] of this.pendingApprovals) {
-      if (syntheticId.startsWith('approval-')) {
-        this.pendingApprovals.delete(syntheticId)
-        this.pendingApprovals.set(messageId, { ...approval, sentMessageId: messageId })
-        break
-      }
-    }
+    const approval = this.pendingApprovals.get(messageId)
+    if (!approval) return false
+    const answer = APPROVAL_ALLOW_REACTIONS.has(reactionType) ? '✅ Allow' : APPROVAL_DENY_REACTIONS.has(reactionType) ? '❌ Deny' : null
+    if (!answer) return false
+    this.emitInteractiveResponse(approval.toolUseId, { question: '_approval', answer }, approval.chatId)
+    this.pendingApprovals.delete(messageId)
+    return true
   }
 
   private handleUploadResponse(data: any): void {
@@ -882,8 +843,8 @@ export class IMessageConnector extends ChatAgentIntegration {
 
   // ── Question resolution ──────────────────────────────────────────────
 
-  private resolveNextQuestion(userText: string): void {
-    const [toolUseId, pending] = this.pendingQuestions.entries().next().value as [string, PendingQuestion]
+  private resolveQuestion(pending: PendingQuestion, userText: string): void {
+    const { toolUseId, chatId } = pending
 
     // iMessage is linear — resolve the first question only.
     // Multi-question cards were already rendered as a single numbered list,
@@ -908,7 +869,7 @@ export class IMessageConnector extends ChatAgentIntegration {
       this.emitInteractiveResponse(toolUseId, {
         question: q.question,
         answer,
-      })
+      }, chatId)
     } else {
       const answers: Record<string, string> = {}
       for (const pq of pending.questions) {
@@ -918,18 +879,19 @@ export class IMessageConnector extends ChatAgentIntegration {
         question: '_all',
         answer: '_all',
         answers,
-      })
+      }, chatId)
     }
 
     this.pendingQuestions.delete(toolUseId)
   }
 
-  private denyAllPendingApprovals(): void {
+  private denyPendingApprovals(chatId: string): void {
     for (const [key, approval] of this.pendingApprovals) {
+      if (approval.chatId !== chatId) continue
       this.emitInteractiveResponse(approval.toolUseId, {
         question: '_approval',
         answer: '❌ Deny',
-      })
+      }, chatId)
       this.pendingApprovals.delete(key)
     }
   }
