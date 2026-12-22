@@ -104,7 +104,14 @@ async function openZipReader(open: (callback: ZipOpenCallback) => void): Promise
           chunks.push(chunk)
         })
         readStream.on('end', () => { if (!settled) resolve(Buffer.concat(chunks)) })
-        readStream.on('error', (err) => { if (!settled) { settled = true; reject(err) } })
+        readStream.on('error', (err) => {
+          if (settled) return
+          settled = true
+          // yauzl forwards decoder errors without necessarily destroying the
+          // entry stream. Release its underlying file reference on this path.
+          readStream.destroy()
+          reject(err)
+        })
       })
     },
 
@@ -116,7 +123,14 @@ async function openZipReader(open: (callback: ZipOpenCallback) => void): Promise
       }
 
       const readStream = await openReadStream(zipFile, rawEntry)
-      if (maxBytes === undefined) return readStream
+      if (maxBytes === undefined) {
+        // Stored entries in yauzl 3.3.0 use a custom destroy() that does not
+        // close like a Node stream. Give iterators the same pipeline cleanup
+        // as limited reads until https://github.com/thejoshwolfe/yauzl/issues/180 is fixed.
+        const stream = new PassThrough()
+        pipeline(readStream, stream, () => {})
+        return stream
+      }
 
       let totalBytes = 0
       const limited = new Transform({
