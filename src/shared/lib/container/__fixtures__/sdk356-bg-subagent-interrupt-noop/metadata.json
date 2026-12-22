@@ -1,0 +1,40 @@
+{
+  "sessionId": "602cce00-2d3f-42e5-89c6-5c7ecee34ea2",
+  "agentSlug": "probe",
+  "sdkVersion": "0.3.356",
+  "cliVersion": "2.1.356",
+  "capturedAt": "2026-12-22",
+  "model": "claude-haiku-4-5-20251001",
+  "startActive": true,
+  "subagents": [
+    {
+      "parentToolId": "toolu_01PXC4EJNnMEwG7tNrN5F9Hv",
+      "taskId": "a0b5993d19fe53695",
+      "agentId": "a0b5993d19fe53695",
+      "subagentType": "general-purpose",
+      "description": "bg probe"
+    }
+  ],
+  "source": "capture-fixtures.mjs (.claude/skills/update-claude-deps): direct Agent SDK query() with streaming input, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1, includePartialMessages, perTaskStopAffordance; host capture wrapper (t = ms since start, message.content = SDK frame)",
+  "description": "Real capture (SDK 0.3.356 / CLI 2.1.356). As bg-subagent-no-idle, but the host calls query.interrupt() 1.5s after the lead turn result, while only the background subagent is live (a Stop pressed with no foreground turn).",
+  "backgroundTasks": [
+    {
+      "taskId": "a0b5993d19fe53695",
+      "taskType": "local_agent",
+      "startedT": 2644,
+      "prematureIdleT": null,
+      "realCompletionT": 13738
+    },
+    {
+      "taskId": "bzdh6l00r",
+      "taskType": "local_bash",
+      "startedT": 7717,
+      "prematureIdleT": null,
+      "realCompletionT": 12728,
+      "parentTaskId": "a0b5993d19fe53695"
+    }
+  ],
+  "interruptT": 4793,
+  "settledT": 15866,
+  "totalEntries": 88
+}

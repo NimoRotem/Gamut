@@ -10,12 +10,12 @@ Review the current versions of Claude-related packages and create an upgrade pla
 
 1. **Find current versions** by reading these files:
    - `agent-container/package.json` — find `@anthropic-ai/claude-agent-sdk` and `@anthropic-ai/sdk` versions. The agent SDK version IS the CLI version (the CLI ships inside it as native-binary optional deps; SDK 0.3.x ↔ CLI 2.1.x by patch number)
-   - `package.json` (root) — find `@anthropic-ai/sdk` version
+   - `package.json` (root) — find `@anthropic-ai/sdk` and `@anthropic-ai/bedrock-sdk` versions
 
 2. **Check latest versions** by searching the web for:
    - Latest `@anthropic-ai/claude-code` version on npm / GitHub releases
    - Latest `@anthropic-ai/claude-agent-sdk` version on npm
-   - Latest `@anthropic-ai/sdk` version on npm
+   - Latest `@anthropic-ai/sdk` and `@anthropic-ai/bedrock-sdk` versions on npm
    - Changelogs / release notes for each
 
 3. **Analyze the diff** between current and latest:
@@ -40,7 +40,8 @@ Review the current versions of Claude-related packages and create an upgrade pla
 ## Key files to update when upgrading
 
 - `agent-container/package.json` — `@anthropic-ai/claude-agent-sdk` (which carries the CLI binary — no separate Dockerfile pin) and `@anthropic-ai/sdk`
-- `package.json` (root) — `@anthropic-ai/sdk`
+- `package.json` (root) — `@anthropic-ai/sdk` and `@anthropic-ai/bedrock-sdk` (which depends on it, so move them together)
+- Both lockfiles — install with the npm version CI uses (`npx -y npm@<version> install …`). An older npm rewrites the lockfile without its `libc` fields. `.npmrc` holds back releases younger than 7 days; if the user accepts a newer Claude package, `--min-release-age=0` lifts that for *every* package in the install, so read the lockfile diff afterwards and put any other fresh package back to a version outside the window
 - `src/api/llm-sdk-bundle.ts` — **Regenerate after upgrading `@anthropic-ai/sdk`**. This is a pre-built browser bundle of the SDK served to dashboard iframes. Regenerate with:
   ```bash
   npx esbuild node_modules/@anthropic-ai/sdk/index.mjs --bundle --minify --format=iife --global-name=__AnthropicSDK_ns --platform=browser --external:'node:*' > /tmp/sdk-bundle.js
@@ -64,6 +65,7 @@ Review the current versions of Claude-related packages and create an upgrade pla
    RUN_SESSION_GC_E2E=1 ANTHROPIC_API_KEY=... npx vitest run src/session-gc-durability.e2e.test.ts
    RUN_SESSION_GC_E2E=1 ANTHROPIC_API_KEY=... npx vitest run src/session-gc-background-stop.e2e.test.ts
    ```
+   - A key for the Gamut platform works too: set `ANTHROPIC_BASE_URL` to its proxy next to `ANTHROPIC_API_KEY`. The shell of a Claude session may already have an `ANTHROPIC_BASE_URL` of its own; do not inherit it.
    - Run the three files **separately**, never in one vitest invocation: the pgrep zero-process assertions in each see the other worker's CLI subprocesses.
    - Run them in an environment without a parent Claude session's variables. A shell opened by Claude Code or the desktop app carries `CLAUDE_CODE_*` variables (entrypoint, simple mode, tool-use summaries, a messaging socket, the account's email) that reach the CLI under test through `...process.env` and change what it does; production containers have none. Prefix each command with `env -i HOME="$HOME" PATH="$PATH" USER="$USER" TMPDIR="$TMPDIR" ANTHROPIC_API_KEY=...` (`capture-fixtures.mjs` strips them itself).
    - Costs real API tokens (~$0.08, ~2.5 min total on haiku).
@@ -82,12 +84,15 @@ Review the current versions of Claude-related packages and create an upgrade pla
    ```bash
    node .claude/skills/update-claude-deps/extract-bundled.mjs
    ```
+   It runs the installed CLI headless against a scripted API on localhost (`stub-api.mjs`; no API key, no cost) and reads the text the CLI sends or saves. It does not parse the binary: the CLI no longer carries readable JS (seen in 2.1.356), so grepping it finds nothing and proves nothing.
    - exit 0 → no drift, nothing to do;
-   - exit 1 → it prints a unified diff per drifted entry against what is embedded in the new binary. Read the diff (prompt wording, vote thresholds, fetch budgets, schema changes, new script-API guidance), then adopt it with `--write` unless a change is clearly wrong for us — each file must stay identical to upstream apart from the entry's `patches` in the extractor's `VENDORED` table (mechanical one-line substitutions such as the `gamut:` workflow prefix), so any bigger local edit means forking under a new name instead;
-   - a drift hunk that REMOVES guidance deserves suspicion before `--write`: the prompt text is a template whose conditions call gates and env getters, which the extractor stubs as unset (`() => undefined`). A condition that tests a getter some other way can flip into the wrong branch — grep the body chunk for the hunk's text to see whether it sits inside a `${…?…:…}` and pin that identifier under `constants` if so;
-   - exit 2 → the extractor could not find or parse a chunk, could not resolve an identifier the prompt text interpolates (pin it under that entry's `constants`), or a patch no longer matches upstream. Fix the extractor (its header comment explains the expected shapes) rather than shipping blind.
-   While there, list what the new CLI bundles (for workflows, the first `var x="<name>"` of each chunk that ends in `export{… as initBundledWorkflows}` — one chunk per workflow since 2.1.330, one chunk for all before (`grep -a -o 'var i="[a-z-]*",e=i,' <binary>` there); the `skills` array in a headless run's `system:init` message for skills) and decide whether anything new is worth vendoring the same way — `disableBundledSkills` hides all of it, so a useful addition is invisible until someone looks. The reverse leak happens too: a *built-in* skill is not "bundled" and survives the flag (2.1.296's `plugin-authoring`), so check the superagent-axis `messages.md` skill list from the `claude-prompt-drift` capture for anything not ours (`gamut:*` or agent-created) and switch it off in `claude-code.ts` `settings.skillOverrides`.
+   - exit 1 → it prints a unified diff per drifted entry. Read the diff (prompt wording, vote thresholds, fetch budgets, schema changes, new script-API guidance), then adopt it with `--write` unless a change is clearly wrong for us — each file must stay identical to upstream apart from the entry's `patches` in the extractor's `VENDORED` table (mechanical one-line substitutions such as the `gamut:` workflow prefix), so any bigger local edit means forking under a new name instead;
+   - exit 2 → it could not get an entry out of the CLI (renamed or removed upstream, or the CLI changed how it lists skills or saves workflow scripts), or a patch no longer matches upstream. Fix the extractor rather than shipping blind. To tell a broken extractor from a real change, run it on the previous release with `--binary <path>`: the vendored files must show no drift there.
+   While there, run it with `--list` on the new CLI and on the previous one (`--binary`) and decide whether anything new is worth vendoring the same way — `disableBundledSkills` hides all of it, so a useful addition is invisible until someone looks. The reverse leak happens too: a *built-in* skill is not "bundled" and survives the flag (2.1.296's `plugin-authoring`), so check the superagent-axis `messages.md` skill list from the `claude-prompt-drift` capture for anything not ours (`gamut:*` or agent-created) and switch it off in `claude-code.ts` `settings.skillOverrides`.
 
+6. **Startup and memory in the image.** Build it (the `claude-prompt-drift` capture leaves it tagged `superagent-container:drift-check`; tag the old and the new one before the next capture replaces it) and start it on each runtime at hand — Docker or OrbStack, and the app's Lima VM: `claude --version`, then the server's `/health`. A release can refuse to start under a guest's `vm.overcommit_memory`, `ulimit -d` or CPU emulation. The Lima VM belongs to the installed app: load the image and run your own container in it, never stop or restart it, and remove the container and image afterwards. Then run `load-subagents.mjs` (usage in its header) on the old and the new image at the default 4 GB, with `--mb 0` and `--mb 150`, whenever the changelog mentions subagents, concurrency or memory. The CLI's own limit on concurrent subagents was 20 up to 2.1.336 and is 32 or 64 by available memory in 2.1.356; we do not pin it. `oomKills` above 0 means that subagents' commands were killed; `cliExitedEarly` other than `null` means that the session itself died.
+
+7. **The models we offer.** An older CLI treats a model it does not know as a generic one (2.1.336 gave Opus 5.6 a 32k output limit instead of 128k, and `high` as its default effort instead of `medium`), so a model launch usually needs a bump as well. Capture the prompt for the newest Opus and Sonnet too, each into its own `--snapshots-dir`: a second model in the same directory replaces the first. The preset text differs by model.
 ## Important notes
 
 - The Claude Code CLI ships inside `@anthropic-ai/claude-agent-sdk` as per-platform native-binary optional dependencies (`claude-agent-sdk-<os>-<arch>`); the Dockerfile symlinks the bundled binary onto PATH. There is no separate install.sh/npm CLI install to pin — bumping the SDK version bumps the CLI.

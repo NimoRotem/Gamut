@@ -1,0 +1,46 @@
+{
+  "sessionId": "232c824b-3f1d-476b-9a87-1bc07cea1c03",
+  "agentSlug": "probe",
+  "sdkVersion": "0.3.356",
+  "cliVersion": "2.1.356",
+  "capturedAt": "2026-12-22",
+  "model": "claude-haiku-4-5-20251001",
+  "startActive": true,
+  "subagents": [
+    {
+      "parentToolId": "toolu_014Etwf7iRghaXdTMW8rxVbU",
+      "taskId": "aaed71278a61bbbde",
+      "agentId": "aaed71278a61bbbde",
+      "subagentType": "general-purpose",
+      "description": "bg probe"
+    }
+  ],
+  "source": "capture-fixtures.mjs (.claude/skills/update-claude-deps): direct Agent SDK query() with streaming input, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1, includePartialMessages, perTaskStopAffordance; host capture wrapper (t = ms since start, message.content = SDK frame)",
+  "description": "Real capture (SDK 0.3.356 / CLI 2.1.356). A background subagent starts its OWN background Bash (`sleep 10`) and ends its turn without waiting, so the subagent reports completed while work it launched is still live. Probes parent_task_id and whether nested tasks appear in the lead snapshot.",
+  "backgroundTasks": [
+    {
+      "taskId": "aaed71278a61bbbde",
+      "taskType": "local_agent",
+      "startedT": 2999,
+      "prematureIdleT": null,
+      "realCompletionT": 5830
+    },
+    {
+      "taskId": "bvy0jlvb6",
+      "taskType": "local_bash",
+      "startedT": 5269,
+      "prematureIdleT": 7884,
+      "realCompletionT": 15293,
+      "parentTaskId": "aaed71278a61bbbde"
+    },
+    {
+      "taskId": "aaed71278a61bbbde",
+      "taskType": "local_agent",
+      "startedT": 15299,
+      "prematureIdleT": null,
+      "realCompletionT": 18025
+    }
+  ],
+  "settledT": 20456,
+  "totalEntries": 127
+}
