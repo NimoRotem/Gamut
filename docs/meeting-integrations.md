@@ -81,7 +81,7 @@ The camera shows the agent's orb, the agent's own speech as a two-line rolling s
 
 - Set `HOST_PUBLIC_URL` to the public https address of the app. The tunnel must pass server-sent events through unbuffered, because the participant page reads agent replies from the session stream. Tailscale Funnel (`tailscale funnel --bg --https=443 <port>`) and ngrok do. Cloudflare quick tunnels (`cloudflared tunnel --url`) buffer the stream indefinitely: the bot joins and hears you, but never receives the agent's answer.
 - Connect the platform (or set `RECALL_API_KEY`, optionally `RECALL_REGION`, for a self-hosted Recall account).
-- Voice must be configured (Settings → Voice) with a provider whose conversation engine runs in the browser; OpenAI Live is the one validated here. The summarizer model must also be reachable: `/api/voice/live/map` runs on it, and a missing key there shows up as "Voice mapping failed" and dropped delegations.
+- Configure a voice provider with a browser conversation engine in Settings → Voice. OpenAI Live has been validated here. The summarizer model handles `/api/voice/live/agents/:id/map`. A missing summarizer key causes "Voice mapping failed" and dropped delegations.
 - Meet and Zoom bots wait in the waiting room until a participant admits them.
 
 ## Known gaps

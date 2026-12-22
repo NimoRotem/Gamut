@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+const mockGetPlatformProxyBaseUrl = vi.fn()
 vi.mock('@shared/lib/platform-auth/config', () => ({
-  getPlatformProxyBaseUrl: () => 'https://proxy.test',
+  getPlatformProxyBaseUrl: () => mockGetPlatformProxyBaseUrl(),
 }))
 
 const mockGetPlatformAccessToken = vi.fn()
@@ -55,6 +56,7 @@ beforeEach(() => {
   // would see their stub instead.
   globalThis.fetch = realFetchMock as unknown as typeof fetch
   installPlatformFetchInterceptor()
+  mockGetPlatformProxyBaseUrl.mockReturnValue('https://proxy.test')
   mockGetPlatformAccessToken.mockReturnValue(ORG_TOKEN)
 })
 
@@ -172,6 +174,30 @@ describe('agent on platform calls', () => {
     expect(sent().get('X-Superagent-Agent-Id')).toBe('abc')
   })
 
+  it('copies headers from a Request and leaves the original headers intact', async () => {
+    mockGetPlatformAccessToken.mockReturnValue('plat_sa_opaque_key')
+    const request = new Request('https://proxy.test/v1/exa/search', {
+      method: 'POST', body: '{}',
+      headers: { Authorization: 'Bearer own-key', 'Content-Type': 'application/json', 'X-Superagent-Agent-Id': 'original' },
+    })
+    await runWithRequestUser('user_alice', () => runWithAgent('abc', () => fetch(request, { redirect: 'error' })))
+
+    expect(realFetchMock).toHaveBeenCalledExactlyOnceWith(request, expect.objectContaining({ redirect: 'error' }))
+    expect(sent().get('Authorization')).toBe('Bearer own-key')
+    expect(sent().get('Content-Type')).toBe('application/json')
+    expect(sent().get('X-Superagent-Agent-Id')).toBe('abc')
+    expect(request.headers.get('X-Superagent-Agent-Id')).toBe('original')
+  })
+
+  it('keeps native fetch precedence when init supplies its own headers', async () => {
+    const request = new Request('https://proxy.test/v1/exa/search', { headers: { 'X-Request-Only': 'original' } })
+    await runWithAgent('abc', () => fetch(request, { headers: { 'X-Override': 'kept' } }))
+
+    expect(sent().get('X-Request-Only')).toBeNull()
+    expect(sent().get('X-Override')).toBe('kept')
+    expect(sent().get('X-Superagent-Agent-Id')).toBe('abc')
+  })
+
   it('cleans the name the way the container does', async () => {
     mockAgentRecord.mockResolvedValue({ slug: 'abc', name: 'Sales\n  Bot' })
     await runWithAgent('abc', () => fetch('https://proxy.test/v1/exa/search'))
@@ -215,5 +241,28 @@ describe('agent on platform calls', () => {
   it('leaves calls to other hosts alone', async () => {
     await runWithAgent('abc', () => fetch('https://example.com/x'))
     expect(realFetchMock.mock.calls[0][1]).toBeUndefined()
+  })
+
+  it('leaves different origins and paths outside the proxy base untouched', async () => {
+    const headers = { Authorization: 'Bearer own-key' }
+    const outsideOrigin = ['https://proxy.test.example/v1', 'http://proxy.test/v1', 'https://proxy.test:444/v1']
+    await runWithRequestUser('user_alice', () => runWithAgent('abc', async () => {
+      for (const url of outsideOrigin) await fetch(url, { headers })
+      mockGetPlatformProxyBaseUrl.mockReturnValue('https://proxy.test/gateway')
+      await fetch('https://proxy.test/gateway-status', { headers })
+    }))
+
+    expect(realFetchMock.mock.calls).toEqual([...outsideOrigin, 'https://proxy.test/gateway-status'].map(url => [url, { headers }]))
+    expect(mockAgentRecord).not.toHaveBeenCalled()
+  })
+
+  it('attributes requests at and below the configured proxy base path', async () => {
+    mockGetPlatformProxyBaseUrl.mockReturnValue('https://proxy.test/gateway')
+    await runWithAgent('abc', async () => {
+      await fetch('https://proxy.test/gateway?check=true')
+      await fetch(new URL('https://proxy.test/gateway/v1/search'))
+    })
+
+    expect(realFetchMock.mock.calls.map(([, init]) => new Headers(init.headers).get('X-Superagent-Agent-Id'))).toEqual(['abc', 'abc'])
   })
 })

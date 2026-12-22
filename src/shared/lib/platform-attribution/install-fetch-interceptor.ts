@@ -23,6 +23,15 @@ async function applyAgentAttribution(headers: Headers, agentSlug: string | null)
   for (const [name, value] of agentAttributionHeaders(agentSlug, agentName)) headers.set(name, value)
 }
 
+function isPlatformProxyUrl(url: string): boolean {
+  const proxy = URL.parse(getPlatformProxyBaseUrl())
+  if (!proxy || (proxy.protocol !== 'https:' && proxy.protocol !== 'http:')) return false
+  const target = URL.parse(url)
+  if (!target || target.protocol !== proxy.protocol || target.origin !== proxy.origin) return false
+  const basePath = proxy.pathname.replace(/\/+$/, '')
+  return target.pathname === basePath || target.pathname.startsWith(`${basePath}/`)
+}
+
 let installed = false
 let realFetch: typeof globalThis.fetch | null = null
 
@@ -35,23 +44,18 @@ export function installPlatformFetchInterceptor(): void {
   const debug = process.env.DEBUG_PLATFORM_API === '1'
 
   globalThis.fetch = async function (input, init) {
-    const url =
-      typeof input === 'string'
-        ? input
-        : input instanceof URL
-          ? input.toString()
-          : input.url
+    const request = typeof input === 'string' || input instanceof URL ? undefined : input
+    const url = request?.url ?? String(input)
 
-    const proxyBase = getPlatformProxyBaseUrl()
-    if (proxyBase && url.startsWith(proxyBase)) {
-      const headers = new Headers(init?.headers)
+    if (isPlatformProxyUrl(url)) {
+      const headers = new Headers(init?.headers ?? request?.headers)
       // Only an org token carries an acting member. An opaque access key goes out as the caller set it.
       const auth = await attribution.current()
       if (auth?.actingMemberId()) auth.applyTo(headers)
       await applyAgentAttribution(headers, currentAgentSlug())
       if (debug) {
         const t0 = Date.now()
-        const method = init?.method ?? 'GET'
+        const method = init?.method ?? request?.method ?? 'GET'
         const res = await realFetch!(input, { ...init, headers })
         console.log(
           `[platform-fetch] ${method} ${url} -> ${res.status} (${Date.now() - t0}ms)`
