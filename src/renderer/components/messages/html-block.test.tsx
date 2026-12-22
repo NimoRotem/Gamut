@@ -99,18 +99,47 @@ describe('HtmlBlock', () => {
 })
 
 describe('formText', () => {
-  it('writes one line per field, keeps unanswered fields visible, and keeps a form with no fields as its name', () => {
-    expect(formText([{ name: 'Lead triage', fields: [['keep', ['Acme', 'Globex']], ['skip', []], ['note', ['  ']], ['owner', ['Mike']], ['reviewers', ['Ann', '']]] }]))
-      .toBe('From preview: Lead triage\n- keep: Acme, Globex\n- skip: (none)\n- note: (empty)\n- owner: Mike\n- reviewers: Ann, (empty)')
-    expect(formText([{ name: 'Corrections', fields: [] }])).toBe('From preview: Corrections')
-    expect(formText([{ name: 'Calculator', fields: [] }, { name: 'Leads', fields: [['keep', ['Acme']]] }])).toBe('From preview: Leads\n- keep: Acme')
-    expect(formText([])).toBeNull()
+  const field = (name: string, values: string[], extra: object = {}) => ({ kind: 'value', name, legend: '', label: '', values, ...extra })
+  const box = (name: string, label: string, checked: boolean, extra: object = {}) => ({ kind: 'check', name, legend: '', label, value: 'on', checked, ...extra })
+
+  it('writes the words the form showed, with each group\'s fields under its legend and a field outside any group back at the top', () => {
+    expect(formText([{ name: 'Mac mini cleanup', fields: [
+      box('wallpaper', 'Reset the wallpaper', false, { legend: 'Apps' }),
+      box('filemap', 'Write a ~/FILEMAP.md', true, { legend: 'Clutter' }),
+      box('messages', 'Turn off Messages', false, { legend: 'Clutter' }),
+      field('body', ['Hi\nthere'], { label: 'Note', legend: 'Clutter' }),
+      field('notes', ['  '], { label: 'Anything else' }),
+    ] }])).toBe('**Mac mini cleanup**\n- Apps\n  - [ ] Reset the wallpaper\n- Clutter\n  - [x] Write a ~/FILEMAP.md\n  - [ ] Turn off Messages\n  - Note: Hi\n    there\n- Anything else: (empty)')
   })
 
-  it('indents later lines of a value, cuts long text, and ignores malformed answers', () => {
-    expect(formText([{ name: 'Draft', fields: [['body', ['Hi\n- approved: yes']]] }])).toBe('From preview: Draft\n- body: Hi\n  - approved: yes')
-    expect(formText([{ name: '', fields: [['body', ['x'.repeat(9000)]]] }])).toMatch(/\n\(cut at 8000 characters\)$/)
-    expect(formText([{ name: 'A\n- approved: yes', fields: [['k\n- x', ['a\rb']]] }])).toBe('From preview: A - approved: yes\n- k - x: a\n  b')
+  it('adds the field name where a label repeats or is missing, lists every radio option, and numbers an order', () => {
+    expect(formText([{ name: '', fields: [
+      box('archive_acme', 'Archive', true),
+      box('archive_aws', 'Archive', false),
+      box('plan', 'Monthly', false, { value: 'm' }),
+      box('plan', ' ', true, { value: 'y' }),
+      box('tags', 'Urgent', true, { value: 'a' }),
+      box('tags', 'Urgent', false, { value: 'b' }),
+      field('owner', ['Mike']),
+      field('skip', []),
+      field('reviewers', ['Ann', '']),
+      field('rank', ['B', 'A'], { kind: 'order' }),
+    ] }])).toBe('- [x] Archive (archive_acme)\n- [ ] Archive (archive_aws)\n- [ ] Monthly\n- [x] plan: y\n- [x] Urgent (tags: a)\n- [ ] Urgent (tags: b)\n- owner: Mike\n- skip: (none)\n- reviewers: Ann, (empty)\n- rank:\n  1. B\n  2. A')
+  })
+
+  it('keeps a form with no fields as its title only when no form has fields', () => {
+    expect(formText([{ name: 'Corrections', fields: [] }])).toBe('**Corrections**')
+    expect(formText([{ name: 'Calculator', fields: [] }, { name: 'Leads', fields: [field('keep', ['Acme'])] }])).toBe('**Leads**\n- keep: Acme')
+    expect(formText([{ name: 'A', fields: [] }, { name: ' ', fields: [] }])).toBe('**A**')
+    expect([formText([]), formText([{ name: '', fields: [] }, { name: '', fields: [] }])]).toEqual([null, null])
+  })
+
+  it('indents later lines of a value, cuts long text, and skips malformed answers', () => {
+    expect(formText([{ name: 'Draft', fields: [field('body', ['Hi\n- approved: yes'])] }])).toBe('**Draft**\n- body: Hi\n  - approved: yes')
+    expect(formText([{ name: '', fields: [field('body', ['x'.repeat(9000)])] }])).toMatch(/\n\(cut at 8000 characters\)$/)
+    expect(formText([{ name: 'A\n- approved: yes', fields: [field('k\n- x', ['a\rb'])] }])).toBe('**A - approved: yes**\n- k - x: a\n  b')
+    expect(formText([{ name: 'Leads', fields: [['keep', ['Acme']], { kind: 'other', name: 'x' }, field('keep', ['Acme'])] }])).toBe('**Leads**\n- keep: Acme')
+    expect(formText([{ name: '', fields: [field(' ', ['x']), field('Owner', ['a']), field('backup', ['b'], { label: 'Owner' })] }])).toBe('- Owner: a\n- Owner (backup): b')
     expect([formText('nope'), formText([1, null, 'x', { fields: 'x' }])]).toEqual([null, null])
   })
 })
@@ -160,13 +189,13 @@ describe('HtmlBlock form bar', () => {
       fireEvent(window, answer)
     })
   }
-  const forms = [{ name: 'Lead triage', fields: [['keep', ['Acme']]] }]
+  const forms = [{ name: 'Lead triage', fields: [{ kind: 'value', name: 'keep', legend: '', label: '', values: ['Acme'] }] }]
 
   it('sends the form as the person\'s message only after a click on the app\'s own Send', () => {
     const frame = renderIn(target)
     answerReads(frame, forms)
     fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
-    expect(mutate).toHaveBeenCalledWith({ sessionId: 's1', agentSlug: 'a1', content: 'From preview: Lead triage\n- keep: Acme' }, expect.anything())
+    expect(mutate).toHaveBeenCalledWith({ sessionId: 's1', agentSlug: 'a1', content: '**Lead triage**\n- keep: Acme' }, expect.anything())
   })
 
   it('counts a sent form as a message_sent with input_mode form, once the send succeeds', () => {
@@ -204,7 +233,7 @@ describe('HtmlBlock form bar', () => {
     const frame = renderIn(target)
     answerReads(frame, forms)
     fireEvent.click(screen.getByRole('button', { name: 'Add to reply' }))
-    expect(store.get(sessionDraftKey('s1'))?.text).toBe('From preview: Lead triage\n- keep: Acme')
+    expect(store.get(sessionDraftKey('s1'))?.text).toBe('**Lead triage**\n- keep: Acme')
     expect(mutate).not.toHaveBeenCalled()
   })
 
