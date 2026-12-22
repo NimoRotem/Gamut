@@ -222,6 +222,52 @@ describe('usage-service', () => {
     })
   })
 
+  describe('loadDailyUsageData — nested session folders', () => {
+    it('lists sibling session folders in parallel, up to the concurrency, and finds nested transcripts', async () => {
+      const claudePath = mkdtempSync(path.join(tmpdir(), 'usage-walk-'))
+      try {
+        const sessions = path.join(claudePath, 'projects', '-workspace')
+        const line = (id: string) => JSON.stringify({
+          type: 'assistant',
+          timestamp: '2025-12-10T10:00:00.000Z',
+          requestId: `req_${id}`,
+          message: { model: 'claude-opus-4-6', id: `msg_${id}`, type: 'message', role: 'assistant', content: [], usage: { input_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 5 } },
+        }) + '\n'
+        for (let i = 0; i < 12; i++) {
+          mkdirSync(path.join(sessions, `s${i}`, 'tool-results'), { recursive: true })
+          writeFileSync(path.join(sessions, `s${i}.jsonl`), line(`s${i}`))
+          writeFileSync(path.join(sessions, `s${i}`, 'tool-results', 'result-0.txt'), 'output')
+        }
+        mkdirSync(path.join(sessions, 's0', 'subagents'))
+        writeFileSync(path.join(sessions, 's0', 'subagents', 'agent-a.jsonl'), line('sub'))
+
+        const files = new LocalFileOps(() => claudePath)
+        const list = files.list.bind(files)
+        let inFlight = 0
+        let maxInFlight = 0
+        files.list = async (dir) => {
+          inFlight++
+          maxInFlight = Math.max(maxInFlight, inFlight)
+          try {
+            await new Promise((resolve) => setTimeout(resolve, 5))
+            return await list(dir)
+          } finally {
+            inFlight--
+          }
+        }
+
+        const result = await loadDailyUsageDataLightweight({ files, dir: 'projects', concurrency: 4 })
+
+        expect(maxInFlight).toBe(4)
+        expect(result).toHaveLength(1)
+        expect(result[0].inputTokens).toBe(13 * 10)
+        expect(result[0].outputTokens).toBe(13 * 5)
+      } finally {
+        rmSync(claudePath, { recursive: true, force: true })
+      }
+    })
+  })
+
   describe('loadSessionUsageTotals', () => {
     it('calculates totals from only the requested session transcript', async () => {
       const claudePath = getClaudePath('edge-cases')

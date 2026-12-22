@@ -367,14 +367,26 @@ export async function calculateCost(
   )
 }
 
-async function findJsonlFiles(files: StoreFileOps, dir: string): Promise<string[]> {
+// Transcripts sit at most a few folders below the transcripts directory; links are never listed.
+const MAX_TRANSCRIPT_DEPTH = 16
+
+/**
+ * Every `.jsonl` file under `dir`, one folder level at a time with up to
+ * `concurrency` listings in flight: on a store where a listing is a network
+ * round trip (a sleeping Cloudflare agent's saved workspace), a walk of one
+ * folder after another costs a round trip per session folder in a row.
+ */
+async function findJsonlFiles(files: StoreFileOps, dir: string, concurrency: number): Promise<string[]> {
   const results: string[] = []
-  const entries = await files.list(dir)
-  for (const entry of entries) {
-    if (entry.kind === 'directory') {
-      results.push(...(await findJsonlFiles(files, entry.path)))
-    } else if (entry.name.endsWith('.jsonl')) {
-      results.push(entry.path)
+  const limit = pLimit(concurrency)
+  let level = [dir]
+  for (let depth = 0; level.length > 0; depth++) {
+    if (depth === MAX_TRANSCRIPT_DEPTH) throw new Error(`Transcript folders nest deeper than ${MAX_TRANSCRIPT_DEPTH} levels under ${dir}`)
+    const listings = await Promise.all(level.map((folder) => limit(() => files.list(folder))))
+    level = []
+    for (const entry of listings.flat()) {
+      if (entry.kind === 'directory') level.push(entry.path)
+      else if (entry.name.endsWith('.jsonl')) results.push(entry.path)
     }
   }
   return results
@@ -435,7 +447,7 @@ export async function loadDailyUsageData(
 
     const relatedDir = options.transcript.replace(/\.jsonl$/, '')
     try {
-      files.push(...(await findJsonlFiles(workspace, relatedDir)))
+      files.push(...(await findJsonlFiles(workspace, relatedDir, concurrency)))
     } catch (error) {
       // Most sessions have no nested transcripts.
       if (!isMissingPathError(error)) markIncomplete()
@@ -462,7 +474,7 @@ export async function loadDailyUsageData(
     }
   } else {
     try {
-      files = await findJsonlFiles(workspace, options.dir)
+      files = await findJsonlFiles(workspace, options.dir, concurrency)
     } catch (error) {
       if (!isMissingPathError(error)) markIncomplete()
       return []
