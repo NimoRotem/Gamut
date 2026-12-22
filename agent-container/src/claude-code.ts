@@ -320,6 +320,12 @@ const INTERRUPT_RECEIPT_TIMEOUT_MS = 2000;
 const INTERRUPT_RESULT_TIMEOUT_MS = 5000;
 const RECEIPT_TIMEOUT = Symbol('interrupt receipt timeout');
 
+/**
+ * The CLI refuses an AskUserQuestion answer with over 8,192 characters of
+ * notes on a question or about 30,000 in all, and a call asks up to 4.
+ */
+const MAX_SKIP_REASON_CHARS = 6000;
+
 // An error result with no human-readable text anywhere gets the resume-failure
 // fallback copy. `result` counts as text: the modern error shape (is_error:true
 // with terminal_reason, e.g. an api_error from a bad model id) puts the real
@@ -1516,21 +1522,26 @@ export class ClaudeCodeProcess extends EventEmitter {
             const message = error instanceof Error ? error.message : 'User declined to answer';
             // The person chose not to answer (the card's Decline): end the
             // question as answered-with-annotation, not as a failed tool call.
-            // The model reads only `answers`; `unanswered` rides into the tool
-            // result for the transcript. A CLI that doesn't advertise the
-            // capability may refuse the whole answer, so it keeps the deny.
+            // For a skipped question the CLI tells the model it got no answer
+            // and drops `answers`, but it passes `notes` on, so a reason the
+            // person typed goes there. Both ride into the tool result for the
+            // transcript. A CLI that doesn't advertise the capability may
+            // refuse the whole answer, so it keeps the deny.
             if (
               error instanceof InputRejectedError &&
               error.unanswered &&
               this.cliCapabilities.has('ask_user_question_unanswered_v1')
             ) {
-              const unanswered = error.unanswered;
+              const { unanswered, typedReason } = error;
+              const annotation = typedReason
+                ? { unanswered, notes: typedReason.slice(0, MAX_SKIP_REASON_CHARS) }
+                : { unanswered };
               return {
                 behavior: 'allow' as const,
                 updatedInput: {
                   questions,
-                  answers: Object.fromEntries(questions.map((q) => [q.question, message])),
-                  annotations: Object.fromEntries(questions.map((q) => [q.question, { unanswered }])),
+                  answers: typedReason ? {} : Object.fromEntries(questions.map((q) => [q.question, message])),
+                  annotations: Object.fromEntries(questions.map((q) => [q.question, annotation])),
                 },
               };
             }

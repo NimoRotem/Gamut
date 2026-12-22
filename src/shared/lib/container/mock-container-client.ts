@@ -781,8 +781,8 @@ export class HookBlockScenario implements MockScenario {
 
 /**
  * A question the person declined, as the real container ends it on a CLI with
- * `ask_user_question_unanswered_v1`: an answer carrying the reason, annotated
- * `unanswered`. Null for any other input or rejection.
+ * `ask_user_question_unanswered_v1`: annotated `unanswered`, with a typed reason
+ * in `notes`. Null for any other input or rejection.
  */
 function mockSkippedQuestionResult(
   pending: { inputType: string; input?: Record<string, unknown> } | undefined,
@@ -797,14 +797,16 @@ function mockSkippedQuestionResult(
   }
   const questions = pending.input?.questions
   if (typeof body.unanswered !== 'string' || !Array.isArray(questions)) return null
-  const reason = typeof body.reason === 'string' && body.reason ? body.reason : 'User declined to answer'
+  const reason = typeof body.reason === 'string' && body.reason ? body.reason : undefined
   const texts = questions.map((q) => String((q as { question?: unknown }).question ?? ''))
   return {
-    content: `The user answered: ${texts.map((t) => `"${t}"="${reason}"`).join(', ')}. Read the answers carefully — they may request clarification, changes, or that you not proceed — and follow what they actually say.`,
+    content: reason
+      ? `The user answered: ${texts.map((t) => `"${t}"=(no option selected) notes: ${reason}`).join(', ')}. Read the answers carefully — they may request clarification, changes, or that you not proceed — and follow what they actually say. The user skipped ${texts.map((_, i) => `question ${i + 1}`).join(', ')}; a skip is not a yes.`
+      : 'The user did not answer the questions.',
     toolUseResult: {
       questions,
-      answers: Object.fromEntries(texts.map((t) => [t, reason])),
-      annotations: Object.fromEntries(texts.map((t) => [t, { unanswered: body.unanswered }])),
+      answers: reason ? {} : Object.fromEntries(texts.map((t) => [t, 'User declined'])),
+      annotations: Object.fromEntries(texts.map((t) => [t, { unanswered: body.unanswered, ...(reason ? { notes: reason } : {}) }])),
     },
   }
 }

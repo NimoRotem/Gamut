@@ -487,6 +487,7 @@ app.post('/inputs/:toolUseId/resolve', async (c) => {
 
 // `unanswered`: the person chose not to answer (the card's Decline); a
 // question then ends as an annotated answer rather than a failed tool call.
+// `reason` is then sent only when they typed one, so the agent can be told it.
 const rejectInputBodySchema = z.object({
   reason: z.string().optional(),
   unanswered: z.enum(UNANSWERED_REASONS).optional(),
@@ -501,7 +502,7 @@ app.post('/inputs/:toolUseId/reject', async (c) => {
     if (!parsed.success) return c.json({ error: parsed.error.message }, 400);
     const reason = parsed.data.reason || 'User declined';
 
-    if (inputManager.reject(toolUseId, reason, parsed.data.unanswered)) {
+    if (inputManager.reject(toolUseId, reason, parsed.data.unanswered, parsed.data.reason || undefined)) {
       return c.json({ success: true });
     }
 

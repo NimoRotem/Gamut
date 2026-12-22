@@ -1181,6 +1181,12 @@ describe('transformMessages', () => {
     it('names the questions that ended unanswered, and how', () => {
       const toolCall = asMessage(transformMessages(askEntries({ 'Which color?': { unanswered: 'skipped' }, 'Which size?': { notes: 'x' } }))[0]).toolCalls[0]
       expect(toolCall.unansweredQuestions).toEqual({ 'Which color?': 'skipped' })
+      expect(toolCall).not.toHaveProperty('unansweredNotes')
+    })
+
+    it('carries what the person wrote about a skipped question, not notes on an answered one', () => {
+      const toolCall = asMessage(transformMessages(askEntries({ 'Which color?': { unanswered: 'skipped', notes: 'Not now' }, 'Which size?': { notes: 'x' } }))[0]).toolCalls[0]
+      expect(toolCall.unansweredNotes).toEqual({ 'Which color?': 'Not now' })
     })
 
     it('treats an unknown unanswered value as absent, and omits the field when nothing is left', () => {

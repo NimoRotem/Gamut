@@ -2,9 +2,10 @@
  * AskUserQuestion goes through canUseTool, which parks on the input manager
  * until the host answers or declines. A decline the person chose (the card's
  * Decline, `unanswered: 'skipped'`) ends the question as an annotated answer
- * when the CLI advertises `ask_user_question_unanswered_v1`: the model reads
- * the reason in `answers`, the transcript records how it ended. Any other
- * rejection, or a CLI without the capability, keeps the deny.
+ * when the CLI advertises `ask_user_question_unanswered_v1`: the model reads a
+ * reason they typed in `notes` (the CLI drops a skipped question's `answers`),
+ * the transcript records how it ended. Any other rejection, or a CLI without
+ * the capability, keeps the deny.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
@@ -124,17 +125,44 @@ describe('ClaudeCodeProcess AskUserQuestion decline', () => {
     proc = null
   })
 
-  it('answers a skipped question with its reason, annotated unanswered', async () => {
+  it('passes a typed reason on in the notes of the skipped question', async () => {
     let canUseTool: CanUseTool
     ;({ proc, canUseTool } = await startProcess(['ask_user_question_unanswered_v1']))
 
-    const result = await ask(canUseTool, 'ask-1', () => inputManager.reject('ask-1', 'Not now, thanks', 'skipped'))
+    const result = await ask(canUseTool, 'ask-1', () => inputManager.reject('ask-1', 'Not now, thanks', 'skipped', 'Not now, thanks'))
 
     expect(result).toEqual({
       behavior: 'allow',
       updatedInput: {
         questions: QUESTIONS,
-        answers: { 'Which color?': 'Not now, thanks' },
+        answers: {},
+        annotations: { 'Which color?': { unanswered: 'skipped', notes: 'Not now, thanks' } },
+      },
+    })
+  })
+
+  it('cuts a typed reason to what the CLI takes, rather than have it refuse the answer', async () => {
+    let canUseTool: CanUseTool
+    ;({ proc, canUseTool } = await startProcess(['ask_user_question_unanswered_v1']))
+
+    const long = 'x'.repeat(20_000)
+    const result = await ask(canUseTool, 'ask-5', () => inputManager.reject('ask-5', long, 'skipped', long))
+
+    const { annotations } = result.updatedInput as { annotations: Record<string, { notes: string }> }
+    expect(annotations['Which color?'].notes).toHaveLength(6000)
+  })
+
+  it('ends a question skipped without a reason as skipped, with no notes', async () => {
+    let canUseTool: CanUseTool
+    ;({ proc, canUseTool } = await startProcess(['ask_user_question_unanswered_v1']))
+
+    const result = await ask(canUseTool, 'ask-6', () => inputManager.reject('ask-6', 'User declined', 'skipped'))
+
+    expect(result).toEqual({
+      behavior: 'allow',
+      updatedInput: {
+        questions: QUESTIONS,
+        answers: { 'Which color?': 'User declined' },
         annotations: { 'Which color?': { unanswered: 'skipped' } },
       },
     })

@@ -32,11 +32,11 @@ describe('InputManager', () => {
 
     it("carries the person's own choice not to answer on the rejection", async () => {
       const promise = inputManager.createPendingWithType<Record<string, string>>('tool-2b', 'question', [])
-      inputManager.reject('tool-2b', 'Not now', 'skipped')
+      inputManager.reject('tool-2b', 'Not now', 'skipped', 'Not now')
 
       const error = await promise.catch((e: unknown) => e)
       expect(error).toBeInstanceOf(InputRejectedError)
-      expect(error).toMatchObject({ message: 'Not now', unanswered: 'skipped' })
+      expect(error).toMatchObject({ message: 'Not now', unanswered: 'skipped', typedReason: 'Not now' })
     })
 
     it('leaves unanswered unset on any other rejection', async () => {
@@ -88,11 +88,11 @@ describe('InputManager', () => {
     })
 
     it('keeps the unanswered reason on a buffered early reject', async () => {
-      inputManager.reject('early-2b', 'Skip it', 'skipped')
+      inputManager.reject('early-2b', 'Skip it', 'skipped', 'Skip it')
 
       await expect(
         inputManager.createPendingWithType('early-2b', 'question', [])
-      ).rejects.toMatchObject({ unanswered: 'skipped' })
+      ).rejects.toMatchObject({ unanswered: 'skipped', typedReason: 'Skip it' })
     })
 
     it('resolves immediately when resolve arrives before createPendingWithType', async () => {

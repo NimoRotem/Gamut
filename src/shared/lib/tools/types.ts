@@ -71,6 +71,16 @@ export function unansweredQuestionsFrom(annotations: unknown): Record<string, Un
   return Object.keys(out).length > 0 ? out : undefined
 }
 
+/** Question text → what the person wrote about not answering it, for the questions that went unanswered. */
+export function unansweredNotesFrom(annotations: unknown): Record<string, string> | undefined {
+  const out: Record<string, string> = {}
+  for (const question of Object.keys(unansweredQuestionsFrom(annotations) ?? {})) {
+    const { notes } = (annotations as Record<string, { notes?: unknown }>)[question]
+    if (typeof notes === 'string' && notes.trim()) out[question] = notes
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
 export type UserRequestEvent =
   | {
       type: 'question_request'

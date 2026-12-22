@@ -35,21 +35,25 @@ export type UnansweredReason = (typeof UNANSWERED_REASONS)[number]
 /**
  * A pending input the host rejected. `unanswered` is set when the rejection is
  * the person's own choice not to answer (the card's Decline), as opposed to a
- * request that was superseded, timed out or lost its session.
+ * request that was superseded, timed out or lost its session. `typedReason` is
+ * what they wrote about it, absent when they wrote nothing (`message` then
+ * holds a default).
  */
 export class InputRejectedError extends Error {
   readonly unanswered?: UnansweredReason
-  constructor(message: string, unanswered?: UnansweredReason) {
+  readonly typedReason?: string
+  constructor(message: string, unanswered?: UnansweredReason, typedReason?: string) {
     super(message)
     this.name = 'InputRejectedError'
     this.unanswered = unanswered
+    this.typedReason = typedReason
   }
 }
 
 // Buffered result for when resolve/reject arrives before createPending
 type EarlyResult =
   | { type: 'resolve'; value: InputValue; createdAt: Date }
-  | { type: 'reject'; error: string; unanswered?: UnansweredReason; createdAt: Date }
+  | { type: 'reject'; error: string; unanswered?: UnansweredReason; typedReason?: string; createdAt: Date }
 
 // Input types the HOST answers programmatically (host tool handlers
 // hitting the DB/scheduler) — normally within milliseconds. An entry this old
@@ -190,7 +194,7 @@ class InputManager {
         console.log(
           `[InputManager] Immediately rejecting ${inputType} request ${toolUseId} (early result): ${early.error}`
         )
-        return Promise.reject(new InputRejectedError(early.error, early.unanswered))
+        return Promise.reject(new InputRejectedError(early.error, early.unanswered, early.typedReason))
       }
     }
 
@@ -293,9 +297,10 @@ class InputManager {
    * @param toolUseId - The tool_use_id to reject
    * @param error - Error message describing why the request was rejected
    * @param unanswered - Set when the person chose not to answer (see InputRejectedError)
+   * @param typedReason - What the person wrote about it, if anything
    * @returns true (always succeeds — either rejects immediately or buffers)
    */
-  reject(toolUseId: string, error: string, unanswered?: UnansweredReason): boolean {
+  reject(toolUseId: string, error: string, unanswered?: UnansweredReason, typedReason?: string): boolean {
     const pending = this.pending.get(toolUseId)
     if (!pending) {
       // The tool handler hasn't called createPending yet (race condition with
@@ -304,7 +309,7 @@ class InputManager {
       console.log(
         `[InputManager] No pending request found for ${toolUseId}, buffering early reject`
       )
-      this.earlyResults.set(toolUseId, { type: 'reject', error, unanswered, createdAt: new Date() })
+      this.earlyResults.set(toolUseId, { type: 'reject', error, unanswered, typedReason, createdAt: new Date() })
       return true
     }
 
@@ -312,7 +317,7 @@ class InputManager {
       `[InputManager] Rejecting ${pending.inputType} request ${toolUseId}: ${error}`
     )
     this.pending.delete(toolUseId)
-    pending.reject(new InputRejectedError(error, unanswered))
+    pending.reject(new InputRejectedError(error, unanswered, typedReason))
     return true
   }
 
