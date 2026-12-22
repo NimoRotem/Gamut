@@ -7,6 +7,7 @@ import { once } from 'node:events'
 import { getRequestListener } from '@hono/node-server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { taskManager } from '@shared/lib/background-work'
+import { currentAgentSlug } from '@shared/lib/platform-attribution/request-context'
 const mocks = vi.hoisted(() => ({
   providerName: 'openai' as string | undefined, alternateEnabled: false, user: 'alice', authenticated: true,
   agentExists: true, agentRole: 'user', getAgent: vi.fn(),
@@ -242,6 +243,33 @@ describe('Live voice routes', () => {
     const input = { kind: 'request', transcript: 'user: hi', history: [], previousRequest: '', agentBusy: false }
     expect(await (await request('/live/map', input)).json()).toEqual({ action: 'message', text: 'mapped' })
     expect(mocks.map).toHaveBeenCalledExactlyOnceWith(input, expect.any(AbortSignal), expect.anything())
+  })
+  it('maps under the resolved agent scope and keeps the legacy route unscoped', async () => {
+    const scopes: Array<string | null> = []
+    const map = async () => {
+      await Promise.resolve()
+      scopes.push(currentAgentSlug())
+      return { text: 'mapped' }
+    }
+    mocks.map.mockImplementationOnce(map).mockImplementationOnce(map)
+    const input = { kind: 'reply', text: 'Working...', agentSlug: 'from-request-body' }
+
+    expect((await request('/live/agents/ada-display-slug/map', input)).status).toBe(200)
+    expect((await request('/live/map', input)).status).toBe(200)
+    expect(scopes).toEqual(['canonical-agent-id', null])
+    expect(mocks.getAgent).not.toHaveBeenCalled()
+  })
+  it('requires an authorized agent before invoking the mapper', async () => {
+    const input = { kind: 'reply', text: 'Working...' }
+    mocks.authenticated = false
+    expect((await request('/live/agents/ada/map', input)).status).toBe(401)
+    mocks.authenticated = true
+    mocks.agentRole = 'viewer'
+    expect((await request('/live/agents/ada/map', input)).status).toBe(403)
+    mocks.agentRole = 'user'
+    mocks.agentExists = false
+    expect((await request('/live/agents/missing/map', input)).status).toBe(404)
+    expect(mocks.map).not.toHaveBeenCalled()
   })
   it.each(['openai', 'platform'] as const)('creates, maps, and closes a Live session for %s', async (id) => {
     mocks.providerName = id

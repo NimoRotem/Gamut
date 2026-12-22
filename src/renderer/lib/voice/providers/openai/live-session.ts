@@ -68,8 +68,10 @@ export class OpenAILiveConversation {
   private replyTimer: ReturnType<typeof setTimeout> | undefined
   private inputRequests: readonly VoiceInputRequest[] = []
   private announcedInputRequests = new Set<string>()
+  private readonly livePath: string
 
-  constructor(private events: ConversationEvents, private history: VoiceHistory = [], private agentSlug?: string, private agentSessionId?: string) {
+  constructor(private events: ConversationEvents, private history: VoiceHistory = [], agentSlug?: string, private agentSessionId?: string) {
+    this.livePath = agentSlug ? `/api/voice/live/agents/${encodeURIComponent(agentSlug)}` : '/api/voice/live'
     this.bridge = new OpenAILiveBridge({
       ...events,
       onInputTranscript: (delta) => { this.detectInputWords(delta); this.events.onSpeech?.({ role: 'user', text: delta }) },
@@ -77,7 +79,7 @@ export class OpenAILiveConversation {
       onOutputTranscript: (delta) => { if (!this.outputMuted) this.events.onSpeech?.({ role: 'assistant', text: delta }) },
       send: (event, delivery) => this.send(event, delivery),
       map: async (input, signal) => {
-        const res = await apiFetch('/api/voice/live/map', {
+        const res = await apiFetch(`${this.livePath}/map`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal,
         })
         const data = await res.json().catch(() => null)
@@ -177,10 +179,7 @@ export class OpenAILiveConversation {
       if (!sdp) throw new Error('Could not create a microphone connection.')
       // Let creation finish even if stopped: the returned handle can then be
       // closed on the host, including when WebRTC never reached session.started.
-      const endpoint = this.agentSlug
-        ? `/api/voice/live/agents/${encodeURIComponent(this.agentSlug)}/session`
-        : '/api/voice/live/session'
-      const res = await apiFetch(endpoint, {
+      const res = await apiFetch(`${this.livePath}/session`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         // The agent session id lets the host tell where the conversation is (a meeting, say); it adds no instructions itself.
         body: JSON.stringify({ sdp, history: this.history, ...(this.agentSessionId ? { sessionId: this.agentSessionId } : {}) }),

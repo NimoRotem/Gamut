@@ -20,6 +20,7 @@ import { getCurrentUserId } from '@shared/lib/auth/config'
 import { getUserSettings } from '@shared/lib/services/user-settings-service'
 import { captureException } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
+import { runWithAgent } from '@shared/lib/platform-attribution/request-context'
 
 const voice = new Hono<LimitedJsonBodyEnv>()
 
@@ -114,7 +115,8 @@ async function createLiveSession(c: Context<LimitedJsonBodyEnv>) {
     }
     // Created with this request's settings read (key and summarizer); hung up
     // later with the provider's key as configured then (`live-sessions.ts`).
-    const answer = await conversation.createLiveSession(parsed.data.sdp, parsed.data.history, agentContext, { settings })
+    const answer = await runWithAgent(agentContext ? getAgentId(c) : null, () =>
+      conversation.createLiveSession(parsed.data.sdp, parsed.data.history, agentContext, { settings }))
     // Hangs the session up itself when the reservation is gone by now.
     const started = await reservation.start(answer.session.id)
     if (!started) {
@@ -142,7 +144,7 @@ voice.delete('/live/session/:handle', async (c) => {
   if (result === 'missing') return c.json({ error: 'Voice session not found.' }, 404)
   return c.json({ closed: result === 'closed', closing: result === 'closing' }, result === 'closed' ? 200 : 202)
 })
-voice.post('/live/map', async (c) => {
+async function mapLiveConversation(c: Context<LimitedJsonBodyEnv>, agentSlug: string | null) {
   // Per utterance: the provider and the summarizer it maps with, from one read.
   const settings = await getSettings()
   const ready = requireLiveConversation(c, settings, 'Live conversation mapping')
@@ -150,13 +152,17 @@ voice.post('/live/map', async (c) => {
   const parsed = liveMappingSchema.safeParse(c.get('limitedJsonBody'))
   if (!parsed.success) return c.json({ error: 'Invalid Live mapping request.' }, 400)
   try {
-    return c.json(await ready.conversation.mapLiveConversation(parsed.data, c.req.raw.signal, settings))
+    const result = await runWithAgent(agentSlug, () =>
+      ready.conversation.mapLiveConversation(parsed.data, c.req.raw.signal, settings))
+    return c.json(result)
   } catch (error) {
     // The renderer only sees the generic line; the reason belongs in the host log.
     console.error('[voice] Live mapping failed:', error)
     return c.json({ error: 'Voice mapping failed. Please try again.' }, 502)
   }
-})
+}
+voice.post('/live/map', (c) => mapLiveConversation(c, null))
+voice.post('/live/agents/:id/map', ResolveAgent(), AgentUser(), (c) => mapLiveConversation(c, getAgentId(c)))
 
 const sttProviderSchema = z.enum(STT_PROVIDERS)
 voice.get('/token', async (c) => {

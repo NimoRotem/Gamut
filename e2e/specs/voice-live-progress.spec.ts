@@ -12,7 +12,7 @@ async function setup(page: Page, request: APIRequestContext) {
     handle: 'test-live-session', transport: { type: 'webrtc', sdp: 'mock-answer' }, expiresAt: Date.now() + 3600000,
   } }))
   await page.route('**/api/voice/live/session/*', route => route.fulfill({ json: { closed: true } }))
-  await page.route('**/api/voice/live/map', route => {
+  await page.route('**/api/voice/live/agents/*/map', route => {
     const input = route.request().postDataJSON() as { kind: string; userWords?: string; text?: string }
     if (input.kind === 'reply') return route.fulfill({ json: { text: input.text } })
     // The rewrite pipe: the user's unsent words become one message, which always interrupts.

@@ -19,6 +19,7 @@ import {
   reinstallAgentRegistry,
   type CreateAgentActor,
 } from './registry'
+import { agents } from './agent-catalog'
 import { LiveSessions } from './live/live-sessions'
 import type { AgentState } from './agent-state'
 import { LocalAgentActor, type LocalActorParts } from './local-agent-actor'
@@ -234,7 +235,7 @@ describe('createAgentRegistry', () => {
     expect(a.memories).not.toBe(b.memories)
     for (const runtime of fake.runtimes.values()) expect(runtime.ensureRunning).not.toHaveBeenCalled()
   })
-  it('hands its runtime the agent\'s own live sessions, idle alarm, watch and instructions', async () => {
+  it('hands its runtime the agent\'s own live sessions, idle alarm, watch and name', async () => {
     const registry = createAgentRegistry(fake.deps)
     const actor = registry.get('a') as LocalAgentActor
     actor.state.runtime()
@@ -244,10 +245,11 @@ describe('createAgentRegistry', () => {
     expect(agent.sessions).toBe(actor.state.sessions)
     expect(agent.idleAlarm).toBe(actor.state.idleAlarm)
     expect(agent.containerWatch).toBe(actor.state.containerWatch)
-    // Instructions are the actor's config document.
-    const getDoc = vi.spyOn(actor.config, 'get').mockResolvedValue('---\nname: A\n---\n')
-    expect(await agent.instructions()).toBe('---\nname: A\n---\n')
-    expect(getDoc).toHaveBeenCalledWith('instructions')
+    // The name is the agent list's, not the instructions document's.
+    const get = vi.spyOn(agents, 'get').mockResolvedValue({ name: 'A' } as Awaited<ReturnType<typeof agents.get>>)
+    expect(await agent.displayName()).toBe('A')
+    expect(get).toHaveBeenCalledWith('a')
+    get.mockRestore()
   })
 
   describe('what is asked of every agent goes through the registry\'s actors', () => {
