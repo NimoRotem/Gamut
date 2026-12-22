@@ -41,7 +41,8 @@ describe('getSubagentModelCatalog', () => {
     expect(effective.some((model) => model.id === 'claude-opus-5')).toBe(true)
     expect(catalog.some((model) => model.id === 'claude-opus-4-8')).toBe(false)
     expect(catalog.some((model) => model.id === 'claude-opus-5')).toBe(false)
-    expect(catalog.some((model) => model.id === 'claude-opus-5-5')).toBe(true)
+    expect(catalog.some((model) => model.id === 'claude-opus-5-5')).toBe(false)
+    expect(catalog.some((model) => model.id === 'claude-opus-5-6')).toBe(true)
   })
 
   it('exposes the latest model of each GPT tier family as a subagent', async () => {
