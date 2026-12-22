@@ -81,13 +81,13 @@ export function mapExaSearchResponse(raw: unknown): WebSearchResponse {
  * Parses at the boundary (Zod) then maps explicitly, so there are no `as`-casts. `fetchedAt` is
  * stamped host-side by the caller (no vendor returns it) and passed in so the map stays pure.
  * With `filterEmptyResults:false` (sent below) a failed URL stays in results[] with no text, which
- * maps to empty content — only a genuinely empty results[] is a whole-request failure.
+ * maps to empty content. A genuinely empty results[] is treated as a page Exa could not read.
  */
 export function mapExaContentsResponse(raw: unknown, fetchedAt: string): WebFetchResult {
   const parsed = ExaContentsResponseSchema.parse(raw)
   const first = parsed.results[0]
   if (!first) {
-    throw new Error(
+    throw new PageUnreadableError(
       'Exa returned no content for the requested URL. For JSON APIs or simple public pages, try curl from Bash.',
     )
   }

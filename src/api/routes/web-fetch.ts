@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import { IsAgent } from '../middleware/auth'
 import { activeWebFetchProviderFrom } from '@shared/lib/web-provider'
 import { isUrlAllowed } from '@shared/lib/web-provider/allowed-sites'
-import { PageUnreadableError } from '@shared/lib/web-provider/page-unreadable-error'
+import { ExpectedWebError } from '@shared/lib/web-provider/expected-web-error'
 import { WebFetchRequestSchema } from '@shared/lib/web-provider/web-fetch-request-schema'
 import { getSettings } from '@shared/lib/config/settings'
 import { captureException } from '@shared/lib/error-reporting'
@@ -77,7 +77,7 @@ webFetch.post('/fetch', async (c) => {
     console.log(`[web-fetch] ${provider.id} fetched ${safeUrl} (${result.content.length} chars)`)
     return c.json({ result, ...(warnings.length > 0 ? { warnings } : {}) })
   } catch (err) {
-    if (!(err instanceof PageUnreadableError)) {
+    if (!(err instanceof ExpectedWebError)) {
       captureException(err, { tags: { component: 'web-fetch', operation: 'fetch' } })
     }
     return c.json({ error: err instanceof Error ? err.message : 'Web fetch failed' }, 502)

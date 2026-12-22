@@ -12,6 +12,7 @@ vi.mock('@shared/lib/utils/retry', async (orig) => {
 
 import { getSettings } from '@shared/lib/config/settings'
 import { ExaWebProvider, mapExaContentsResponse, mapExaSearchResponse } from './exa-web-provider'
+import { PageUnreadableError } from './page-unreadable-error'
 
 const AT = '2026-07-01T00:00:00.000Z'
 
@@ -191,8 +192,10 @@ describe('mapExaContentsResponse', () => {
     expect('publishedDate' in res).toBe(false)
   })
 
-  it('throws when the results array is empty (whole-request failure)', () => {
-    expect(() => mapExaContentsResponse({ results: [] }, AT)).toThrow(/try curl from Bash/)
+  it('reads an empty results array as a page Exa could not read', () => {
+    const read = () => mapExaContentsResponse({ results: [] }, AT)
+    expect(read).toThrow(PageUnreadableError)
+    expect(read).toThrow(/try curl from Bash/)
   })
 
   it('throws on a malformed response (boundary validation)', () => {

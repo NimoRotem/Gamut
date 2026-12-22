@@ -7,6 +7,10 @@ vi.mock('@shared/lib/platform-auth/config', () => ({
 
 import { getPlatformAccessToken } from '@shared/lib/services/platform-auth-service'
 import { PlatformWebProvider } from './platform-web-provider'
+import { ExpectedWebError } from './expected-web-error'
+
+const proxyRefusal = (status: number) =>
+  new Response(JSON.stringify({ type: 'error', error: { type: 'billing_error', message: 'refused' } }), { status })
 
 const searchBody = { results: [{ url: 'https://a.com', title: 'A', highlights: ['hi'] }] }
 const contentsBody = { results: [{ url: 'https://a.com', title: 'A', text: 'full page' }] }
@@ -60,15 +64,25 @@ describe('PlatformWebProvider', () => {
       [402, /web search is unavailable.*billing issue/i],
     ] as const)('maps proxy %i to actionable copy', async (status, pattern) => {
       vi.mocked(getPlatformAccessToken).mockResolvedValue('tok-123')
-      vi.spyOn(global, 'fetch').mockResolvedValue(new Response('nope', { status }))
+      vi.spyOn(global, 'fetch').mockResolvedValue(proxyRefusal(status))
       try {
         await provider.search('x', {})
         expect.unreachable()
       } catch (e) {
+        expect(e).toBeInstanceOf(ExpectedWebError)
         const message = (e as Error).message
         expect(message).toMatch(pattern)
         if (status === 403) expect(message).not.toMatch(/sign in again/i)
       }
+    })
+
+    it("reports Exa's own refusal, which the proxy passes through, as a fault", async () => {
+      vi.mocked(getPlatformAccessToken).mockResolvedValue('tok-123')
+      const exaBody = { requestId: 'r', error: 'You have exceeded your credits limit.', tag: 'NO_MORE_CREDITS' }
+      vi.spyOn(global, 'fetch').mockResolvedValue(new Response(JSON.stringify(exaBody), { status: 402 }))
+      const failure = await provider.search('x', {}).catch((e: unknown) => e)
+      expect(failure).not.toBeInstanceOf(ExpectedWebError)
+      expect(failure).toMatchObject({ message: 'Platform request failed: 402' })
     })
   })
 
@@ -94,7 +108,7 @@ describe('PlatformWebProvider', () => {
 
     it('maps 402 on fetch to billing copy naming the surface', async () => {
       vi.mocked(getPlatformAccessToken).mockResolvedValue('tok-123')
-      vi.spyOn(global, 'fetch').mockResolvedValue(new Response('nope', { status: 402 }))
+      vi.spyOn(global, 'fetch').mockResolvedValue(proxyRefusal(402))
       await expect(provider.fetch('https://a.com', {})).rejects.toThrow(
         /web fetch is unavailable.*billing issue/i,
       )
@@ -103,7 +117,9 @@ describe('PlatformWebProvider', () => {
     it('pre-guards when not signed in (no network call)', async () => {
       vi.mocked(getPlatformAccessToken).mockResolvedValue(null)
       const fetchMock = vi.spyOn(global, 'fetch')
-      await expect(provider.fetch('https://a.com', {})).rejects.toThrow(/not signed into Gamut/i)
+      const failure = provider.fetch('https://a.com', {})
+      await expect(failure).rejects.toThrow(ExpectedWebError)
+      await expect(failure).rejects.toThrow(/not signed into Gamut/i)
       expect(fetchMock).not.toHaveBeenCalled()
     })
   })
