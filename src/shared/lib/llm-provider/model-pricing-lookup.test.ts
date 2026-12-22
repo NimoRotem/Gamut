@@ -123,6 +123,8 @@ describe('pricingFor', () => {
       cacheCreation1hPerMtok: 4,
       cacheReadPerMtok: 0.1,
     })
+    expect(pricingFor('us.anthropic.claude-opus-5-6')).toEqual(pricingFor('claude-opus-5-6'))
+    expect(pricingFor('us.anthropic.claude-sonnet-5-6')).toEqual(pricingFor('claude-sonnet-5-6'))
   })
 
   it('charges Sonnet 5.5 cache reads at $0.10 from 2026-10-07 and $0.20 before', () => {

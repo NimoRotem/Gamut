@@ -47,7 +47,7 @@ describe('getProviderCatalog', () => {
       ['anthropic', 'claude-opus-5-6'],
     ])
     expect(defaultsByIcon('bedrock')).toEqual([
-      ['anthropic', 'us.anthropic.claude-opus-4-8'],
+      ['anthropic', 'us.anthropic.claude-opus-5-6'],
     ])
     expect(defaultsByIcon('openrouter')).toEqual([
       ['anthropic', 'claude-opus-5-6'],
@@ -898,15 +898,15 @@ describe('resolveModelForProvider', () => {
 
   it('resolves the SAME bare alias to each provider concrete id (cross-provider portability)', async () => {
     expect(await resolveModelForProvider('opus', 'anthropic', 'agent')).toBe('claude-opus-5-6')
-    // Bedrock's opus family stays on 4.8 until AWS publishes an Opus 5 region id.
-    expect(await resolveModelForProvider('opus', 'bedrock', 'agent')).toBe('us.anthropic.claude-opus-4-8')
+    expect(await resolveModelForProvider('opus', 'bedrock', 'agent')).toBe('us.anthropic.claude-opus-5-6')
+    expect(await resolveModelForProvider('sonnet', 'bedrock', 'agent')).toBe('us.anthropic.claude-sonnet-5-6')
   })
 
   it('falls back to the Bedrock default (concrete region id) for an Anthropic-only pin', async () => {
     // An Anthropic pin that does not exist in Bedrock's catalog AND has no
     // version segment would hit the default; but a versioned unknown passes
     // through. Use a bare unknown alias to exercise the default path.
-    expect(await resolveModelForProvider('unknown-alias', 'bedrock', 'agent')).toBe('us.anthropic.claude-sonnet-5')
+    expect(await resolveModelForProvider('unknown-alias', 'bedrock', 'agent')).toBe('us.anthropic.claude-sonnet-5-6')
   })
 
   it('resolves custom model ids and custom latest aliases through the effective catalog', async () => {
@@ -977,7 +977,7 @@ describe('resolveModelForProvider', () => {
 describe('resolveActiveProviderModel', () => {
   it('resolves against the active provider from settings', async () => {
     settingsMock.mockReturnValue({ llmProvider: 'bedrock' })
-    expect(await resolveActiveProviderModel('opus', 'agent')).toBe('us.anthropic.claude-opus-4-8')
+    expect(await resolveActiveProviderModel('opus', 'agent')).toBe('us.anthropic.claude-opus-5-6')
   })
 })
 

@@ -311,12 +311,20 @@ export const BEDROCK_CATALOG: ModelDefinition[] = [
   {
     id: 'us.anthropic.claude-sonnet-5',
     label: 'Sonnet 5',
+    family: 'sonnet',
+    icon: ICON,
+    supportedEfforts: STANDARD_EFFORTS,
+    pricing: pricingFor('us.anthropic.claude-sonnet-5'),
+  },
+  {
+    id: 'us.anthropic.claude-sonnet-5-6',
+    label: 'Sonnet 5.6',
     blurb: 'Balanced speed and capability',
     family: 'sonnet',
     isLatest: true,
     icon: ICON,
     supportedEfforts: STANDARD_EFFORTS,
-    pricing: pricingFor('us.anthropic.claude-sonnet-5'),
+    pricing: pricingFor('us.anthropic.claude-sonnet-5-6'),
   },
   {
     id: 'us.anthropic.claude-opus-4-6-v1',
@@ -337,13 +345,22 @@ export const BEDROCK_CATALOG: ModelDefinition[] = [
   {
     id: 'us.anthropic.claude-opus-4-8',
     label: 'Opus 4.8',
+    family: 'opus',
+    icon: ICON,
+    supportedEfforts: ALL_EFFORTS,
+    pricing: pricingFor('us.anthropic.claude-opus-4-8'),
+  },
+  {
+    // Opus 5.6 is the first Opus 5.x with a `us.` profile on Bedrock.
+    id: 'us.anthropic.claude-opus-5-6',
+    label: 'Opus 5.6',
     blurb: 'Most capable',
     family: 'opus',
     isLatest: true,
     isDefault: true,
     icon: ICON,
     supportedEfforts: ALL_EFFORTS,
-    pricing: pricingFor('us.anthropic.claude-opus-4-8'),
+    pricing: pricingFor('us.anthropic.claude-opus-5-6'),
   },
   {
     id: 'us.anthropic.claude-fable-5',
