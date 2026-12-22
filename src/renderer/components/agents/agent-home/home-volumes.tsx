@@ -4,7 +4,7 @@ import { useNavigate, useRouterState } from '@tanstack/react-router'
 import { VolumeIcon } from '@renderer/components/volumes/volume-icon'
 import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@renderer/components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuPortal, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from '@renderer/components/ui/dropdown-menu'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -122,24 +122,33 @@ export function HomeVolumes({ agentSlug, hiddenVolumeId, className }: HomeVolume
                     Add Drive
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-72">
+                <DropdownMenuContent align="end" className="w-72 max-w-[calc(100vw-11rem)]">
                   <DropdownMenuLabel>Saved drives</DropdownMenuLabel>
                   {volumes.definitions.map(volume => {
                     const attached = volumes.mounts.find(m => m.volumeId === volume.id && !m.global)
+                    const label = <>
+                      <VolumeIcon type={volume.type} className="h-4 w-4 shrink-0" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate">{volume.name}</span>
+                        {(volume.sourceLabel ?? volume.hostPath) && <span className="block truncate text-xs text-muted-foreground">{volume.sourceLabel ?? volume.hostPath}</span>}
+                      </span>
+                    </>
+                    if (attached) return (
+                      <DropdownMenuItem key={volume.id} disabled>
+                        {label}
+                        <span className="text-xs text-muted-foreground">{attached.readOnly ? 'Added · Read only' : 'Added'}</span>
+                      </DropdownMenuItem>
+                    )
                     return (
-                      <div key={volume.id} className={cn('group flex items-center rounded-item', !attached && 'hover:bg-accent focus-within:bg-accent')}>
-                        <DropdownMenuItem className="min-w-0 flex-1 focus:bg-transparent" disabled={!!attached} onSelect={() => { void volumes.handleAttach(volume.id) }}>
-                          <VolumeIcon type={volume.type} className="h-4 w-4 shrink-0" />
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate">{volume.name}</span>
-                            {(volume.sourceLabel ?? volume.hostPath) && <span className="block truncate text-xs text-muted-foreground">{volume.sourceLabel ?? volume.hostPath}</span>}
-                          </span>
-                          {attached && <span className="text-xs text-muted-foreground">{attached.readOnly ? 'Added · Read only' : 'Added'}</span>}
-                        </DropdownMenuItem>
-                        {!attached && <DropdownMenuItem aria-label={`Add read-only: ${volume.name}`}
-                          className="mr-1 shrink-0 text-xs text-muted-foreground opacity-0 focus:bg-foreground/10 focus:text-foreground group-focus-within:opacity-100 group-hover:opacity-100 [@media(any-pointer:coarse)]:opacity-100"
-                          onSelect={() => { void volumes.handleAttach(volume.id, true) }}>Add read-only</DropdownMenuItem>}
-                      </div>
+                      <DropdownMenuSub key={volume.id}>
+                        <DropdownMenuSubTrigger className="[&>svg:last-child]:text-muted-foreground [&:focus>svg:last-child]:text-foreground [&[data-state=open]>svg:last-child]:text-foreground">{label}</DropdownMenuSubTrigger>
+                        <DropdownMenuPortal>
+                          <DropdownMenuSubContent>
+                            <DropdownMenuItem onSelect={() => { void volumes.handleAttach(volume.id) }}>Can write</DropdownMenuItem>
+                            <DropdownMenuItem onSelect={() => { void volumes.handleAttach(volume.id, true) }}>Read-only</DropdownMenuItem>
+                          </DropdownMenuSubContent>
+                        </DropdownMenuPortal>
+                      </DropdownMenuSub>
                     )
                   })}
                   {volumes.canCreateMount && <>

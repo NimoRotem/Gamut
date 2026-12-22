@@ -48,7 +48,7 @@ test('drive sharing updates Settings, the picker and an attached drive in anothe
     await drivesHeader.click()
     await expect(other.getByText('Restricted drive', { exact: true })).toBeVisible()
     await other.getByTestId('add-mount-menu').click()
-    await expect(other.getByRole('menuitem', { name: /^My notes/ })).toBeVisible()
+    await expect(other.getByRole('menuitem', { name: /My notes/ })).toBeVisible()
     await expect(other.getByRole('menuitem', { name: new RegExp(name) })).toHaveCount(0)
     await other.keyboard.press('Escape')
 

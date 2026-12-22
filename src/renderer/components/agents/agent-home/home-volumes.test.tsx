@@ -237,16 +237,18 @@ describe('saved volume picker', () => {
   it('offers saved sources and New Drive, disabling added sources', async () => {
     render(<HomeVolumes agentSlug="a1" />)
     await userEvent.click(screen.getByRole('button', { name: /add drive/i }))
-    expect(screen.getByRole('menuitem', { name: /code.*added/i })).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('menuitem', { name: /code.*added$/i })).toHaveAttribute('aria-disabled', 'true')
     expect(screen.getByRole('menuitem', { name: /new drive/i })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('menuitem', { name: /^notes/i }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Can write' }))
     expect(volumes.handleAttach).toHaveBeenCalledWith('v2')
     expect(volumes.handleCreateMount).not.toHaveBeenCalled()
   })
-  it('adds a saved drive read only from its row in one click, and says so once added', async () => {
+  it('adds a saved drive read only from its access menu, and says so once added', async () => {
     render(<HomeVolumes agentSlug="a1" />)
     await userEvent.click(screen.getByRole('button', { name: /add drive/i }))
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Add read-only: notes' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: /^notes/i }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Read-only' }))
     expect(volumes.handleAttach).toHaveBeenCalledOnce()
     expect(volumes.handleAttach).toHaveBeenCalledWith('v2', true)
     cleanup()
@@ -254,12 +256,12 @@ describe('saved volume picker', () => {
     render(<HomeVolumes agentSlug="a1" />)
     await userEvent.click(screen.getByRole('button', { name: /add drive/i }))
     expect(screen.getByRole('menuitem', { name: /code.*added · read only/i })).toHaveAttribute('aria-disabled', 'true')
-    expect(screen.queryByRole('menuitem', { name: 'Add read-only: code' })).not.toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: /code.*added · read only/i })).not.toHaveAttribute('aria-haspopup')
   })
   it('reaches the read-only action from the keyboard', async () => {
     render(<HomeVolumes agentSlug="a1" />)
     await userEvent.click(screen.getByRole('button', { name: /add drive/i }))
-    await userEvent.keyboard('{ArrowDown}{ArrowDown}{Enter}')
+    await userEvent.keyboard('{ArrowDown}{ArrowRight}{ArrowDown}{Enter}')
     expect(volumes.handleAttach).toHaveBeenCalledWith('v2', true)
   })
   it('retains the existing folder picker for adding a new source', async () => {
@@ -282,6 +284,7 @@ describe('saved volume picker', () => {
     await userEvent.click(screen.getByRole('button', { name: /add drive/i }))
     expect(screen.queryByRole('menuitem', { name: /new drive/i })).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('menuitem', { name: /^notes/i }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Can write' }))
     expect(volumes.handleAttach).toHaveBeenCalledWith('v2')
   })
   it('creates and attaches with the OS picker, with New Drive after a separator', async () => {
