@@ -1,0 +1,38 @@
+{
+  "sessionId": "b4fe2843-ba58-438e-88ae-cb34b8eb5bc6",
+  "agentSlug": "probe",
+  "sdkVersion": "0.3.356",
+  "cliVersion": "2.1.356",
+  "capturedAt": "2026-12-22",
+  "model": "claude-haiku-4-5-20251001",
+  "startActive": true,
+  "subagents": [
+    {
+      "parentToolId": "toolu_01D8pKaDfYA51ZDhPqNWHJ6q",
+      "taskId": "a0e0e801a121aabc2",
+      "agentId": "a0e0e801a121aabc2",
+      "subagentType": "fork",
+      "description": "fork probe"
+    }
+  ],
+  "source": "capture-fixtures.mjs (.claude/skills/update-claude-deps): direct Agent SDK query() with streaming input, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1, includePartialMessages, perTaskStopAffordance; host capture wrapper (t = ms since start, message.content = SDK frame)",
+  "description": "Real capture (SDK 0.3.356 / CLI 2.1.356). A fork completes, then the lead resumes it with SendMessage; the second run appends to the fork transcript after its first.",
+  "backgroundTasks": [
+    {
+      "taskId": "a0e0e801a121aabc2",
+      "taskType": "local_agent",
+      "startedT": 3330,
+      "prematureIdleT": null,
+      "realCompletionT": 4609
+    },
+    {
+      "taskId": "a0e0e801a121aabc2",
+      "taskType": "local_agent",
+      "startedT": 6875,
+      "prematureIdleT": null,
+      "realCompletionT": 9881
+    }
+  ],
+  "settledT": 11172,
+  "totalEntries": 140
+}

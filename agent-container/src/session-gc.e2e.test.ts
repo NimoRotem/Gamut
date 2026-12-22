@@ -145,7 +145,7 @@ describe.skipIf(!ENABLED)('session GC end-to-end (real CLI subprocesses)', () =>
 
       const session = await manager.createSession({
         initialMessage:
-          'Remember this codeword: kumquat-42. Reply with exactly: OK',
+          'Our staging server is named kumquat-42. Reply with exactly: OK',
         metadata: { isAutomated: true },
         model: MODEL,
       });
@@ -166,11 +166,11 @@ describe.skipIf(!ENABLED)('session GC end-to-end (real CLI subprocesses)', () =>
       await waitFor('OS process actually exited', () => countClaudeSubprocesses() === 0, 15_000);
 
       // Resume: next message must restart with --resume, transparently, and
-      // the model must still know the codeword — proving the SAME session
+      // the model must still know the name — proving the SAME session
       // continued, not a fresh one.
       await manager.sendMessage(
         id,
-        'What was the codeword I gave you earlier? Reply with only the codeword.'
+        'What name did I give you for our staging server? Reply with only the name.'
       );
       await waitFor(
         'resume result',

@@ -157,7 +157,8 @@ describe.skipIf(!ENABLED)('session GC durability (live, disk forensics)', () => 
       managers.push(manager);
 
       const session = await manager.createSession({
-        initialMessage: 'Remember: codeword one is papaya-7. Reply with exactly: OK',
+        // Plain facts: haiku often refuses to repeat "codewords" as a prompt injection.
+        initialMessage: 'Our staging server is named papaya-7. Reply with exactly: OK',
         metadata: { isAutomated: true },
         model: MODEL,
       });
@@ -169,7 +170,7 @@ describe.skipIf(!ENABLED)('session GC durability (live, disk forensics)', () => 
       await waitFor('A2 reaped once', () => !manager.isSessionRunning(id), 45_000);
       logDisk(configDir, 'A2 after evict#1', ['papaya-7']);
 
-      await manager.sendMessage(id, 'Remember: codeword two is walnut-9. Reply with exactly: OK');
+      await manager.sendMessage(id, 'Our production server is named walnut-9. Reply with exactly: OK');
       await waitFor('A2 second result', () => resultCount(msgs) >= 2, 120_000);
       dlog(`A2 turn-2 msgs: ${describeMessages(msgs)}`);
       logDisk(configDir, 'A2 after turn 2 (pre-evict)', ['papaya-7', 'walnut-9']);
@@ -193,7 +194,7 @@ describe.skipIf(!ENABLED)('session GC durability (live, disk forensics)', () => 
       const msgs2 = collectMessages(manager2, id);
       await manager2.sendMessage(
         id,
-        'What are codeword one and codeword two? Reply with only the two codewords.'
+        'What names did I give you for our staging and production servers? Reply with only the two names.'
       );
       await waitFor('A2 post-restart result', () => resultCount(msgs2) >= 1, 120_000);
       const reply = assistantText(msgs2);

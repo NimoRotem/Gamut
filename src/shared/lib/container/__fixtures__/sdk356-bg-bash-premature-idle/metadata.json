@@ -1,0 +1,23 @@
+{
+  "sessionId": "f13b564c-a106-4c7d-b10c-6a356b8d7a81",
+  "agentSlug": "probe",
+  "sdkVersion": "0.3.356",
+  "cliVersion": "2.1.356",
+  "capturedAt": "2026-12-22",
+  "model": "claude-haiku-4-5-20251001",
+  "startActive": true,
+  "subagents": [],
+  "source": "capture-fixtures.mjs (.claude/skills/update-claude-deps): direct Agent SDK query() with streaming input, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1, includePartialMessages, perTaskStopAffordance; host capture wrapper (t = ms since start, message.content = SDK frame)",
+  "description": "Real capture (SDK 0.3.356 / CLI 2.1.356). Explicit run_in_background:true Bash (`sleep 8`); the lead turn ends while it runs, then the completion wake turn.",
+  "backgroundTasks": [
+    {
+      "taskId": "bsmxek0kt",
+      "taskType": "local_bash",
+      "startedT": 2993,
+      "prematureIdleT": 3533,
+      "realCompletionT": 11009
+    }
+  ],
+  "settledT": 12408,
+  "totalEntries": 69
+}

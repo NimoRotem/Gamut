@@ -7,34 +7,33 @@
 // Those copies stop tracking upstream, so every SDK bump must re-extract and
 // diff them. See .claude/skills/update-claude-deps/SKILL.md (validation step 5).
 //
-// Usage (from the repo root, after `npm ci` in agent-container/):
+// Usage (from the repo root, after `npm ci` in agent-container/; no API key):
 //   node .claude/skills/update-claude-deps/extract-bundled.mjs                 # check all, exit 1 on drift
 //   node .claude/skills/update-claude-deps/extract-bundled.mjs --write         # adopt upstream for all
 //   node .claude/skills/update-claude-deps/extract-bundled.mjs --only <name>   # one entry
+//   node .claude/skills/update-claude-deps/extract-bundled.mjs --list          # what the CLI ships
+//   flag: --binary <path>  # another CLI, e.g. the previous release
 //
-// How: the CLI is a single bun-compiled binary whose JS chunks are embedded as
-// text. Each chunk starts with a `// Version: x.y.z` banner and ends with an
-// `export{...}` statement. We locate the chunk that holds what we want, stub
-// the identifiers it imports, run it in a vm and capture the result.
-//   - workflow: the bundled-workflows chunk declares each workflow as
-//     `var i="<name>",e=i,t="<description>",...` and registers it with the
-//     script as a template literal.
-//   - skill: a registration chunk (found by its menuDescription) names the
-//     function that returns the prompt text; that function lives in another
-//     chunk, which we find by its export list and evaluate with the constants
-//     it imports resolved from the binary (tool names, limits) — an identifier
-//     we cannot resolve fails loudly rather than rendering a wrong value.
-import { spawnSync } from 'node:child_process';
+// How: ask the CLI itself. Up to 2.1.336 its JS was embedded as text and this
+// script parsed it; a later release (seen in 2.1.356) ships without it. So we
+// run the installed CLI headless, bundled skills on, against a scripted API on
+// localhost (stub-api.mjs) whose "model" loads the skill or starts the workflow:
+//   - skill: its text arrives in the CLI's next request; its description is
+//     the line of the skill listing in the first one.
+//   - workflow: the CLI saves the script it runs under the session's
+//     `workflows/scripts/<name>-<run id>.js`.
+// The text is therefore exactly what a model or the workflow runtime gets.
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { startStubApi } from './stub-api.mjs';
 
 // Everything we vendor. `patches` are deliberate local edits applied to the
 // upstream text before it is compared or written — tiny and mechanical, and
 // each must still match upstream or the extractor fails (exit 2) so a human
-// looks. `constants` pins an imported identifier the resolver cannot find.
+// looks.
 const VENDORED = [
   {
     kind: 'workflow',
@@ -49,34 +48,40 @@ const VENDORED = [
     kind: 'skill',
     name: 'workflow-authoring',
     file: 'skills/workflow-authoring/SKILL.md',
-    // The registration is found by this string; it names the prompt function.
-    anchor: 'menuDescription:"Load the reference for writing Workflow tool scripts"',
     patches: [],
-    constants: {},
   },
 ];
 
+const MODEL = 'claude-opus-5-5';
+const RUN_TIMEOUT_MS = 60_000;
+
 const args = process.argv.slice(2);
 const write = args.includes('--write');
-const onlyIdx = args.indexOf('--only');
-const only = onlyIdx >= 0 ? args[onlyIdx + 1] : null;
-if (onlyIdx >= 0 && !only) fail('--only needs a value');
+const only = flagValue('--only');
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const sdkDir = path.join(repoRoot, 'agent-container', 'node_modules', '@anthropic-ai');
 const pluginDir = path.join(repoRoot, 'agent-container', 'plugin');
 
-const binary = findBinary();
-const sdkVersion = readJson(path.join(sdkDir, 'claude-agent-sdk', 'package.json')).version;
-console.log(`SDK ${sdkVersion} · ${path.relative(repoRoot, binary)}`);
-const buf = fs.readFileSync(binary);
-const text = buf.toString('latin1'); // byte-faithful view for regex scans; slices are re-decoded as utf8
+const binary = flagValue('--binary') ?? findBinary();
+
+if (args.includes('--list')) {
+  const on = await runCli({ disableBundledSkills: false });
+  const off = await runCli({ disableBundledSkills: true });
+  console.log(`CLI ${on.init.claude_code_version}`);
+  console.log(`bundled skills and workflows (hidden from our sessions): ${on.init.skills.filter((s) => !off.init.skills.includes(s)).join(', ')}`);
+  console.log(`survive disableBundledSkills: ${off.init.skills.join(', ') || '(none)'}`);
+  console.log(`  listed to the model: ${off.init.skills.filter((s) => skillDescription(off.requests, s) !== null).join(', ') || '(none)'}`);
+  process.exit(0);
+}
+
+const entries = VENDORED.filter((e) => !only || e.name === only);
+if (entries.length === 0) fail(`nothing vendored under the name "${only}"`);
 
 let drifted = 0;
-for (const entry of VENDORED) {
-  if (only && entry.name !== only) continue;
+for (const entry of entries) {
   console.log(`\n== ${entry.kind} ${entry.name}`);
-  const upstream = entry.kind === 'workflow' ? extractWorkflow(entry) : extractSkill(entry);
+  const { version, content: upstream } = entry.kind === 'workflow' ? await extractWorkflow(entry) : await extractSkill(entry);
   const content = applyPatches(upstream, entry);
   const vendored = path.join(pluginDir, entry.file);
   const rel = path.relative(repoRoot, vendored);
@@ -89,11 +94,11 @@ for (const entry of VENDORED) {
   }
   if (!fs.existsSync(vendored)) fail(`no vendored copy at ${rel}; run with --write to create it`);
   if (fs.readFileSync(vendored, 'utf8') === content) {
-    console.log(`no drift: ${rel} matches the SDK ${sdkVersion} bundle${entry.patches.length ? ' (plus local patches)' : ''}`);
+    console.log(`no drift: ${rel} matches CLI ${version}${entry.patches.length ? ' (plus local patches)' : ''}`);
     continue;
   }
   drifted++;
-  console.log(`DRIFT: ${rel} differs from the SDK ${sdkVersion} bundle\n`);
+  console.log(`DRIFT: ${rel} differs from CLI ${version}\n`);
   const tmp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'bundled-drift-')), path.basename(entry.file));
   fs.writeFileSync(tmp, content);
   const diff = spawnSync('diff', ['-u', vendored, tmp], { encoding: 'utf8' });
@@ -103,6 +108,13 @@ for (const entry of VENDORED) {
 process.exit(drifted ? 1 : 0);
 
 // ---------------------------------------------------------------------------
+
+function flagValue(name) {
+  const at = args.indexOf(name);
+  if (at < 0) return undefined;
+  if (!args[at + 1]) fail(`${name} needs a value`);
+  return args[at + 1];
+}
 
 function findBinary() {
   if (!fs.existsSync(sdkDir)) fail(`${sdkDir} missing — run npm ci in agent-container/ first`);
@@ -115,175 +127,130 @@ function findBinary() {
   return candidates[0];
 }
 
-/** Bounds of the JS chunk containing byte offset `at`: from its `// Version:` banner to its final `export{...}`. */
-function chunkAt(at) {
-  const start = text.lastIndexOf('// Version: ', at);
-  if (start < 0) fail(`no chunk banner before offset ${at}`);
-  const exp = text.indexOf('export{', at);
-  const end = exp < 0 ? -1 : text.indexOf('}', exp);
-  if (exp < 0 || end < 0) fail(`no export statement after offset ${at}`);
-  return { start, end: end + 1, source: buf.subarray(start, end + 1).toString('utf8') };
-}
-
-/** `import{a,b as c}from"..."` statements → local identifier names. */
-function importedIdentifiers(source) {
-  const ids = new Set();
-  for (const m of source.matchAll(/import\{([^}]*)\}from"[^"]+"/g)) {
-    for (const part of m[1].split(',')) {
-      const local = part.trim().split(/\s+as\s+/).pop();
-      if (local) ids.add(local);
-    }
-  }
-  return ids;
-}
-
-/** Strip the banner and import statements so a chunk can run in a bare vm context. */
-function chunkBody(source) {
-  return source
-    .replace(/^[\s\S]*?\/\/ Version: [^\n]*\n?/, '')
-    .replace(/import(?:\{[^}]*\}from|\s+[\w$]+\s+from|\s*)"[^"]+";/g, '') // named, default and bare side-effect imports
-    .replace(/export\{[^}]*\}\s*$/, '');
-}
-
 /**
- * Value of an exported constant: the one chunk that exports `id` (directly or
- * as `local as id`) and declares it as a string/number literal. Ambiguity or
- * absence returns undefined so the caller can decide.
+ * One headless CLI run whose lead turn makes `toolUse` (if given) and ends.
+ * The CLI gets a private config dir and none of the caller's environment, so
+ * nothing of the user's own setup reaches the captured text. `collect` runs
+ * before that directory is removed.
  */
-function resolveConstant(id) {
-  const found = [];
-  const exportRe = /export\{([^}]*)\}/g;
-  for (const m of text.matchAll(exportRe)) {
-    const names = m[1].split(',').map((s) => s.trim());
-    let local = null;
-    for (const n of names) {
-      const parts = n.split(/\s+as\s+/);
-      if (parts.length === 2 && parts[1] === id) local = parts[0];
-      else if (parts.length === 1 && parts[0] === id) local = id;
-    }
-    if (!local) continue;
-    const chunkStart = text.lastIndexOf('// Version: ', m.index);
-    const chunk = text.slice(chunkStart, m.index);
-    const decl = chunk.match(new RegExp(`(?<![\\w$.])${local.replace(/\$/g, '\\$')}=("(?:[^"\\\\]|\\\\.)*"|-?\\d+(?:\\.\\d+)?)(?=[,;])`));
-    if (decl) found.push(decl[1]);
-  }
-  if (found.length !== 1) return undefined;
-  const lit = found[0];
-  return lit.startsWith('"') ? JSON.parse(Buffer.from(lit, 'latin1').toString('utf8')) : Number(lit);
-}
-
-/**
- * Sandbox with every imported identifier stubbed: constants resolved from the
- * binary, objects as {}, functions as () => undefined. A called import is
- * either a feature gate or an env getter (2.1.296: `QTe()` returns
- * CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL and is tested with `!==void 0`), so
- * "unset" must be undefined — a `false` stub reads as "set" there.
- *
- * An import that resolves to no literal is often used only by a sibling
- * function the chunk also exports (2.1.303: `ZHs`, a template-literal tool
- * description, read only by `S8r` next to the skill body `b8r`), so it is left
- * out of the sandbox: reading it throws a ReferenceError that fails the run
- * (exit 2), never reading it is harmless.
- */
-function sandboxFor(source, entry, extra = {}) {
-  const sandbox = { JSON, ...extra };
-  for (const id of importedIdentifiers(source)) {
-    if (id in sandbox) continue;
-    if (entry.constants && id in entry.constants) {
-      sandbox[id] = entry.constants[id];
-    } else if (new RegExp(`(?<![\\w$])${id.replace(/\$/g, '\\$')}\\.`).test(source)) {
-      sandbox[id] = {}; // used as an object (process.env-style lookups) — absent keys are fine
-    } else if (new RegExp(`(?<![\\w$])${id.replace(/\$/g, '\\$')}\\(`).test(source)) {
-      sandbox[id] = () => undefined; // feature gate or env getter, both unset
-    } else {
-      const value = resolveConstant(id);
-      if (value === undefined) {
-        console.log(`unresolved ${id} (left undefined: reading it fails the run)`);
-        continue;
-      }
-      sandbox[id] = value;
-      console.log(`resolved ${id} = ${JSON.stringify(value)}`);
-    }
-  }
-  return sandbox;
-}
-
-/** vm.runInNewContext, with any error (e.g. a read of an unresolved import) failing the run as exit 2. */
-function runSandboxed(code, sandbox, entry) {
-  try {
-    return vm.runInNewContext(code, sandbox, { timeout: 5000 });
-  } catch (err) {
-    const hint = err instanceof Error && err.name === 'ReferenceError'
-      ? ' — an import that resolves to no literal; pin it under constants: {} in VENDORED'
-      : '';
-    fail(`${entry.name}: ${err.message}${hint}`);
-  }
-}
-
-function extractWorkflow(entry) {
-  // The name is the first `var` of its declaration. Up to 2.1.325 one chunk
-  // held every workflow (`var i="<name>",e=i,t="<description>",...`); 2.1.330
-  // gives each its own chunk (`var e="<name>",t="<description>",...`). Both
-  // end with `export{<fn> as initBundledWorkflows}`, which tells the workflow
-  // chunk apart from other code that names the same string.
-  const name = entry.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const hits = [...text.matchAll(new RegExp(`var [\\w$]+="${name}",[\\w$]+=`, 'g'))]
-    .map((m) => m.index)
-    .filter((at) => {
-      const exp = text.indexOf('export{', at);
-      const end = exp < 0 ? -1 : text.indexOf('}', exp);
-      return end >= 0 && /export\{\w+ as initBundledWorkflows\}$/.test(text.slice(exp, end + 1));
-    });
-  if (hits.length === 0) fail(`no bundled workflow named "${entry.name}" in the binary (no \`var x="${entry.name}",\` declaration in a chunk ending in initBundledWorkflows)`);
-  if (hits.length > 1) fail(`${hits.length} bundled-workflow chunks declare "${entry.name}" — the bundle layout changed`);
-  const { source } = chunkAt(hits[0]);
-  const init = source.match(/export\{(\w+) as initBundledWorkflows\}/)[1];
-  // The registration helper is a minified import whose name may contain `$`
-  // (2.1.280: `q$r(`), so match beyond \w.
-  const register = source.match(/([\w$]+)\(`export const meta/);
-  if (!register) fail('registration call before `export const meta` not found — the bundle layout changed');
-
-  const captured = [];
-  const sandbox = sandboxFor(source, entry, {
-    captured,
-    [register[1]]: (script, meta) => captured.push({ script, meta }),
+async function runCli({ disableBundledSkills, toolUse, collect }) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'extract-bundled-'));
+  let called = false;
+  const api = await startStubApi((body) => {
+    // Only the lead turn has the Workflow tool; side requests and workflow agents get "done".
+    if (!toolUse || called || !body.tools?.some((t) => t.name === 'Workflow')) return null;
+    called = true;
+    return [{ type: 'tool_use', id: 'toolu_extract', ...toolUse }];
   });
-  runSandboxed(`${chunkBody(source)};${init}();`, sandbox, entry);
-  const hit = captured.find((c) => c.meta?.name === entry.name);
-  if (!hit || typeof hit.script !== 'string') fail(`registration for workflow "${entry.name}" was not captured`);
-  console.log(`upstream: ${hit.meta.description}`);
-  return hit.script;
+  try {
+    const child = spawn(
+      binary,
+      [
+        '-p', 'hi', '--model', MODEL, '--permission-mode', 'bypassPermissions', '--output-format', 'stream-json', '--verbose',
+        '--settings', JSON.stringify({ enableWorkflows: true, disableBundledSkills }),
+      ],
+      {
+        cwd: home,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: {
+          PATH: process.env.PATH, TMPDIR: os.tmpdir(), HOME: home, CLAUDE_CONFIG_DIR: home,
+          ANTHROPIC_API_KEY: 'stub', ANTHROPIC_BASE_URL: api.url, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+        },
+      },
+    );
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => (stdout += d));
+    child.stderr.on('data', (d) => (stderr += d));
+    const timer = setTimeout(() => child.kill('SIGKILL'), RUN_TIMEOUT_MS);
+    const [code, signal] = await new Promise((resolve, reject) => {
+      child.on('error', reject);
+      child.on('close', (...exit) => resolve(exit));
+    });
+    clearTimeout(timer);
+    const frames = stdout.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l));
+    const init = frames.find((f) => f.type === 'system' && f.subtype === 'init');
+    const detail = `exit ${signal ?? code}\n${stderr.slice(-2000)}`;
+    if (!init) fail(`the CLI sent no init message (${detail})`);
+    if (toolUse && !called) fail(`the CLI made no request that offers the Workflow tool (${detail})`);
+    return { init, requests: api.requests, frames, collected: collect?.(home) };
+  } finally {
+    api.close();
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
 }
 
-function extractSkill(entry) {
-  const at = text.indexOf(entry.anchor);
-  if (at < 0) fail(`skill "${entry.name}" registration anchor not found: ${entry.anchor}`);
-  const reg = chunkAt(at);
-  // 2.1.300 made the method `async` and minified the wrapper to `$tr`, so
-  // allow both and match names beyond \w (as for workflows above).
-  const wrapper = reg.source.match(/(?:async )?getPromptForCommand\(\)\{return ([\w$]+)\(\)\}/);
-  if (!wrapper) fail(`${entry.name}: getPromptForCommand shape changed`);
-  const bodyFn = reg.source.match(new RegExp(`function ${escapeRe(wrapper[1])}\\(\\)\\{return\\[\\{type:"text",text:([\\w$]+)\\(\\)\\}\\]\\}`));
-  if (!bodyFn) fail(`${entry.name}: prompt wrapper shape changed`);
-  const descM = reg.source.match(/description:`((?:[^`\\]|\\.)*)`/);
-  if (!descM) fail(`${entry.name}: description template not found`);
-  const description = runSandboxed('`' + descM[1] + '`', sandboxFor(reg.source, entry), entry);
-
-  // The body function lives in another chunk: the one that both defines and exports it.
-  const fn = bodyFn[1];
-  const candidates = [];
-  const defRe = new RegExp(`function ${escapeRe(fn)}\\(\\)\\{`, 'g');
-  for (const m of text.matchAll(defRe)) {
-    const c = chunkAt(m.index);
-    if (new RegExp(`export\\{[^}]*(?<![\\w$])${escapeRe(fn)}(?![\\w$])[^}]*\\}\\s*$`).test(c.source)) candidates.push(c);
+/** Every text block the CLI sent, across all requests. */
+function* sentTexts(requests) {
+  for (const { messages, system } of requests) {
+    for (const content of [system, ...messages.map((m) => m.content)]) {
+      if (typeof content === 'string') yield content;
+      else for (const block of content ?? []) if (typeof block.text === 'string') yield block.text;
+    }
   }
-  if (candidates.length !== 1) fail(`${entry.name}: expected exactly one chunk defining and exporting ${fn}(), found ${candidates.length}`);
-  const body = candidates[0];
-  const sandbox = sandboxFor(body.source, entry);
-  const promptText = runSandboxed(`${chunkBody(body.source)};${fn}();`, sandbox, entry);
-  if (typeof promptText !== 'string' || promptText.length < 500) fail(`${entry.name}: prompt text not captured`);
-  console.log(`upstream: ${description}`);
-  return `---\nname: ${entry.name}\ndescription: ${JSON.stringify(description)}\n---\n\n${promptText.trim()}\n`;
+}
+
+/** The skill's line in the listing the model reads, or null if it is not listed. */
+function skillDescription(requests, name) {
+  const line = new RegExp(`^- ${escapeRe(name)}: (.+)$`, 'm');
+  for (const text of sentTexts(requests)) {
+    const hit = text.match(line);
+    if (hit) return hit[1];
+  }
+  return null;
+}
+
+/** The tool call's error text, or null when it succeeded. */
+function toolError(frames) {
+  for (const f of frames) {
+    if (f.type !== 'user' || !Array.isArray(f.message?.content)) continue;
+    const hit = f.message.content.find((b) => b.type === 'tool_result' && b.tool_use_id === 'toolu_extract');
+    if (hit) return hit.is_error ? JSON.stringify(hit.content) : null;
+  }
+  return 'no tool result';
+}
+
+async function extractWorkflow(entry) {
+  const { init, frames, collected } = await runCli({
+    disableBundledSkills: false,
+    toolUse: { name: 'Workflow', input: { name: entry.name, args: 'probe' } },
+    collect: (home) =>
+      fs
+        .readdirSync(home, { recursive: true })
+        .filter((f) => path.basename(path.dirname(f)) === 'scripts' && path.basename(f).startsWith(`${entry.name}-`) && f.endsWith('.js'))
+        .map((f) => fs.readFileSync(path.join(home, f), 'utf8')),
+  });
+  const error = toolError(frames);
+  if (error) fail(`workflow "${entry.name}" did not start: ${error}`);
+  if (collected.length !== 1) fail(`expected one saved script for workflow "${entry.name}", found ${collected.length} — the CLI saves them elsewhere now`);
+  if (!collected[0].startsWith('export const meta')) fail(`the saved script of "${entry.name}" does not start with \`export const meta\``);
+  return { version: init.claude_code_version, content: collected[0] };
+}
+
+async function extractSkill(entry) {
+  const { init, requests, frames } = await runCli({
+    disableBundledSkills: false,
+    toolUse: { name: 'Skill', input: { skill: entry.name } },
+  });
+  const error = toolError(frames);
+  if (error) fail(`skill "${entry.name}" did not load: ${error}`);
+  const description = skillDescription(requests, entry.name);
+  if (!description) fail(`skill "${entry.name}" is not in the skill listing — the listing format changed`);
+  // The text blocks that follow the tool result, minus the CLI's own reminders.
+  const after = requests
+    .map(({ messages }) => {
+      const blocks = messages.flatMap((m) => (Array.isArray(m.content) ? m.content : [{ type: 'text', text: m.content }]));
+      const at = blocks.findIndex((b) => b.type === 'tool_result' && b.tool_use_id === 'toolu_extract');
+      return at < 0 ? [] : blocks.slice(at + 1).filter((b) => b.type === 'text' && !b.text.startsWith('<system-reminder>'));
+    })
+    .find((blocks) => blocks.length > 0);
+  if (after?.length !== 1 || after[0].text.length < 500) {
+    fail(`expected one text block with the body of skill "${entry.name}", found ${after?.length ?? 0} — how the CLI sends a skill changed`);
+  }
+  return {
+    version: init.claude_code_version,
+    content: `---\nname: ${entry.name}\ndescription: ${JSON.stringify(description)}\n---\n\n${after[0].text.trim()}\n`,
+  };
 }
 
 function applyPatches(content, entry) {
@@ -298,11 +265,7 @@ function applyPatches(content, entry) {
 }
 
 function escapeRe(s) {
-  return s.replace(/\$/g, '\\$');
-}
-
-function readJson(p) {
-  return JSON.parse(fs.readFileSync(p, 'utf8'));
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function fail(msg) {

@@ -1,0 +1,39 @@
+{
+  "sessionId": "80e5b6a5-6aa9-4e99-994d-708bd85d1adb",
+  "agentSlug": "probe",
+  "sdkVersion": "0.3.356",
+  "cliVersion": "2.1.356",
+  "capturedAt": "2026-12-22",
+  "model": "claude-haiku-4-5-20251001",
+  "startActive": true,
+  "subagents": [
+    {
+      "parentToolId": "toolu_016tLU32xs9Bs65domRFGjAn",
+      "taskId": "a21ec506267986316",
+      "agentId": "a21ec506267986316",
+      "subagentType": "general-purpose",
+      "description": "bg probe"
+    }
+  ],
+  "source": "capture-fixtures.mjs (.claude/skills/update-claude-deps): direct Agent SDK query() with streaming input, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1, includePartialMessages, perTaskStopAffordance; host capture wrapper (t = ms since start, message.content = SDK frame)",
+  "description": "Real capture (SDK 0.3.356 / CLI 2.1.356). Explicit run_in_background:true subagent that runs a foreground `sleep 5`; the lead turn ends while it runs, then the completion wake turn.",
+  "backgroundTasks": [
+    {
+      "taskId": "a21ec506267986316",
+      "taskType": "local_agent",
+      "startedT": 2616,
+      "prematureIdleT": null,
+      "realCompletionT": 10550
+    },
+    {
+      "taskId": "blenmf6a1",
+      "taskType": "local_bash",
+      "startedT": 7955,
+      "prematureIdleT": null,
+      "realCompletionT": 9969,
+      "parentTaskId": "a21ec506267986316"
+    }
+  ],
+  "settledT": 11672,
+  "totalEntries": 84
+}

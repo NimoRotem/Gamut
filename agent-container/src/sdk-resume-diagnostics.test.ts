@@ -68,18 +68,19 @@ it('resumes genuine SDK foreign-ID history without sending that ID to Anthropic 
   expect(before.length).toBeGreaterThan(0);
   expect(before[0].requestId).toBe('req-router');
   direct = true;
-  // Prove the mock endpoint catches the actual SDK bug before applying the fix.
-  await expect(turn()).rejects.toThrow();
-  expect(requests.at(-1)?.diagnostics?.previous_message_id).toBe('gen-router');
-  prepareResumeDiagnostics(sessionId!, configDir);
+  // The CLI itself leaves out an ID that is not Anthropic's (2.1.336 still
+  // sent it, which the mock endpoint refuses like the real one).
   await turn();
   expect(requests.at(-1)?.diagnostics).toEqual({ previous_message_id: null });
+  // Our own reset stays compatible with it: history intact, only the foreign
+  // row's request ID gone.
+  prepareResumeDiagnostics(sessionId!, configDir);
+  await turn();
+  expect(requests.at(-1)?.diagnostics).toEqual({ previous_message_id: 'msg_direct' });
   expect(JSON.stringify(requests.at(-1)?.messages)).toContain('Remember 84723');
   for (const row of before) {
     const after = foreignMessages().find(candidate => candidate.uuid === row.uuid);
     const { requestId: _, ...preserved } = row;
     expect(after).toEqual(preserved);
   }
-  await turn();
-  expect(requests.at(-1)?.diagnostics).toEqual({ previous_message_id: 'msg_direct' });
 }, 60_000);

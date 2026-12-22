@@ -10,6 +10,8 @@ import { diagnosticAssistantSchema } from './resume-diagnostics-schema';
  * an Anthropic ID. OpenRouter supplies request IDs too, so a resumed query
  * sends its gen-* ID as diagnostics.previous_message_id and Anthropic rejects
  * it. Remove that diagnostic hint, never the message ID, content or usage.
+ * CLI 2.1.356 no longer sends such an ID (sdk-resume-diagnostics.test.ts), so
+ * this is now only a safeguard.
  * Keep malformed/unknown lines verbatim, as the SDK does when resuming.
  */
 export function resetForeignDiagnostics(transcript: string): string {
