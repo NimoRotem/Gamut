@@ -96,20 +96,20 @@ function uniqueName(base: string, taken: Set<string>): string {
  */
 export async function addMount(
   slug: string, type: string, config: unknown, viewer: VolumeViewer,
-  { onlyNew, ...options }: { name?: string; visibility?: 'public' | 'private'; onlyNew?: boolean } = {},
+  { onlyNew, readOnly = false, ...options }: { name?: string; visibility?: 'public' | 'private'; onlyNew?: boolean; readOnly?: boolean } = {},
 ): Promise<MountedVolume & { unchanged?: true }> {
   const row = await prepareVolumeDefinition({ type, config, ...options }, viewer)
   const match = await reusableVolume(row, viewer)
   if (match && onlyNew) throw new VolumeError(`This folder is already the drive ${match.name}. Delete it in Settings → Drives, or pick another folder.`, 409)
   if (match) {
     const had = (await getMounts(slug)).some(mount => mount.volumeId === match.id && !mount.global)
-    return { ...await attachMount(slug, match.id, viewer), ...(had ? { unchanged: true as const } : {}) }
+    return { ...await attachMount(slug, match.id, viewer, { readOnly }), ...(had ? { unchanged: true as const } : {}) }
   }
   const id = randomUUID()
   const name = await availableMountName(slug, row.name)
   await batch([
     db.insert(volumeDefinitions).values(row),
-    db.insert(agentVolumes).values({ id, agentSlug: slug, volumeId: row.id, name, createdAt: new Date() }),
+    db.insert(agentVolumes).values({ id, agentSlug: slug, volumeId: row.id, name, readOnly, createdAt: new Date() }),
   ])
   const mount = (await getMounts(slug)).find(m => m.id === id)
   if (!mount) throw new VolumeError('Drive could not be loaded', 404)

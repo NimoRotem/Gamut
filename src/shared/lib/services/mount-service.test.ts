@@ -11,6 +11,7 @@ import { createTestDatabase, type TestDatabase } from '@shared/lib/db/testing/cr
 import { agents, agentVolumes, volumeDefinitions } from '@shared/lib/db/schema'
 import { addMount, agentsWithVolume, attachMount, getMounts, getMountsWithHealth, listVolumes, removeMount, resolveMountPath, resolveVolume, setMountReadOnly, volumeSummary } from './mount-service'
 import { createVolumeDefinition, updateVolumeDefinition } from './volume-service'
+import { addMountSchema } from './mount-schema'
 import { volumeHealth } from '@shared/lib/volumes/volume-health'
 import { BaseMountableVolume } from '@shared/lib/volumes/base-mountable-volume'
 
@@ -49,6 +50,12 @@ describe('one drive per source', () => {
     expect(await add(folder('brain'))).toEqual({ ...first, unchanged: true })
     expect(await addMount('agent-b', 'local', { path: folder('brain') }, viewer)).toMatchObject({ volumeId: first.volumeId, name: 'brain' })
     expect((await getMounts('test-agent')).map(mount => mount.name)).toEqual(['brain'])
+  })
+  it('adds read only when asked, for a new drive and for a source that already has one', async () => {
+    const created = await addMount('test-agent', 'local', { path: folder('brain') }, viewer, { readOnly: true })
+    expect(created.readOnly).toBe(true)
+    expect(addMountSchema.parse({ type: 'local', config: {}, readOnly: true })).toMatchObject({ readOnly: true })
+    expect((await addMount('agent-b', 'local', { path: folder('brain') }, viewer, { readOnly: true })).readOnly).toBe(true)
   })
   it('refuses a source that already has a drive when only a new drive will do', async () => {
     await add(folder('brain'))

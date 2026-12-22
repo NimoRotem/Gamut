@@ -47,6 +47,7 @@ test('reuses a saved volume, edits its definition, and detaches without deleting
     await page.getByTestId('add-mount-menu').click()
     await expect(page.getByRole('menuitem', { name: 'New Drive' })).toBeVisible()
     await page.getByRole('menuitem', { name: renamed, exact: false }).click()
+    await page.getByRole('menuitem', { name: 'Can write' }).click()
     await expect(page.getByRole('button', { name: 'Drive actions' })).toBeVisible()
     const secondMounts = await (await request.get(`/api/agents/${second.slug}/mounts`)).json() as Array<{ id: string; volumeId: string; name: string }>
     expect(secondMounts).toMatchObject([{ volumeId, name: renamed }])

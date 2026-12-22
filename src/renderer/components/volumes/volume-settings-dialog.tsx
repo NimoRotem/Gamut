@@ -22,6 +22,7 @@ export function VolumeSettingsDialog({ volume, attachToAgent = false, onSave, on
   const [details, setDetails] = useState<VolumeDetails>({
     name: volume?.name ?? '',
     visibility: volume ? volume.visibility : isAuthMode ? 'private' : 'public',
+    ...(attachToAgent ? { readOnly: false } : {}),
   })
   const [selected, setSelected] = useState<{ definition: VolumeSetupDefinition; config: unknown } | null>(null)
   const [starting, setStarting] = useState<string | null>(null)

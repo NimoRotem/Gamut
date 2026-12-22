@@ -34,9 +34,9 @@ export function useAddMount() {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: async (data: { agentSlug: string; name?: string; visibility?: 'public' | 'private'; onlyNew?: boolean } & (
+    mutationFn: async (data: { agentSlug: string; name?: string; visibility?: 'public' | 'private'; onlyNew?: boolean; readOnly?: boolean } & (
       { hostPath: string; volumeId?: never; type?: never; config?: never }
-      | { volumeId: string; readOnly?: boolean; hostPath?: never; type?: never; config?: never }
+      | { volumeId: string; hostPath?: never; type?: never; config?: never }
       | (VolumeSource & { volumeId?: never; hostPath?: never })
     )) => {
       if (!data.volumeId && !data.type && !data.hostPath) {
@@ -47,7 +47,7 @@ export function useAddMount() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data.volumeId
           ? { volumeId: data.volumeId, readOnly: data.readOnly }
-          : { ...volumeConfigSchema.parse(data.type ? { type: data.type, config: data.config } : { type: 'local', config: { path: data.hostPath } }), name: data.name, visibility: data.visibility, onlyNew: data.onlyNew }),
+          : { ...volumeConfigSchema.parse(data.type ? { type: data.type, config: data.config } : { type: 'local', config: { path: data.hostPath } }), name: data.name, visibility: data.visibility, onlyNew: data.onlyNew, readOnly: data.readOnly || undefined }),
       })
       if (!res.ok) throw new Error(await parseErrorMessage(res, 'Failed to add drive'))
       // The route adds the attached definition's id and name to the mount's summary, and `unchanged` when the agent already had the source's drive.
@@ -146,21 +146,21 @@ export function useVolumesManager(agentSlug: string) {
   // A drive change the running agent could not take marks it stale, and a stop clears it.
   const pendingRestart = canModifyMounts && isAgentRunning && agent?.stale === true
 
-  const handleCreateMount = async ({ name, source, visibility }: VolumeSettingsInput) => {
+  const handleCreateMount = async ({ name, source, visibility, readOnly }: VolumeSettingsInput) => {
     if (!canModifyMounts) throw new Error('You do not have permission to add drives to this agent')
     const validatedSource = volumeConfigSchema.parse(source)
     if (validatedSource.type === 'local' && !canUseHostFeatures()) throw new Error('Select a folder in the desktop app')
     setOperationError(null)
     // Create + attach through one atomic API operation. Let the dialog surface
     // errors and retain the form so retrying cannot leave an unused definition.
-    await addMount.mutateAsync({ agentSlug, ...validatedSource, name, visibility })
+    await addMount.mutateAsync({ agentSlug, ...validatedSource, name, visibility, readOnly })
   }
 
-  const handleAttach = async (volumeId: string) => {
+  const handleAttach = async (volumeId: string, readOnly?: boolean) => {
     if (!canModifyMounts) return
     try {
       setOperationError(null)
-      await addMount.mutateAsync({ agentSlug, volumeId })
+      await addMount.mutateAsync({ agentSlug, volumeId, readOnly })
     } catch (error) {
       setOperationError(error instanceof Error ? error.message : 'Failed to add drive')
     }

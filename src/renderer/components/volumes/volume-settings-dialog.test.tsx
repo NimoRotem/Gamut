@@ -7,6 +7,10 @@ vi.mock('@renderer/lib/capabilities', () => ({ canUseHostFeatures: () => true })
 vi.mock('@renderer/context/user-context', () => ({ useUser: () => ({ isAuthMode: false, isAdmin: true }) }))
 import { VolumeSettingsDialog } from './volume-settings-dialog'
 
+Element.prototype.scrollIntoView = vi.fn()
+Element.prototype.hasPointerCapture = vi.fn(() => false)
+Element.prototype.releasePointerCapture = vi.fn()
+
 const picker = vi.fn()
 beforeEach(() => {
   picker.mockReset()
@@ -18,6 +22,20 @@ afterEach(() => {
 })
 
 describe('volume folder selection', () => {
+  it("asks this agent's access only when adding to an agent, and saves the choice", async () => {
+    picker.mockResolvedValue({ path: '/documents' })
+    const save = vi.fn()
+    render(<VolumeSettingsDialog attachToAgent onSave={save} onClose={vi.fn()} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Local folder' }))
+    await userEvent.click(screen.getByRole('combobox', { name: "This agent's access" }))
+    await userEvent.click(screen.getByRole('option', { name: 'Read-only' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Create and add' }))
+    expect(save).toHaveBeenCalledWith({ name: 'documents', source: { type: 'local', config: { path: '/documents' } }, visibility: 'public', readOnly: true })
+    cleanup()
+    render(<VolumeSettingsDialog onSave={vi.fn()} onClose={vi.fn()} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Local folder' }))
+    expect(screen.queryByRole('combobox', { name: "This agent's access" })).not.toBeInTheDocument()
+  })
   it('keeps the chosen folder and custom name when the picker is cancelled', async () => {
     picker.mockResolvedValueOnce({ path: '/documents' }).mockResolvedValueOnce(null)
     const save = vi.fn()

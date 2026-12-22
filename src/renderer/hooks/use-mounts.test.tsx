@@ -47,6 +47,13 @@ describe('useAddMount', () => {
     expect(mockApiFetch).toHaveBeenCalledOnce()
     expect(JSON.parse(String(mockApiFetch.mock.calls[0][1]?.body))).toEqual({ type: 'local', config: { path: '/srv/reports' }, name: 'Reports', visibility: 'private' })
   })
+  it('sends read-only on create only when chosen, so a server without the field still creates writable drives', async () => {
+    const { result } = renderHook(() => useAddMount(), { wrapper: Wrapper })
+    await act(() => result.current.mutateAsync({ agentSlug: 'a1', hostPath: '/srv/a', readOnly: true }))
+    await act(() => result.current.mutateAsync({ agentSlug: 'a1', hostPath: '/srv/b', readOnly: false }))
+    expect(JSON.parse(String(mockApiFetch.mock.calls[0][1]?.body))).toMatchObject({ readOnly: true })
+    expect(JSON.parse(String(mockApiFetch.mock.calls[1][1]?.body))).not.toHaveProperty('readOnly')
+  })
 
 })
 

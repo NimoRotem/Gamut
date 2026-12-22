@@ -33,7 +33,7 @@ function PickerVolumeSetup({ initialDetails, onSubmit, onBack, onCancel, isSavin
   const [details, setDetails] = useState(initialDetails)
 
   return <>
-    <VolumeSetupHeader title="Set up Gamut drive" description="Choose a drive your org shares, or make one. Agents you add it to get read/write access."
+    <VolumeSetupHeader title="Set up Gamut drive" description="Choose a drive your org shares, or make one."
       Logo={GamutLogo} steps={['Source', 'Details']} step={1} />
     <form className="space-y-4" onSubmit={event => { event.preventDefault(); if (drive) void onSubmit({ volumeId: drive.id }, details) }}>
       <VolumeFolderPicker source={gamutDrives} accountId="" initial={null} selected={drive?.name ?? null} disabled={isSaving} onChange={picked => {
