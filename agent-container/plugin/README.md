@@ -48,7 +48,9 @@ header). We disable the bundled set
 guidance) and keep only what we want. Keep these files identical to upstream
 except for the `patches` listed per entry in the extractor's `VENDORED` table
 (today: the usage hint in deep-research says `gamut:deep-research`, because a
-plugin workflow is addressed by its qualified name). The extractor applies the
+plugin workflow is addressed by its qualified name; and workflow-authoring
+states how many agents run at once as the rule our containers use, because the
+CLI prints the number for the machine it runs on). The extractor applies the
 same patches to the upstream text before diffing, so the drift check stays a
 plain diff. On every `@anthropic-ai/claude-agent-sdk` bump:
 
