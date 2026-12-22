@@ -3,8 +3,8 @@
  *
  * Three cross-cutting concerns are handled once here instead of at every call site:
  *
- *  1. Reporting — EVERY mutation and (post-retry) query failure is reported to
- *     Sentry via the cache-level `onError`. This is the safety net that makes
+ *  1. Reporting — EVERY mutation and (post-retry) query failure, except an
+ *     aborted or cancelled one, is reported to Sentry via the cache-level `onError`. This is the safety net that makes
  *     silent failures observable, regardless of whether the call site handles
  *     the error.
  *
@@ -73,6 +73,8 @@ function messageFromError(error: unknown): string {
 
 /** Exported for unit tests. Report to Sentry, then toast unless opted out. */
 export function handleMutationError(error: unknown, meta?: MutationMeta): void {
+  // An aborted request is not a failure.
+  if (error instanceof Error && error.name === 'AbortError') return
   captureRendererException(error, { tags: { source: 'mutation' } })
   if (meta?.skipGlobalErrorToast) return
   if (meta?.agentRuntimeErrorsShownInline && resolveAgentRuntimeErrorPreview(error)) return
