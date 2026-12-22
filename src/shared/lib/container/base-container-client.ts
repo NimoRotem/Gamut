@@ -1489,6 +1489,7 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
       const hostAuthHeaders = await this.getHostAuthHeaders()
 
       const controller = new AbortController()
+      const deadlineAtMs = Date.now() + timeoutMs
       timeoutId = setTimeout(() => controller.abort(), timeoutMs)
 
       // Older images ignore unknown body fields on POST /sessions. Use a
@@ -1499,6 +1500,7 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...hostAuthHeaders },
         body: JSON.stringify({
+          deadlineAtMs,
           metadata: options.metadata,
           llmProviderId: selected.llmProviderId,
           llmRuntime,

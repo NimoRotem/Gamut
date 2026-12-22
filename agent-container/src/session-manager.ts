@@ -256,10 +256,10 @@ export class SessionManager extends EventEmitter {
    *
    * This ensures the session ID matches Claude's JSONL file name.
    */
-  async createSession(request: CreateSessionRequest): Promise<Session> {
+  async createSession(request: CreateSessionRequest, signal?: AbortSignal): Promise<Session> {
     let submitted = false;
     try {
-      return await this.createSessionWithInput(request, () => { submitted = true; });
+      return await this.createSessionWithInput(request, () => { submitted = true; }, signal);
     } catch (error) {
       if (error instanceof SessionInputNotAcceptedError) throw error;
       if (!submitted) throw new SessionInputNotAcceptedError(error);
@@ -267,7 +267,15 @@ export class SessionManager extends EventEmitter {
     }
   }
 
-  private async createSessionWithInput(request: CreateSessionRequest, beforeSend: () => void): Promise<Session> {
+  private async createSessionWithInput(request: CreateSessionRequest, beforeSend: () => void, signal?: AbortSignal): Promise<Session> {
+    const assertCreateActive = () => {
+      signal?.throwIfAborted();
+      // A resumed container can continue startup before its socket sees the close.
+      if (request.deadlineAtMs !== undefined && Date.now() >= request.deadlineAtMs) {
+        throw new Error('Session creation deadline expired');
+      }
+    };
+    assertCreateActive();
     if (!request.initialMessage) {
       throw new Error('initialMessage is required for createSession');
     }
@@ -367,6 +375,8 @@ export class SessionManager extends EventEmitter {
         completeStartup();
       });
       process.once('error', reject);
+      const onAbort = () => reject(signal?.reason);
+      signal?.addEventListener('abort', onAbort, { once: true });
       const onInitialResult = (message: SDKMessage) => {
         if (message.type !== 'result') return;
         if (message.subtype === 'success' && !message.is_error) {
@@ -382,6 +392,7 @@ export class SessionManager extends EventEmitter {
       cancelInitWait = () => {
         clearTimeout(timeout);
         process.off('error', reject);
+        signal?.removeEventListener('abort', onAbort);
         if (transcriptOnly) process.off('message', onInitialResult);
       };
     });
@@ -421,8 +432,11 @@ export class SessionManager extends EventEmitter {
     // nothing else — not the reaper, not a delete — could ever reach it.
     let claudeSessionId: string;
     try {
+      assertCreateActive();
       await process.start();
 
+      // The create request owns the process until it returns the session ID.
+      assertCreateActive();
       // From here a rejection may come after the runtime queued the input.
       beforeSend();
       // Send the initial message - this triggers Claude to emit the session ID
@@ -436,6 +450,7 @@ export class SessionManager extends EventEmitter {
           throw new Error('The transcript is missing the initial message');
         }
       }
+      assertCreateActive();
     } catch (error) {
       const discarded = await discardUnregisteredSession();
       // The SDK can queue stdin before discovering that the executable could
