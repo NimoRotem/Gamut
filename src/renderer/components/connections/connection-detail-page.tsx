@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { ChevronLeft } from 'lucide-react'
 import { Button } from '@renderer/components/ui/button'
 import { ServiceIcon } from '@renderer/components/ui/service-icon'
@@ -5,6 +6,7 @@ import { ConnectionAgentsList } from '@renderer/components/connections/connectio
 import { IntegrationRowActions } from '@renderer/components/connections/integration-row-actions'
 import { ConnectionUsageCard } from '@renderer/components/connections/connection-usage-card'
 import { ScopePolicySection } from '@renderer/components/settings/scope-policy-editor'
+import { useAccountSetupPrompt } from '@renderer/hooks/use-account-setup-prompt'
 import { ToolPolicyEditorBody } from '@renderer/components/settings/tool-policy-editor'
 import { ProxyRulesSection } from '@renderer/components/connections/proxy-rules-section'
 import {
@@ -36,6 +38,8 @@ export function ConnectionDetailPage({ row, onBack, onViewLogs, backLabel = 'Con
   // use the full inset width so the two columns can lay out like the agent home.
   useHideSettingsHeader(true)
   useFullWidthSettingsContent(true)
+  const [policiesVersion, setPoliciesVersion] = useState(0)
+  const accountSetup = useAccountSetupPrompt({ onSaved: () => setPoliciesVersion((v) => v + 1) })
   return (
     <div className="space-y-4 w-full max-w-6xl mx-auto">
       {/* Back / breadcrumb */}
@@ -91,7 +95,14 @@ export function ConnectionDetailPage({ row, onBack, onViewLogs, backLabel = 'Con
       <div className="grid gap-4 items-start grid-cols-1 xl:grid-cols-[1fr_32rem] pt-4">
         {/* Agents column */}
         <section className="min-w-0">
-          <ConnectionAgentsList type={row.type} id={row.id} name={row.name} sectioned />
+          <ConnectionAgentsList
+            type={row.type}
+            id={row.id}
+            name={row.name}
+            sectioned
+            onAccountGranted={() => void accountSetup.askOnce([row.id])}
+          />
+          {accountSetup.dialog}
         </section>
 
         {/* Permissions column */}
@@ -99,7 +110,7 @@ export function ConnectionDetailPage({ row, onBack, onViewLogs, backLabel = 'Con
           <ConnectionUsageCard row={row} onViewLogs={onViewLogs} />
 
           {row.type === 'oauth' && row.toolkit ? (
-            <ScopePolicySection accountId={row.id} toolkit={row.toolkit} />
+            <ScopePolicySection key={policiesVersion} accountId={row.id} toolkit={row.toolkit} />
           ) : (
             <section className="space-y-2 min-w-0">
               <h3 className="text-xs font-normal text-muted-foreground">Permissions</h3>

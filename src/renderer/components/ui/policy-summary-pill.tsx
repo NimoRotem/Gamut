@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { queryOptions, useQuery } from '@tanstack/react-query'
 import { apiFetch } from '@renderer/lib/api'
 import { Shield, ChevronDown } from 'lucide-react'
 import { cn } from '@shared/lib/utils/cn'
@@ -14,15 +14,19 @@ interface PolicyData {
   policies: Array<{ scope: string; decision: 'allow' | 'review' | 'block' }>
 }
 
-export function PolicySummaryPill({ accountId, onClick }: PolicySummaryPillProps) {
-  const { data } = useQuery<PolicyData>({
+export function scopePoliciesQuery(accountId: string) {
+  return queryOptions({
     queryKey: ['scope-policies', accountId],
-    queryFn: async () => {
+    queryFn: async (): Promise<PolicyData> => {
       const res = await apiFetch(`/api/policies/scope/${accountId}`)
       if (!res.ok) throw new Error('Failed to fetch policies')
       return res.json()
     },
   })
+}
+
+export function PolicySummaryPill({ accountId, onClick }: PolicySummaryPillProps) {
+  const { data } = useQuery(scopePoliciesQuery(accountId))
 
   // The scope editor pre-fills the recommended per-label baseline ('*read'=allow,
   // '*write'=review, '*destructive'=block) and persists it on Save. Saving the

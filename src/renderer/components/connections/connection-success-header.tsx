@@ -10,9 +10,11 @@ interface ConnectionSuccessHeaderProps {
   toolkit: string
   displayName: string
   account?: { id: string; displayName: string }
+  title?: string
+  subtitle?: string
 }
 
-export function ConnectionSuccessHeader({ toolkit, displayName, account }: ConnectionSuccessHeaderProps) {
+export function ConnectionSuccessHeader({ toolkit, displayName, account, title, subtitle }: ConnectionSuccessHeaderProps) {
   const rename = useRenameConnectedAccount()
   const nameRef = useRef<InlineEditableTitleHandle>(null)
   const canRename = !getProvider(toolkit)?.fixedName
@@ -22,8 +24,8 @@ export function ConnectionSuccessHeader({ toolkit, displayName, account }: Conne
         <ServiceIcon slug={toolkit} fallback="oauth" className="h-6 w-6 text-green-600" />
       </div>
       <div className="flex flex-col items-center text-center">
-        <p className="text-base font-medium capitalize">
-          {displayName} Successfully Connected!
+        <p className="text-base font-medium">
+          {title ?? <><span className="capitalize">{displayName}</span> Successfully Connected!</>}
         </p>
         {account && (
           <div className="group/name flex h-7 w-full items-center justify-center gap-1">
@@ -54,7 +56,7 @@ export function ConnectionSuccessHeader({ toolkit, displayName, account }: Conne
           </div>
         )}
         <p className="text-xs text-muted-foreground mt-1">
-          Configure what agents can do with this account.
+          {subtitle ?? 'Configure what agents can do with this account.'}
         </p>
       </div>
     </div>

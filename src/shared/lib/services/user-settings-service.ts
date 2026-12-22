@@ -227,6 +227,9 @@ export const userSettingsSchema = z.object({
   // slug or dashboard key). Unhidden from the home options menu beside New Agent.
   // Absent/empty = every card shown.
   hiddenHomeCards: z.array(z.string()).optional(),
+  // Connected accounts the user was already asked to set permissions for when
+  // handing them to an agent. Absent/empty = none asked yet.
+  accountSetupAsked: z.array(z.string()).optional(),
   defaultApiPolicy: z.enum(['allow', 'review', 'block']).default('review'),
   defaultMcpPolicy: z.enum(['allow', 'review', 'block']).default('review'),
   keepAwakeEnabled: z.boolean().default(false),

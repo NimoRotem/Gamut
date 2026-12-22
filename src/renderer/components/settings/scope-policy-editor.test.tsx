@@ -114,6 +114,20 @@ describe('ScopePolicyEditor', () => {
     expect(byScope).toEqual({ '*read': 'allow', '*write': 'review', '*destructive': 'block' })
   })
 
+  it('reports a successful Save to its host, then closes', async () => {
+    const onSaved = vi.fn()
+    const onOpenChange = vi.fn()
+    renderWithProviders(
+      <ScopePolicyEditor accountId="acc-3" toolkit="gmail" open onOpenChange={onOpenChange} onSaved={onSaved} />,
+    )
+    await waitFor(() => expect(screen.getByTestId('group-default-read')).toBeInTheDocument())
+
+    screen.getByTestId('scope-policy-save').click()
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
   it('disables Save for a configured account until a change is made', async () => {
     // Already configured → the form matches what's persisted, so nothing to save.
     policiesFixture = [{ scope: 'gmail.send', decision: 'block' }]

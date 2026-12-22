@@ -39,6 +39,7 @@ import { Button } from '@renderer/components/ui/button'
 import { Switch } from '@renderer/components/ui/switch'
 import { useUpdateUserSettings, useUserSettings, type UserSettingsData } from '@renderer/hooks/use-user-settings'
 import { useUser } from '@renderer/context/user-context'
+import { useAccountSetupPrompt } from '@renderer/hooks/use-account-setup-prompt'
 import {
   createDrawnConnection,
   deleteGraphConnection,
@@ -483,6 +484,7 @@ export function AgentGraph() {
     setConnectingFromId(null)
   }, [])
   const queryClient = useQueryClient()
+  const { askOnce: askAccountSetup, dialog: accountSetupDialog } = useAccountSetupPrompt()
   const isValidConnection: IsValidConnection<GraphEdge> = useCallback(
     (connection) => canDrawConnection(connection.source, connection.target),
     [canDrawConnection],
@@ -490,10 +492,15 @@ export function AgentGraph() {
   const onConnect: OnConnect = useCallback(
     (connection) => {
       void createDrawnConnection(connection.source, connection.target).then((created) => {
-        if (created) void queryClient.invalidateQueries({ queryKey: ['home-graph'] })
+        if (!created) return
+        void queryClient.invalidateQueries({ queryKey: ['home-graph'] })
+        if (drawnConnectionKind(connection.source, connection.target) === 'account') {
+          const accountNode = nodeKind(connection.source) === 'account' ? connection.source : connection.target
+          void askAccountSetup([nodeRef(accountNode)])
+        }
       })
     },
-    [queryClient],
+    [queryClient, askAccountSetup],
   )
 
   // Deleting a selected connector (toolbar trash or Delete/Backspace)
@@ -738,6 +745,7 @@ export function AgentGraph() {
           </Panel>
         )}
       </ReactFlow>
+      {accountSetupDialog}
     </div>
   )
 }

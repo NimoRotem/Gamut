@@ -9,9 +9,10 @@ interface ConnectionAgentsListProps {
   id: string
   name: string
   sectioned?: boolean
+  onAccountGranted?: () => void
 }
 
-export function ConnectionAgentsList({ type, id, name, sectioned = false }: ConnectionAgentsListProps) {
+export function ConnectionAgentsList({ type, id, name, sectioned = false, onAccountGranted }: ConnectionAgentsListProps) {
   const { isAuthMode, rolesReady, canAdminAgent } = useUser()
   const agents = useAgents()
   const accountAgents = useAccountAgents(type === 'oauth' ? id : '')
@@ -29,8 +30,10 @@ export function ConnectionAgentsList({ type, id, name, sectioned = false }: Conn
     error={agents.error ?? assignment.error}
     onToggle={async (slug, next) => {
       if (type === 'oauth') {
-        if (next) await assignAccount.mutateAsync({ agentSlug: slug, accountIds: [id] })
-        else await removeAccount.mutateAsync({ agentSlug: slug, accountId: id })
+        if (next) {
+          await assignAccount.mutateAsync({ agentSlug: slug, accountIds: [id] })
+          onAccountGranted?.()
+        } else await removeAccount.mutateAsync({ agentSlug: slug, accountId: id })
       } else {
         if (next) await assignMcp.mutateAsync({ agentSlug: slug, mcpIds: [id] })
         else await removeMcp.mutateAsync({ agentSlug: slug, mcpId: id })
