@@ -1757,6 +1757,14 @@ export const COMMON_MCP_SERVERS: CommonMcpServer[] = [
     category: 'Search & AI',
   },
   {
+    slug: 'staticbox',
+    displayName: 'StaticBox',
+    description: 'Always-on real Chrome on a fixed US home IP that stays signed in between runs',
+    url: 'https://staticbox.co/mcp',
+    authType: 'oauth',
+    category: 'Search & AI',
+  },
+  {
     slug: 'zenrows',
     displayName: 'ZenRows',
     description: 'Web scraping API — anti-bot bypass, proxies, and structured extraction',
