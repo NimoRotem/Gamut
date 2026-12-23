@@ -1616,7 +1616,8 @@ describe('OAuth callback — postMessage origin', () => {
     expect(html).not.toContain('evil.example.com')
     expect(mockValidateAndConsumeOAuthErrorResponse).toHaveBeenCalledWith(
       'xyz',
-      'https://evil.example.com'
+      'https://evil.example.com',
+      undefined
     )
     expect(mockCompleteOAuthFlow).not.toHaveBeenCalled()
   })
@@ -1661,7 +1662,8 @@ describe('OAuth callback — postMessage origin', () => {
     expect(mockCompleteOAuthFlow).toHaveBeenCalledWith(
       'xyz',
       'abc',
-      'https://auth.example.com'
+      'https://auth.example.com',
+      undefined
     )
   })
 
@@ -1895,7 +1897,7 @@ describe('desktop app driving a cloud workspace (SUP-2144)', () => {
     authState.signedIn = true
     mockCompleteOAuthFlow.mockResolvedValue({ success: false, error: 'Nope', electron: true, redirectWasScheme: false })
     const finished = await app.request(`${REQUEST_ORIGIN}${CALLBACK}${deepLink.search}`)
-    expect(mockCompleteOAuthFlow).toHaveBeenCalledExactlyOnceWith(state, 'abc', 'https://auth.example.com')
+    expect(mockCompleteOAuthFlow).toHaveBeenCalledExactlyOnceWith(state, 'abc', 'https://auth.example.com', 'user-1')
     // The app reads the result from this page, so it must not be another hand-off.
     const html = await finished.text()
     expect(html).toContain('"error":"Nope"')

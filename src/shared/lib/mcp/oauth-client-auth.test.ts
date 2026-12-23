@@ -108,7 +108,7 @@ describe('token exchange client authentication (SUP-2027)', () => {
       ...authServer,
     }))
     return initiateNewServerOAuth(
-      'https://mcp.example.com/mcp', 'Test', ['http://localhost/callback'], false, 'user-1',
+      'https://mcp.example.com/mcp', 'Test', ['http://localhost/callback'], false, undefined,
       undefined, 'static-client', 'static-secret',
     )
   }

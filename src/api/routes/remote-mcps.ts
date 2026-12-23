@@ -13,6 +13,7 @@ import {
   McpOAuthSetupError,
 } from '@shared/lib/mcp/oauth'
 import { readFlowDelivery } from '@shared/lib/mcp/oauth-pending-flows'
+import type { McpOAuthDelivery } from '@shared/lib/mcp/oauth-pending-flow-schema'
 import type { McpToolInfo } from '@shared/lib/mcp/types'
 import { orderRedirectCandidates } from '@shared/lib/mcp/common-servers'
 import { getAppBaseUrlFromRequest, getCurrentUserId } from '@shared/lib/auth/config'
@@ -163,7 +164,7 @@ async function buildRedirectCandidates(
     // eslint-disable-next-line local-rules/no-unhandled-throwing-builtins -- c.req.url is always a valid URL
     ? new URL(c.req.url).origin
     : await getAppBaseUrlFromRequest(c)
-  const httpRedirect = `${baseUrl}/api/remote-mcps/oauth-callback`
+  const httpRedirect = `${baseUrl.replace(/\/+$/, '')}/api/remote-mcps/oauth-callback`
   return options.electron
     ? [`${protocol}://mcp-oauth-callback`, httpRedirect]
     : [httpRedirect]
@@ -235,7 +236,17 @@ const RELAYED_CALLBACK_PARAMS = ['code', 'state', 'iss', 'error']
 const relayCallbackToDesktop: MiddlewareHandler = async (c, next) => {
   const state = c.req.query('state')
   if (!isAuthMode() || !state || c.req.query(DESKTOP_RELAY_PARAM)) return next()
-  const delivery = await readFlowDelivery(state)
+  let delivery: McpOAuthDelivery | null
+  try {
+    delivery = await readFlowDelivery(state)
+  } catch (error) {
+    // Which client is waiting is unknown, so no code is exchanged and the flow stays pending.
+    console.error('[remote-mcps] Could not read how to deliver the OAuth callback:', error)
+    return c.html(renderMcpOAuthCallbackHtml(
+      { type: 'mcp-oauth-callback', state, success: false, error: 'Could not finish the sign-in. Try again' },
+      'Could not finish the sign-in. Try again. You can close this window.',
+    ))
+  }
   if (!delivery?.electron || delivery.redirectWasScheme) return next()
 
   const params = new URLSearchParams({ [DESKTOP_RELAY_PARAM]: '1' })
@@ -418,7 +429,7 @@ remoteMcps.post('/initiate-oauth', async (c) => {
 
     let result
     try {
-      result = await initiateOAuthFlow(body.mcpId, server.url, orderRedirectCandidates(server.url, redirectCandidates), !!body.electron, clientNameOverride, clientIdOverride, clientSecretOverride)
+      result = await initiateOAuthFlow(body.mcpId, server.url, orderRedirectCandidates(server.url, redirectCandidates), !!body.electron, clientNameOverride, clientIdOverride, clientSecretOverride, getViewerUserId(c) ?? undefined)
     } catch (e) {
       if (e instanceof McpOAuthSetupError) return c.json({ error: e.message }, 500)
       throw e
@@ -469,9 +480,10 @@ remoteMcps.get('/oauth-callback', async (c) => {
   const state = c.req.query('state')
   const error = c.req.query('error')
   const iss = c.req.query('iss')
+  const userId = getViewerUserId(c) ?? undefined
 
   if (error) {
-    const issuerValidation = await validateAndConsumeOAuthErrorResponse(state, iss)
+    const issuerValidation = await validateAndConsumeOAuthErrorResponse(state, iss, userId)
     if (!issuerValidation.valid) {
       return c.html(mcpOAuthCallbackBody(
         { type: 'mcp-oauth-callback', state, success: false, error: 'OAuth callback validation failed' },
@@ -491,7 +503,7 @@ remoteMcps.get('/oauth-callback', async (c) => {
     return c.json({ error: 'Missing code or state parameter' }, 400)
   }
 
-  const result = await completeOAuthFlow(state, code, iss)
+  const result = await completeOAuthFlow(state, code, iss, userId)
   const delivery = {
     electron: result.electron,
     redirectWasScheme: result.redirectWasScheme,

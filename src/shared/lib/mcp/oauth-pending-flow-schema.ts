@@ -82,6 +82,8 @@ export type McpOAuthExchange = z.infer<typeof mcpOAuthExchangeSchema>
 const recordFields = {
   issuer: mcpOAuthIssuerCheckSchema,
   delivery: mcpOAuthDeliverySchema,
+  /** The user who started the flow, and the only one who may finish it. Absent outside auth mode. */
+  userId: z.string().min(1).optional(),
 }
 
 /**

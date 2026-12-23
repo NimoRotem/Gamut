@@ -2488,14 +2488,15 @@ export function getCommonMcpServer(slug: string): CommonMcpServer | undefined {
 
 /**
  * Redirect candidates in the order to offer them to the server at `mcpUrl`:
- * http(s) ones first for a catalog server marked `loopbackRedirectFirst`,
- * unchanged otherwise.
+ * http(s) ones first for a catalog server marked `loopbackRedirectFirst` or
+ * whose client is registered by hand (provider consoles take only http(s), and
+ * a reconnect must send the redirect registered there), unchanged otherwise.
  */
 export function orderRedirectCandidates(mcpUrl: string, candidates: string[]): string[] {
   const normalize = (url: string) => url.trim().replace(/\/+$/, '').toLowerCase()
   const target = normalize(mcpUrl)
   const server = COMMON_MCP_SERVERS.find((s) => normalize(s.url) === target)
-  if (!server?.loopbackRedirectFirst) return candidates
+  if (!server?.loopbackRedirectFirst && !server?.setup?.requiresClientId) return candidates
   const isHttp = (candidate: string) => /^https?:/i.test(candidate)
   return [...candidates.filter(isHttp), ...candidates.filter((candidate) => !isHttp(candidate))]
 }
