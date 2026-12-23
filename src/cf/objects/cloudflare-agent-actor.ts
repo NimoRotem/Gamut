@@ -65,6 +65,31 @@ const isActorCall = (path: string): path is ActorCall => Object.hasOwn(ACTOR_CAL
 const CONTAINER_FETCH = 'container.fetch'
 // The ops whose result is a stream of objects (a viewer's frames, the app's session events).
 const OBJECT_STREAM_OPS = new Set(['messages.follow', 'messages.subscribe'])
+// The ops whose result is one list that can pass 32 MiB, RPC's limit on one value (a whole
+// transcript). They cross as JSON lines too, and the caller gets the list back.
+const LIST_STREAM_OPS = new Set(['messages.withCompact', 'sessions.subagentTranscript', 'sessions.workflowAgentTranscript'])
+
+/** A list as a stream of its values. */
+function listStream(values: readonly unknown[]): ReadableStream<unknown> {
+  let next = 0
+  return new ReadableStream({
+    pull(controller) {
+      if (next < values.length) controller.enqueue(values[next++])
+      else controller.close()
+    },
+  })
+}
+
+/** The values of a JSON-lines byte stream, as one list. */
+async function listFromJsonLines(bytes: ReadableStream<Uint8Array>): Promise<unknown[]> {
+  const reader = fromJsonLines(bytes).getReader()
+  const values: unknown[] = []
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) return values
+    values.push(value)
+  }
+}
 
 /** A stream of JSON values as a byte stream of JSON lines, which RPC can carry. */
 function toJsonLines(values: ReadableStream<unknown>): ReadableStream<Uint8Array> {
@@ -83,16 +108,24 @@ function toJsonLines(values: ReadableStream<unknown>): ReadableStream<Uint8Array
 
 /** The values of a JSON-lines byte stream. */
 function fromJsonLines(bytes: ReadableStream<Uint8Array>): ReadableStream<unknown> {
-  let buffered = ''
+  // Pieces of the line not yet ended, joined once its newline arrives: a long row spans many pieces.
+  let pending: string[] = []
+  const endLine = (controller: TransformStreamDefaultController<unknown>) => {
+    const line = pending.join('')
+    pending = []
+    if (line) controller.enqueue(JSON.parse(line))
+  }
   return bytes.pipeThrough(new TextDecoderStream() as unknown as ReadableWritablePair<string, Uint8Array>).pipeThrough(new TransformStream<string, unknown>({
     transform(text, controller) {
-      const lines = (buffered + text).split('\n')
-      buffered = lines.pop() ?? ''
-      for (const line of lines) if (line) controller.enqueue(JSON.parse(line))
+      let start = 0
+      for (let end = text.indexOf('\n'); end !== -1; end = text.indexOf('\n', start)) {
+        pending.push(text.slice(start, end))
+        endLine(controller)
+        start = end + 1
+      }
+      if (start < text.length) pending.push(text.slice(start))
     },
-    flush(controller) {
-      if (buffered) controller.enqueue(JSON.parse(buffered))
-    },
+    flush: endLine,
   }))
 }
 
@@ -359,7 +392,10 @@ export class CloudflareAgentActor implements AgentActor {
     const sent = path === CONTAINER_FETCH ? fetchArgs(args) : args.map(withoutSignal)
     const outcome = await unlessAborted(this.reach((agent, callerVersion) => agent.actorCall(path, sent, callerVersion, actingUserId)), signal)
     if ('error' in outcome) throw decodeActorError(outcome.error)
-    return OBJECT_STREAM_OPS.has(path) ? fromJsonLines(outcome.value as ReadableStream<Uint8Array>) : outcome.value
+    if (OBJECT_STREAM_OPS.has(path)) return fromJsonLines(outcome.value as ReadableStream<Uint8Array>)
+    // An agent's object still on older code (for a few minutes during a deploy) answers with the list itself.
+    if (LIST_STREAM_OPS.has(path) && outcome.value instanceof ReadableStream) return listFromJsonLines(outcome.value)
+    return outcome.value
   }
 
   /** The agent's object: this one when it is serving the current request, its stub otherwise. */
@@ -421,7 +457,9 @@ async function runOp(actor: AgentActor, path: string, args: unknown[]): Promise<
     const op = lookupOp(actor, path)
     if (!op) throw new TypeError(`No actor op ${path}`)
     const value = await op.fn.apply(op.owner, args)
-    return { value: OBJECT_STREAM_OPS.has(path) ? toJsonLines(value as ReadableStream<unknown>) : value }
+    if (OBJECT_STREAM_OPS.has(path)) return { value: toJsonLines(value as ReadableStream<unknown>) }
+    if (LIST_STREAM_OPS.has(path)) return { value: toJsonLines(listStream(value as unknown[])) }
+    return { value }
   } catch (error) {
     return { error: encodeActorError(error) }
   }
