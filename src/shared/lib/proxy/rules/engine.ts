@@ -146,7 +146,8 @@ export function relevantRules(rules: ActiveRule[], match: RuleMatch, policy: Pol
  * Decide a request the policy allowed or sent to review: require rules first
  * (stopping at the first that holds it), then, for a reviewed request, allow
  * rules (stopping at the first that allows it). The input is serialized once
- * for every rule with code. Rules with code not reached within the request's
+ * for every rule with code. Code that times out runs once more while the
+ * request's time budget lasts. Rules with code not reached within the request's
  * time budget answer "review" (`budget_exceeded`); waiting for the model does
  * not count towards it. `currentToolSchemaHash` recomputes an MCP rule's
  * schema hash against the server's current tool list; a mismatch means the
@@ -177,6 +178,10 @@ export async function evaluateRules(
     } else {
       inputJson ??= serializeRuleInput(input)
       outcome = typeof inputJson === 'string' ? await runRuleOnJson(code, inputJson) : inputJson
+      // A host short on CPU can stall a quick rule past its time limit; a rule that really hangs times out again.
+      if (outcome.result === 'timeout' && typeof inputJson === 'string' && performance.now() - started < codeMsLeft) {
+        outcome = await runRuleOnJson(code, inputJson)
+      }
     }
     const elapsed = performance.now() - started
     codeMsLeft -= elapsed
