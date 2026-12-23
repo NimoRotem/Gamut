@@ -230,6 +230,11 @@ test.describe('Connected Accounts - Agent Request Flow', () => {
       await expect(grantBtn).toBeEnabled()
       await grantBtn.click()
 
+      const setupDialog = page.getByRole('dialog').filter({ hasText: 'Choose what agents can do with this' })
+      await expect(setupDialog).toBeVisible({ timeout: 10000 })
+      expect(await getAgentConnectedAccountIds(request, agent.slug)).toEqual([])
+      await setupDialog.getByRole('button', { name: 'Cancel' }).click()
+
       await sessionPage.waitForInputEnabled(15000)
       await agentPage.waitForStatus('idle', 10000)
       await expectAgentHasConnectedAccount(request, agent.slug, account.id)

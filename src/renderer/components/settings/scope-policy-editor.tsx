@@ -696,6 +696,7 @@ interface ScopePolicyEditorProps {
   toolkit: string
   open: boolean
   onOpenChange: (open: boolean) => void
+  onSaved?: () => void
   /** Optional custom header to replace the default title. */
   header?: React.ReactNode
 }
@@ -705,6 +706,7 @@ export function ScopePolicyEditor({
   toolkit,
   open,
   onOpenChange,
+  onSaved,
   header,
 }: ScopePolicyEditorProps) {
   const displayName = getProvider(toolkit)?.displayName ?? toolkit
@@ -727,7 +729,7 @@ export function ScopePolicyEditor({
           toolkit={toolkit}
           title={`Agent permissions for ${displayName}`}
           className={cn('flex-1 min-h-0 mb-6', header ? 'mt-5' : 'mt-1')}
-          onSaved={() => onOpenChange(false)}
+          onSaved={() => { onSaved?.(); onOpenChange(false) }}
           onCancel={() => onOpenChange(false)}
         />
       </DialogContent>

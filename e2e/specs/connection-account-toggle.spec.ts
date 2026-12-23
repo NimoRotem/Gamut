@@ -149,6 +149,10 @@ function rowSwitch(page: Page, accountId: string) {
   return page.locator(`[data-testid="connection-switch-oauth-${accountId}"]`)
 }
 
+function setupDialog(page: Page) {
+  return page.getByRole('dialog').filter({ hasText: 'Choose what agents can do with this' })
+}
+
 function agentToggle(page: Page, accountId: string, agentSlug: string) {
   return page.locator(`[data-testid="connection-agent-toggle-oauth-${accountId}-${agentSlug}"]`)
 }
@@ -167,6 +171,7 @@ test.describe('Agent access to connected accounts', () => {
       expect(await getAgentConnectedAccountIds(request, agent.slug)).toEqual([])
 
       await switchLocator.click()
+      await setupDialog(page).getByRole('button', { name: 'Cancel' }).click()
 
       // The toggle is optimistic + async — wait for the API mapping (the local
       // override clears once the server catches up, so the DB is the truth).
@@ -234,6 +239,7 @@ test.describe('Agent access to connected accounts', () => {
       // Grant the second agent from the "Agents Without Access" section.
       await toggleB.click()
       await expectAccountAgents(request, account.id, [agentA.slug, agentB.slug])
+      await setupDialog(page).getByRole('button', { name: 'Cancel' }).click()
       await expect(toggleB).toHaveAttribute('data-state', 'checked')
       await expect(withAccessSection).toContainText(agentB.name)
 

@@ -19,6 +19,7 @@ import { ConnectionDetailPage } from '@renderer/components/connections/connectio
 import { ConnectionLogsView } from '@renderer/components/connections/connection-logs-view'
 import { ConnectionRow } from '@renderer/components/connections/connection-row'
 import { ScopePolicyEditor } from '@renderer/components/settings/scope-policy-editor'
+import { useAccountSetupPrompt } from '@renderer/hooks/use-account-setup-prompt'
 import { ToolPolicyEditor } from '@renderer/components/settings/tool-policy-editor'
 import { ConnectionSuccessHeader } from '@renderer/components/connections/connection-success-header'
 import { getProvider } from '@shared/lib/account-providers/service-catalog'
@@ -77,6 +78,7 @@ export function NewIntegrationButton() {
   const [open, setOpen] = useState(false)
   const [newApi, setNewApi] = useState<NewApiConnection | null>(null)
   const [newMcp, setNewMcp] = useState<NewMcpConnection | null>(null)
+  const { markAsked } = useAccountSetupPrompt()
 
   const provider = newApi ? getProvider(newApi.toolkit) : null
   const { data: accountsData } = useConnectedAccounts()
@@ -103,7 +105,7 @@ export function NewIntegrationButton() {
           accountId={newApi.accountId}
           toolkit={newApi.toolkit}
           open
-          onOpenChange={(isOpen) => { if (!isOpen) setNewApi(null) }}
+          onOpenChange={(isOpen) => { if (!isOpen) { markAsked(newApi.accountId); setNewApi(null) } }}
           header={
             <ConnectionSuccessHeader
               toolkit={newApi.toolkit}
@@ -148,6 +150,7 @@ function AllConnectionsList({ agentSlug, detailRowKey, detailView, detailBackLab
   const removeMcp = useRemoveMcpFromAgent()
   const removeSharedAccount = useRemoveAgentAccountMapping()
   const removeSharedMcp = useRemoveAgentMcpMapping()
+  const accountSetup = useAccountSetupPrompt()
   const { canAdminAgent } = useUser()
   const canRemoveShared = canAdminAgent(agentSlug)
   // The shared row awaiting confirmation. Unlinking a connection someone else
@@ -247,6 +250,7 @@ function AllConnectionsList({ agentSlug, detailRowKey, detailView, detailBackLab
       if (row.type === 'oauth') {
         if (next) {
           await assignAccounts.mutateAsync({ agentSlug, accountIds: [row.id] })
+          void accountSetup.askOnce([row.id])
         } else {
           await removeAccount.mutateAsync({ agentSlug, accountId: row.id })
         }
@@ -435,6 +439,7 @@ function AllConnectionsList({ agentSlug, detailRowKey, detailView, detailBackLab
   return (
     <div className="space-y-6">
       {removalDialog}
+      {accountSetup.dialog}
       {isLoading ? (
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" />

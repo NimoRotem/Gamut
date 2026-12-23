@@ -4,7 +4,7 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ConnectedAccountRequestItem } from './request'
 import { renderWithProviders } from '@renderer/test/test-utils'
-import { useConnectedAccountsByToolkit, useDeleteConnectedAccount } from '@renderer/hooks/use-connected-accounts'
+import { useConnectedAccounts, useConnectedAccountsByToolkit, useDeleteConnectedAccount } from '@renderer/hooks/use-connected-accounts'
 import { LOGIN_WINDOW_CANCEL_DELAY_MS } from '@renderer/hooks/use-login-window'
 import { fakeLoginWindow } from '@renderer/test/fake-login-window'
 
@@ -37,6 +37,7 @@ vi.mock('@renderer/hooks/use-connected-accounts', () => ({
     isLoading: false,
     refetch: vi.fn(),
   })),
+  useConnectedAccounts: vi.fn(() => ({ data: undefined })),
   useInvalidateConnectedAccounts: vi.fn(() => vi.fn()),
   useRenameConnectedAccount: vi.fn(() => ({
     mutateAsync: vi.fn(),
@@ -66,12 +67,21 @@ vi.mock('@renderer/hooks/use-oauth-reconnect', () => ({
   }),
 }))
 
-vi.mock('@renderer/components/ui/policy-summary-pill', () => ({
+vi.mock('@renderer/components/ui/policy-summary-pill', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@renderer/components/ui/policy-summary-pill')>()),
   PolicySummaryPill: () => null,
 }))
 
 vi.mock('@renderer/components/settings/scope-policy-editor', () => ({
-  ScopePolicyEditor: ({ accountId }: { accountId: string }) => <div data-testid="policy-editor">{accountId}</div>,
+  ScopePolicyEditor: ({ accountId, onOpenChange }: { accountId: string; onOpenChange: (open: boolean) => void }) => (
+    <div data-testid="policy-editor">{accountId}<button onClick={() => onOpenChange(false)}>Close editor</button></div>
+  ),
+}))
+
+const mockUpdateSettings = vi.fn()
+vi.mock('@renderer/hooks/use-user-settings', () => ({
+  useUserSettings: () => ({ data: {} }),
+  useUpdateUserSettings: () => ({ mutate: mockUpdateSettings }),
 }))
 
 const defaultAccount = {
@@ -116,6 +126,7 @@ describe('ConnectedAccountRequestItem', () => {
       isLoading: false,
       refetch: vi.fn(),
     }) as any)
+    vi.mocked(useConnectedAccounts).mockReturnValue({ data: undefined } as any)
     // Remove electronAPI to test web mode
     delete (window as any).electronAPI
   })
@@ -165,6 +176,29 @@ describe('ConnectedAccountRequestItem', () => {
       expect(screen.getByText('Access Granted')).toBeInTheDocument()
     })
     expect(defaultProps.onComplete).toHaveBeenCalled()
+  })
+
+  describe('an account handed to the agent for the first time', () => {
+    beforeEach(() => {
+      vi.mocked(useConnectedAccounts).mockReturnValue({ data: { accounts: [defaultAccount] } } as any)
+    })
+
+    it('asks for its permissions before linking it, once', async () => {
+      const user = userEvent.setup()
+      mockApiFetch
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ policies: [{ scope: 'repo', decision: 'allow' }] }) })
+        .mockResolvedValueOnce({ ok: true, json: async () => ({}) })
+      renderWithProviders(<ConnectedAccountRequestItem {...defaultProps} />)
+
+      await user.click(screen.getByText(/Allow Access/))
+
+      expect(await screen.findByTestId('policy-editor')).toHaveTextContent('acc-1')
+      expect(mockApiFetch).not.toHaveBeenCalledWith(expect.stringContaining('provide-connected-account'), expect.anything())
+      await user.click(screen.getByRole('button', { name: 'Close editor' }))
+      await waitFor(() => expect(mockApiFetch).toHaveBeenCalledWith(
+        '/api/agents/my-agent/sessions/s-1/provide-connected-account', expect.anything()))
+      expect(mockUpdateSettings.mock.calls[0][0]({})).toEqual({ accountSetupAsked: ['acc-1'] })
+    })
   })
 
   it('submits a replacement to the agent-scoped endpoint without a session', async () => {
