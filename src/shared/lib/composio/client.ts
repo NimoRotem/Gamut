@@ -14,6 +14,7 @@ import { addErrorBreadcrumb } from '@shared/lib/error-reporting'
 import { PlatformReconnectRequiredError } from '@shared/lib/agent-runtime-errors/platform-reconnect-required/platform-reconnect-required-error'
 import { ProxyExecuteResponseSchema } from './proxy-execute-schema'
 import { LinkResponseSchema } from './link-response-schema'
+import { DriveDownloadToolSchema } from './drive-download-tool-schema'
 
 const COMPOSIO_HOST = 'https://backend.composio.dev'
 
@@ -42,7 +43,7 @@ class ComposioApiError extends Error {
  * Callers should catch this and fall back to proxyExecute().
  */
 class ComposioRedactedTokenError extends ComposioApiError {
-  constructor(message: string, details?: ComposioError) {
+  constructor(message: string, details?: ComposioError, readonly userId?: string) {
     super(message, 403, details)
     this.name = 'ComposioRedactedTokenError'
   }
@@ -305,6 +306,7 @@ export interface ComposioConnection {
 // API response type for GET /connected_accounts/:id
 interface ConnectedAccountGetResponse {
   id: string
+  user_id?: string
   status: string
   created_at?: string
   toolkit: {
@@ -572,7 +574,9 @@ export async function getConnectionToken(
       },
     })
     throw new ComposioRedactedTokenError(
-      'Access token is redacted by Composio. Disable "Mask Connected Account Secrets" in the Composio project settings. If the connection uses a Composio-managed auth config, credentials are redacted regardless of that setting — migrate to a custom auth config (your own OAuth app) to retrieve actual credentials.'
+      'Access token is redacted by Composio. Disable "Mask Connected Account Secrets" in the Composio project settings. If the connection uses a Composio-managed auth config, credentials are redacted regardless of that setting — migrate to a custom auth config (your own OAuth app) to retrieve actual credentials.',
+      undefined,
+      response.user_id,
     )
   }
 
@@ -656,6 +660,19 @@ export async function proxyExecute(
     headers: parsed.headers,
     binaryData: parsed.binary_data,
   }
+}
+
+/** A link to a Google Drive file's exact bytes from Composio's download tool, or null when the tool cannot reach the file. */
+export async function driveDownloadLink(connectionId: string, fileId: string, userId: string | undefined, auth?: ComposioAuth): Promise<string | null> {
+  const raw = await composioFetch<unknown>('/tools/execute/GOOGLEDRIVE_DOWNLOAD_FILE', {
+    method: 'POST',
+    body: JSON.stringify({ connected_account_id: connectionId, ...(userId && { user_id: userId }), arguments: { file_id: fileId } }),
+  }, 'v3', auth)
+  const { data, error } = DriveDownloadToolSchema.parse(raw)
+  if (data.downloaded_file_content) return data.downloaded_file_content.s3url
+  // Composio reports a tool failure in a 2xx body without Google's status. Its text for a file in a shared drive is the only lasting one.
+  if (error?.startsWith('File not found')) return null
+  throw new ComposioApiError(error ?? 'Composio returned no download link', 502)
 }
 
 // ============================================================================

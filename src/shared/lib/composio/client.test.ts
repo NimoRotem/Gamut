@@ -31,6 +31,7 @@ import {
   getConnection,
   getConnectionToken,
   proxyExecute,
+  driveDownloadLink,
   getAccountDisplayName,
   initiateConnection,
   getOrCreateAuthConfig,
@@ -324,7 +325,7 @@ describe('getConnectionToken', () => {
     mockFetchOk(makeComposioResponse({
       authScheme: 'OAUTH2',
       val: { status: 'ACTIVE', access_token: 'REDACTED' },
-    }))
+    }, { user_id: 'connection-user' }))
 
     try {
       await getConnectionToken('conn-1')
@@ -333,7 +334,38 @@ describe('getConnectionToken', () => {
       expect(e).toBeInstanceOf(ComposioRedactedTokenError)
       expect(e).toBeInstanceOf(ComposioApiError) // inheritance preserved
       expect((e as ComposioApiError).statusCode).toBe(403)
+      expect((e as ComposioRedactedTokenError).userId).toBe('connection-user')
     }
+  })
+})
+
+describe('driveDownloadLink', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockGetEffectiveComposioApiKey.mockReturnValue('test-api-key')
+  })
+
+  it('asks the tool for the file on the connection and returns its link', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ data: { downloaded_file_content: { s3url: 'https://r2.example/f' } } }) })
+
+    await expect(driveDownloadLink('ca_1', 'file_1', 'connection-user')).resolves.toBe('https://r2.example/f')
+    const [url, init] = mockFetch.mock.calls[0]
+    expect(url).toBe('https://backend.composio.dev/api/v3/tools/execute/GOOGLEDRIVE_DOWNLOAD_FILE')
+    expect(JSON.parse(init.body as string)).toEqual({ connected_account_id: 'ca_1', user_id: 'connection-user', arguments: { file_id: 'file_1' } })
+  })
+
+  it('returns null for a file the tool cannot reach', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ successful: false, error: 'File not found: file_1.', data: { message: 'File not found: file_1.' } }) })
+    await expect(driveDownloadLink('ca_1', 'file_1', undefined)).resolves.toBeNull()
+  })
+
+  it.each([
+    ['another failure in a 2xx body', { successful: false, error: 'Rate limit exceeded', data: {} }],
+    ['a link that is not https', { data: { downloaded_file_content: { s3url: 'http://r2.example/f' } } }],
+    ['no body', null],
+  ])('throws on %s', async (_case, body) => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => body })
+    await expect(driveDownloadLink('ca_1', 'file_1', undefined)).rejects.toThrow()
   })
 })
 
