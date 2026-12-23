@@ -116,9 +116,9 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-async function start(instance: OAuthModule, options: { electron?: boolean } = {}): Promise<string> {
+async function start(instance: OAuthModule, options: { electron?: boolean; userId?: string } = {}): Promise<string> {
   const redirects = options.electron ? ['superagent://mcp-oauth-callback', LOOPBACK] : [LOOPBACK]
-  const started = await instance.initiateNewServerOAuth('https://mcp.example.com/mcp', 'Probe', redirects, options.electron ?? false, 'user-1')
+  const started = await instance.initiateNewServerOAuth('https://mcp.example.com/mcp', 'Probe', redirects, options.electron ?? false, options.userId)
   expect(started).not.toBeNull()
   return started!.state
 }
@@ -152,10 +152,10 @@ function loseAnswers(state: McpOAuthFlowRecord['state'], times = 1, after?: () =
 
 describe('MCP OAuth flows across processes', () => {
   it('completes a sign-in whose callback reaches another process', async () => {
-    const state = await start(first)
+    const state = await start(first, { userId: 'user-1' })
     const verifier = await verifierOf(state)
 
-    const result = await second.completeOAuthFlow(state, CODE, ISSUER)
+    const result = await second.completeOAuthFlow(state, CODE, ISSUER, 'user-1')
 
     expect(result).toMatchObject({ success: true, electron: false, redirectWasScheme: false })
     expect(exchanges()).toBe(1)

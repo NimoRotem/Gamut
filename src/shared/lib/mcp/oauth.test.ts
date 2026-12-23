@@ -1490,8 +1490,7 @@ describe('oauth', () => {
         'https://mcp.example.com/mcp',
         'Test Server',
         ['http://localhost/callback'],
-        false,
-        'user-1'
+        false
       )
       return result!.state
     }
@@ -1574,8 +1573,7 @@ describe('oauth', () => {
         'https://mcp.example.com/mcp',
         'Scheme Electron',
         ['superagent://mcp-oauth-callback', 'http://localhost:47891/api/remote-mcps/oauth-callback'],
-        true,
-        'user-1'
+        true
       )
       expect(initiated).not.toBeNull()
 
@@ -1638,8 +1636,7 @@ describe('oauth', () => {
         'https://mcp.example.com/mcp',
         'Loopback Electron',
         ['superagent-dev://mcp-oauth-callback', 'http://localhost:47891/api/remote-mcps/oauth-callback'],
-        true,
-        'user-1'
+        true
       )
       expect(initiated).not.toBeNull()
 

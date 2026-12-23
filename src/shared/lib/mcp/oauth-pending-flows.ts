@@ -53,6 +53,11 @@ export async function savePendingFlow(state: string, flow: Omit<PendingMcpOAuthF
   if (!saved.inserted) throw new Error('An MCP OAuth flow with this state already exists')
 }
 
+/** How the flow under `state` hands its answer back, or null when there is no such flow. Changes nothing. */
+export async function readFlowDelivery(state: string): Promise<McpOAuthDelivery | null> {
+  return (await appState().get(mcpOAuthFlowKey(state)))?.value.delivery ?? null
+}
+
 export type IssuerValidation = { valid: true } | { valid: false; error: string }
 
 /** RFC 9207: a callback's `iss` against what the flow's authorization server said about itself. */
@@ -72,6 +77,8 @@ export type McpOAuthRefusal =
   | 'missing'
   /** The callback's `iss` does not match. The flow is left as it was. */
   | 'issuer'
+  /** Another user started the flow. It is left as it was. */
+  | 'user'
   /** Another callback holds the flow's claim. */
   | 'in-progress'
   /** Another callback, or an error response, has already used the flow. */
@@ -85,6 +92,7 @@ export type McpOAuthRefusal =
 const REFUSAL_MESSAGES: Record<McpOAuthRefusal, string> = {
   missing: 'This sign-in has expired or was already used. Start the connection again',
   issuer: 'The sign-in response did not come from the expected authorization server',
+  user: 'Another user started this sign-in. Finish it from the account that started it',
   'in-progress': 'This sign-in is already being completed',
   used: 'This sign-in was already used. Start the connection again if it did not connect',
   unavailable: 'Could not finish the sign-in. Try again',
@@ -118,14 +126,23 @@ export interface McpOAuthClaim {
 
 export type McpOAuthClaimResult = { readonly claimed: true; readonly claim: McpOAuthClaim } | McpOAuthClaimRefused
 
+/** What every state of a flow keeps. */
+function commonFields({ issuer, delivery, userId }: McpOAuthFlowRecord): Pick<McpOAuthFlowRecord, 'issuer' | 'delivery' | 'userId'> {
+  return { issuer, delivery, userId }
+}
+
+function startedByAnother(record: McpOAuthFlowRecord, userId: string | undefined): boolean {
+  return record.userId !== undefined && record.userId !== userId
+}
+
 function refuse(refusal: McpOAuthRefusal, delivery?: McpOAuthDelivery, detail?: string): McpOAuthClaimRefused {
   return { claimed: false, refusal, error: REFUSAL_MESSAGES[refusal], ...(delivery ? { delivery } : {}), ...(detail ? { detail } : {}) }
 }
 
 /**
- * Takes the flow under `state` for one callback, or says why not. The state
- * and the issuer are checked against what is stored before anything is
- * written, so a callback with the wrong issuer leaves the flow as it was. The
+ * Takes the flow under `state` for one callback, or says why not. The state,
+ * the user and the issuer are checked against what is stored before anything is
+ * written, so a callback with the wrong one leaves the flow as it was. The
  * claim is a compare-and-set from `pending`: of any number of callbacks, on
  * any processes, one gets it.
  *
@@ -133,7 +150,7 @@ function refuse(refusal: McpOAuthRefusal, delivery?: McpOAuthDelivery, detail?: 
  * (`MCP_OAUTH_EXCHANGE_TIMEOUT_MS` plus a margin for the finishing write). A
  * claim answered too late for that is given back before any code is sent.
  */
-export async function claimPendingFlow(state: string, iss: string | null | undefined): Promise<McpOAuthClaimResult> {
+export async function claimPendingFlow(state: string, iss: string | null | undefined, userId?: string): Promise<McpOAuthClaimResult> {
   const key = mcpOAuthFlowKey(state)
   const owner = randomUUID()
   let current: Entry<McpOAuthFlowRecord> | null
@@ -146,6 +163,7 @@ export async function claimPendingFlow(state: string, iss: string | null | undef
   for (let decision = 0; decision < MAX_DECISIONS; decision++) {
     if (!current) return refuse('missing')
     const record = current.value
+    if (startedByAnother(record, userId)) return refuse('user', record.delivery)
     const issuer = validateIssuer(record.issuer, iss)
     if (!issuer.valid) return refuse('issuer', record.delivery, issuer.error)
     if (record.state === 'claimed') return refuse('in-progress', record.delivery)
@@ -158,7 +176,7 @@ export async function claimPendingFlow(state: string, iss: string | null | undef
       const written = await appState().compareAndSet(
         key,
         decidedFrom.revision,
-        { state: 'claimed', issuer: record.issuer, delivery: record.delivery, owner },
+        { state: 'claimed', ...commonFields(record), owner },
         // A claim nobody finishes ends the flow when it lapses.
         { expiry: { ttlMs: MCP_OAUTH_CLAIM_TTL_MS } },
       )
@@ -234,8 +252,7 @@ async function releaseClaim(claim: McpOAuthClaim): Promise<void> {
 export async function finishClaim(claim: McpOAuthClaim): Promise<boolean> {
   const finished: McpOAuthFlowRecord = {
     state: 'finished',
-    issuer: claim.flow.issuer,
-    delivery: claim.flow.delivery,
+    ...commonFields(claim.flow),
     owner: claim.owner,
   }
   for (let attempt = 0; attempt < FINISH_ATTEMPTS; attempt++) {
@@ -264,12 +281,13 @@ export type McpOAuthErrorResponseValidation =
 /**
  * Checks an error response (`?error=…`) from the authorization server against
  * the flow, and ends a pending flow it is valid for. One with the wrong issuer
- * leaves the flow as it was. A claimed flow is left to its exchange, and a
+ * or from another user leaves the flow as it was. A claimed flow is left to its exchange, and a
  * finished one is over already.
  */
 export async function finishAfterErrorResponse(
   state: string,
   iss: string | null | undefined,
+  userId?: string,
 ): Promise<McpOAuthErrorResponseValidation> {
   const key = mcpOAuthFlowKey(state)
   const owner = randomUUID()
@@ -283,6 +301,7 @@ export async function finishAfterErrorResponse(
   for (let decision = 0; decision < MAX_DECISIONS; decision++) {
     if (!current) return { valid: false, error: 'No pending OAuth flow for state' }
     const record = current.value
+    if (startedByAnother(record, userId)) return { valid: false, error: 'Another user started the flow', delivery: record.delivery }
     const issuer = validateIssuer(record.issuer, iss)
     if (!issuer.valid) return { valid: false, error: issuer.error, delivery: record.delivery }
     if (record.state !== 'pending') return { valid: true, delivery: record.delivery }
@@ -290,7 +309,7 @@ export async function finishAfterErrorResponse(
       const written = await appState().compareAndSet(
         key,
         current.revision,
-        { state: 'finished', issuer: record.issuer, delivery: record.delivery, owner },
+        { state: 'finished', ...commonFields(record), owner },
         { expiry: 'reset' },
       )
       if (written.ok) return { valid: true, delivery: record.delivery }

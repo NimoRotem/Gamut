@@ -15,11 +15,15 @@ vi.mock('node:dns/promises', async (importOriginal) => {
   }
 })
 
-// Mock auth middleware — always pass through
+const authState = vi.hoisted(() => ({ authMode: false, signedIn: true }))
+
+// Mock auth middleware — passes through unless a test signs the caller out
 vi.mock('../middleware/auth', () => {
   const passthrough: MiddlewareHandler = async (_c, next) => next()
+  const authenticated: MiddlewareHandler = async (c, next) =>
+    authState.signedIn ? next() : c.json({ error: 'Unauthorized' }, 401)
   return {
-    Authenticated: () => passthrough,
+    Authenticated: () => authenticated,
     UsersMcpServer: () => passthrough,
     IsAdmin: () => passthrough,
     Or: () => passthrough,
@@ -35,7 +39,7 @@ vi.mock('@shared/lib/auth/config', () => ({
 }))
 
 vi.mock('@shared/lib/auth/mode', () => ({
-  isAuthMode: () => false,
+  isAuthMode: () => authState.authMode,
 }))
 
 // Mock OAuth functions
@@ -120,6 +124,7 @@ const lookupMock = dnsPromises.lookup as unknown as ReturnType<typeof vi.fn>
 
 // Import after mocks
 import remoteMcps from './remote-mcps'
+import { savePendingFlow } from '@shared/lib/mcp/oauth-pending-flows'
 
 function createApp() {
   const app = new Hono()
@@ -1611,7 +1616,8 @@ describe('OAuth callback — postMessage origin', () => {
     expect(html).not.toContain('evil.example.com')
     expect(mockValidateAndConsumeOAuthErrorResponse).toHaveBeenCalledWith(
       'xyz',
-      'https://evil.example.com'
+      'https://evil.example.com',
+      undefined
     )
     expect(mockCompleteOAuthFlow).not.toHaveBeenCalled()
   })
@@ -1656,7 +1662,8 @@ describe('OAuth callback — postMessage origin', () => {
     expect(mockCompleteOAuthFlow).toHaveBeenCalledWith(
       'xyz',
       'abc',
-      'https://auth.example.com'
+      'https://auth.example.com',
+      undefined
     )
   })
 
@@ -1817,5 +1824,95 @@ describe('OAuth callback — postMessage origin', () => {
     const html = await res.text()
     expect(html).toContain('superagent-dev://mcp-oauth-callback?success=true')
     expect(html).not.toContain('superagent://mcp-oauth-callback')
+  })
+})
+
+describe('desktop app driving a cloud workspace (SUP-2144)', () => {
+  // The load balancer ends TLS, so the workspace sees its own requests as http.
+  const REQUEST_ORIGIN = 'http://acme.example.com'
+  const PUBLIC_ORIGIN = 'https://acme.example.com'
+  const CALLBACK = '/api/remote-mcps/oauth-callback'
+  let app: ReturnType<typeof createApp>
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    authState.authMode = true
+    mockGetAppBaseUrlFromRequest.mockReturnValue(PUBLIC_ORIGIN)
+    app = createApp()
+  })
+  afterEach(() => {
+    authState.authMode = false
+    authState.signedIn = true
+    mockGetAppBaseUrlFromRequest.mockReturnValue('http://localhost:3000')
+  })
+
+  async function startFlow(delivery: { electron: boolean; redirectWasScheme: boolean; desktopProtocol?: string }) {
+    const state = crypto.randomUUID()
+    await savePendingFlow(state, {
+      issuer: { required: false },
+      delivery,
+      exchange: {
+        tokenEndpoint: 'https://auth.example.com/token',
+        redirectUri: `${PUBLIC_ORIGIN}${CALLBACK}`,
+        resource: 'https://mcp.example.com',
+        clientId: 'client-1',
+        codeVerifier: 'verifier',
+        target: { kind: 'new', name: 'Probe', url: 'https://mcp.example.com/mcp' },
+      },
+    })
+    return state
+  }
+
+  it('shows and sends the https callback of the workspace', async () => {
+    const shown = await app.request(`${REQUEST_ORIGIN}/api/remote-mcps/oauth-redirect-uris?electron=1`)
+    expect((await shown.json()).preferred).toBe(`${PUBLIC_ORIGIN}${CALLBACK}`)
+
+    mockInitiateNewServerOAuth.mockResolvedValue({ authorizationUrl: 'https://auth.example.com/auth', state: 's' })
+    await app.request(`${REQUEST_ORIGIN}/api/remote-mcps/initiate-oauth`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Probe', url: 'https://mcp.example.com/mcp', electron: true }),
+    })
+    expect(mockInitiateNewServerOAuth.mock.calls[0][2]).toEqual([
+      'superagent://mcp-oauth-callback',
+      `${PUBLIC_ORIGIN}${CALLBACK}`,
+    ])
+  })
+
+  it('relays the callback to the app from a browser with no session, and finishes on the request of the app', async () => {
+    const state = await startFlow({ electron: true, redirectWasScheme: false, desktopProtocol: 'superagent-dev' })
+    authState.signedIn = false
+
+    const page = await app.request(`${REQUEST_ORIGIN}${CALLBACK}?code=abc&state=${state}&iss=https%3A%2F%2Fauth.example.com&success=true`)
+
+    expect(page.status).toBe(200)
+    const link = (await page.text()).match(/replace\((".*?")\)/)?.[1]
+    const deepLink = new URL(JSON.parse(link!))
+    expect(deepLink.protocol).toBe('superagent-dev:')
+    expect(Object.fromEntries(deepLink.searchParams)).toEqual({
+      desktop_relay: '1', code: 'abc', state, iss: 'https://auth.example.com',
+    })
+    expect(mockCompleteOAuthFlow).not.toHaveBeenCalled()
+
+    authState.signedIn = true
+    mockCompleteOAuthFlow.mockResolvedValue({ success: false, error: 'Nope', electron: true, redirectWasScheme: false })
+    const finished = await app.request(`${REQUEST_ORIGIN}${CALLBACK}${deepLink.search}`)
+    expect(mockCompleteOAuthFlow).toHaveBeenCalledExactlyOnceWith(state, 'abc', 'https://auth.example.com', 'user-1')
+    // The app reads the result from this page, so it must not be another hand-off.
+    const html = await finished.text()
+    expect(html).toContain('"error":"Nope"')
+    expect(html).not.toContain('window.location.replace')
+  })
+
+  it('still needs a session to finish a flow', async () => {
+    const desktop = await startFlow({ electron: true, redirectWasScheme: false })
+    const web = await startFlow({ electron: false, redirectWasScheme: false })
+    authState.signedIn = false
+
+    for (const query of [`state=${desktop}&desktop_relay=1`, `state=${web}`, 'state=unknown']) {
+      const res = await app.request(`${REQUEST_ORIGIN}${CALLBACK}?code=abc&${query}`)
+      expect(res.status).toBe(401)
+    }
+    expect(mockCompleteOAuthFlow).not.toHaveBeenCalled()
   })
 })

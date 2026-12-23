@@ -598,6 +598,7 @@ function pendingFlowDescriptor(options: {
   registeredAuthMethod?: string
   codeVerifier: string
   requestedScope?: string
+  userId?: string
   target: McpOAuthExchange['target']
 }): Omit<PendingMcpOAuthFlow, 'state'> {
   const { metadata } = options
@@ -613,6 +614,7 @@ function pendingFlowDescriptor(options: {
       redirectWasScheme: isCustomSchemeRedirect(options.redirectUri),
       desktopProtocol: desktopProtocolFromCandidates(options.redirectCandidates),
     },
+    userId: options.userId,
     exchange: {
       tokenEndpoint: metadata.token_endpoint,
       redirectUri: options.redirectUri,
@@ -634,11 +636,12 @@ function pendingFlowDescriptor(options: {
 /**
  * Checks an authorization error response (`?error=…`) against its flow, and
  * ends the flow when the response is genuine. A response with the wrong issuer
- * leaves the flow for the legitimate callback.
+ * or from another user leaves the flow for the legitimate callback.
  */
 export async function validateAndConsumeOAuthErrorResponse(
   state: string | null | undefined,
   iss: string | null | undefined,
+  userId?: string,
 ): Promise<{ valid: true; error?: undefined } & DeliveryFlags | { valid: false; error: string } & DeliveryFlags> {
   if (!state) {
     return {
@@ -647,7 +650,7 @@ export async function validateAndConsumeOAuthErrorResponse(
     }
   }
 
-  const validation = await finishAfterErrorResponse(state, iss)
+  const validation = await finishAfterErrorResponse(state, iss, userId)
   if (!validation.valid) {
     console.error('[mcp/oauth] Authorization error response refused:', validation.error)
     return { valid: false, error: validation.error, ...deliveryFlags(validation.delivery) }
@@ -741,6 +744,7 @@ export async function initiateOAuthFlow(
   clientNameOverride?: string,
   clientIdOverride?: string,
   clientSecretOverride?: string,
+  userId?: string,
 ): Promise<{
   authorizationUrl: string
   state: string
@@ -853,6 +857,7 @@ export async function initiateOAuthFlow(
     registeredAuthMethod,
     codeVerifier,
     requestedScope,
+    userId: userId || undefined,
     target: {
       kind: 'existing',
       mcpId,
@@ -974,6 +979,7 @@ export async function initiateNewServerOAuth(
     registeredAuthMethod,
     codeVerifier,
     requestedScope,
+    userId: userId || undefined,
     target: { kind: 'new', name, url: mcpUrl, userId: userId || undefined },
   }))
 
@@ -1147,7 +1153,7 @@ async function saveConnectionCredentials(
  * Handles both new server creation and existing server re-auth.
  *
  * The flow may have been started by another process. The callback is checked
- * against the stored flow first; a wrong state or issuer changes nothing.
+ * against the stored flow first; a wrong state, user or issuer changes nothing.
  * Then one callback claims the flow, so duplicates, on any process, never
  * exchange the code twice. Once the code has gone to the provider the flow is
  * finished whatever the answer: the code is single-use, a provider may already
@@ -1160,6 +1166,7 @@ export async function completeOAuthFlow(
   state: string,
   code: string,
   iss?: string | null,
+  userId?: string,
 ): Promise<{
   success: boolean
   mcpId?: string
@@ -1168,7 +1175,7 @@ export async function completeOAuthFlow(
   /** For the user, when there is more to say than that the exchange failed. */
   error?: string
 } & DeliveryFlags> {
-  const claimed = await claimPendingFlow(state, iss)
+  const claimed = await claimPendingFlow(state, iss, userId)
   if (!claimed.claimed) {
     console.error(`[mcp/oauth] Callback refused (${claimed.refusal})${claimed.detail ? `: ${claimed.detail}` : ''}`)
     return { success: false, error: claimed.error, ...deliveryFlags(claimed.delivery) }

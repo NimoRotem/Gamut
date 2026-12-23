@@ -226,7 +226,7 @@ A remote MCP sign-in is stored from its start until its callback is answered (`s
 - `claimed` means one callback is exchanging the code. The claim is a compare-and-set from `pending`, so of any number of callbacks on any processes, one gets it. The claim keeps the issuer check and delivery context but drops the secrets. It sets the record to expire 60 s later. A holder that dies therefore ends the flow at that point, and does not hold it for the rest of the 15 minutes. Until then, a duplicate callback is told the sign-in is already being completed. After that, it is told the sign-in has expired or was already used.
 - `finished` is a tombstone with no secrets. It is kept 15 minutes from the finish, so a late duplicate is told the link was already used.
 
-A callback is checked against the stored record, its state and then its issuer, before anything is written. A callback with the wrong issuer changes nothing, so the legitimate callback still completes.
+A callback is checked against the stored record, its state, then its user and then its issuer, before anything is written. In auth mode the record names the user who started the flow, and only that user can finish it. A callback with the wrong user or issuer changes nothing, so the legitimate callback still completes.
 
 Around the token exchange:
 
