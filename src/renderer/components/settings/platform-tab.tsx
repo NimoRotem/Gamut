@@ -222,9 +222,13 @@ function PlatformBillingCard({
 function CloudWorkspaceCard({
   platformBaseUrl,
   orgId,
+  reconnectDisabled,
+  onReconnect,
 }: {
   platformBaseUrl?: string | null
   orgId?: string | null
+  reconnectDisabled: boolean
+  onReconnect: () => void
 }) {
   const { data, isLoading, isFetching, error, refetch } = useCloudWorkspace(true, orgId)
 
@@ -262,6 +266,18 @@ function CloudWorkspaceCard({
               >
                 Open
                 <HoverArrow />
+              </Button>
+            }
+          />
+        ) : data?.reconnectRequired ? (
+          // The platform rejected this app's key (e.g. 2FA was turned on), so
+          // Retry can never work.
+          <SettingRow
+            name="Cloud agents"
+            status="Your Gamut sign-in expired. Reconnect to see your cloud agents."
+            right={
+              <Button size="sm" variant="soft" onClick={onReconnect} disabled={reconnectDisabled}>
+                Reconnect
               </Button>
             }
           />
@@ -685,7 +701,12 @@ export function PlatformTab({ readOnly = false }: PlatformTabProps) {
         // deployment token behind the scenes. Deployment→deployment discovery is
         // meaningless (and can loop), so it never renders in the web app.
         <ErrorBoundary compact>
-          <CloudWorkspaceCard platformBaseUrl={data?.platformBaseUrl} orgId={data?.orgId} />
+          <CloudWorkspaceCard
+            platformBaseUrl={data?.platformBaseUrl}
+            orgId={data?.orgId}
+            reconnectDisabled={readOnly || isLaunching}
+            onReconnect={handleConnect}
+          />
         </ErrorBoundary>
       )}
 

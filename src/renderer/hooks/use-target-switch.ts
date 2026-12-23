@@ -101,6 +101,14 @@ export function useTargetSwitch() {
           : undefined
         if (!workspace?.found || !workspace.hasValidToken) {
           setSwitching(false)
+          if (workspace?.reconnectRequired) {
+            toast('Your Gamut sign-in expired', {
+              id: 'cloud-workspace',
+              description: 'Reconnect your account to use your cloud workspace.',
+              action: { label: 'Reconnect', onClick: () => openSettings('platform') },
+            })
+            return false
+          }
           const cloudAgentsPage =
             platform?.platformBaseUrl && platform.orgId
               ? `${platform.platformBaseUrl}/dashboard/organizations/${platform.orgId}?tab=cloud`
