@@ -1067,14 +1067,17 @@ describe('walkTemplateFiles (via exportAgentTemplate)', () => {
     expect(entries.some((e) => e.startsWith('downloads/'))).toBe(false)
   })
 
-  it('excludes top-level .browser-profile/ directory', async () => {
+  it('excludes top-level .browser-profile/, drive cache and recovered drive uploads', async () => {
     createWorkspace('test-agent', {
       'AGENTS.md': MINIMAL_INSTRUCTIONS,
       '.browser-profile/Default/Cookies': 'binary',
+      '.volume-cache/vol-abc/vfs/notes.md': 'private drive copy',
+      'recovered-volume-uploads/vol-abc/vfs/draft.md': 'unsent edit',
     })
     const buf = await exportAgentTemplate('test-agent')
     const entries = await getZipEntries(buf)
     expect(entries.some((e) => e.includes('.browser-profile'))).toBe(false)
+    expect(entries.some((e) => e.startsWith('.volume-cache/') || e.startsWith('recovered-volume-uploads/'))).toBe(false)
   })
 
   it('does NOT exclude nested downloads/ directories (only top-level)', async () => {
@@ -2409,6 +2412,9 @@ describe('exportAgentFull', () => {
     fs.mkdirSync(bpDir, { recursive: true })
     fs.writeFileSync(path.join(workspaceDir, 'AGENTS.md'), MINIMAL_INSTRUCTIONS)
     fs.writeFileSync(path.join(bpDir, 'cookies.db'), 'data')
+    // Drive caches hold unsent edits, so the backup keeps them.
+    fs.mkdirSync(path.join(workspaceDir, '.volume-cache', 'vol-abc'), { recursive: true })
+    fs.writeFileSync(path.join(workspaceDir, '.volume-cache', 'vol-abc', 'draft.md'), 'unsent edit')
 
     const zipBuffer = await exportAgentFull('full-agent')
     const reader = await openZipFromBuffer(zipBuffer)
@@ -2416,6 +2422,7 @@ describe('exportAgentFull', () => {
     reader.close()
 
     expect(entryNames).not.toContain('.browser-profile/cookies.db')
+    expect(entryNames).toContain('.volume-cache/vol-abc/draft.md')
   })
 
   it('releases the lock when the caller destroys the stream before reading it', async () => {

@@ -137,6 +137,8 @@ const TEMPLATE_EXCLUDE_TOP_DIRS = new Set([
   'uploads',
   'downloads',
   '.browser-profile',
+  '.volume-cache',
+  'recovered-volume-uploads',
 ])
 
 /**
