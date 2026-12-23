@@ -12,7 +12,7 @@ export function rejected(reason: string): HostToolResult {
 }
 
 export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  return error instanceof Error ? error.message || error.name : String(error)
 }
 
 /** The user who created the session, when one did; tools that act for them attribute to them. */
