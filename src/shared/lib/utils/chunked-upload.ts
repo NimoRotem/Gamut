@@ -10,7 +10,8 @@
  * The commit of the last chunk moves the upload to `finalizing` in one
  * compare-and-set, and the request whose commit that was runs `finish`. Nobody
  * else ever does, so a crash during `finish` is not recovered. A new attempt
- * after an uncertain result may repeat an import that already succeeded.
+ * after an uncertain result runs `finish` again: a consumer that must not
+ * repeat its side effect guards it itself, as the agent import does.
  */
 import { randomUUID } from 'node:crypto'
 import * as fs from 'fs'

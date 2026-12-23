@@ -68,6 +68,15 @@ export function background(work: PromiseLike<unknown> | (() => PromiseLike<unkno
 }
 
 /**
+ * Whether work started here with `background()` can run to its end, however
+ * long it takes. False in a request whose runtime holds such work only for a
+ * while after the response (Workers: 30 s).
+ */
+export function backgroundOutlivesRequest(): boolean {
+  return requestLifetime.getStore() === undefined
+}
+
+/**
  * Runs `fn` so that the work it starts with `background()`, now or later in its async calls, keeps
  * the request alive until that work settles. Work started outside it runs as before.
  */

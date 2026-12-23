@@ -53,7 +53,7 @@ import { mediaResponse, messagesListRequest, pagedMessagesResponse } from '../me
 import { readLimitedJsonBody } from '../lib/read-limited-json-body'
 import { waitForClientGone } from '../lib/wait-for-client-gone'
 import { UploadFormError, readUploadForm, type UploadForm } from '../lib/upload-form'
-import { answerImport, readImport } from './agent-import-job'
+import { answerImport, importIdSchema, importOnce, readImport } from './agent-import-job'
 import { Authenticated, AgentRead, AgentUser, AgentAdmin, IsAdmin, ResolveAgent, getAgentId, getResolvedAgent, getAuthorizedAgentRole, getMeetingParticipant, getRequestDeviceId, canUseAgent, getReadableAgentIds } from '../middleware/auth'
 import {
   listAgentsToList,
@@ -1060,18 +1060,16 @@ agents.post('/import-template', uploadRequestBodyLimit, async (c) => {
   try {
     form = await readUploadForm(c.req.raw)
     const { fields: formData, chunk, file } = form
+    const importId = formData.get('importId') as string | null
+    if (importId !== null && !importIdSchema.safeParse(importId).success) {
+      return c.json({ error: 'Invalid import id' }, 400)
+    }
     let markStarted!: () => void
     const started = new Promise<void>((resolve) => { markStarted = resolve })
     const work = chunk
       ? handleChunkedImport(c, formData, chunk, markStarted)
       : handleSingleImport(c, formData, file, markStarted)
-    return await answerImport(c, {
-      userId: getCurrentUserId(c),
-      work,
-      started,
-      pollable: formData.get('pollResult') === 'true',
-      failure: (error) => importFailureResponse(c, error),
-    })
+    return await answerImport(c, { work, started, importId })
   } catch (error) {
     return importFailureResponse(c, error)
   } finally {
@@ -1110,7 +1108,17 @@ async function handleSingleImport(c: Context, formData: FormData, file: File | n
   }
   const zipBuffer = Buffer.from(await file.arrayBuffer())
   markStarted()
-  return await processImport(c, zipBuffer, formData)
+  return await runImport(c, formData, async () => zipBuffer)
+}
+
+/** Runs the import the form asks for, once for each import id. */
+async function runImport(c: Context, formData: FormData, openZip: () => Promise<ZipSource>): Promise<Response> {
+  return await importOnce(c, {
+    userId: getCurrentUserId(c),
+    importId: formData.get('importId') as string | null,
+    run: async () => await processImport(c, await openZip(), formData),
+    failure: (error) => importFailureResponse(c, error),
+  })
 }
 
 type ParsedChunkFields =
@@ -1160,7 +1168,7 @@ async function handleChunkedImport(c: Context, formData: FormData, chunk: Upload
     markStarted()
     // A ZIP reader seeks, so it needs a file: import from one instead of pinning
     // the whole (up to 500MB) ZIP in memory.
-    return await processImport(c, { filePath: await assembled.toFile() }, formData)
+    return await runImport(c, formData, async () => ({ filePath: await assembled.toFile() }))
   })
 
   if (result.status === 'received') {

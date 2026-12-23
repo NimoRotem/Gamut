@@ -1,8 +1,9 @@
 import { useEffect, useRef } from 'react'
+import { v4 as uuid } from 'uuid'
 import { apiFetch } from '@renderer/lib/api'
 import { uploadFileChunked, type UploadProgress } from '@renderer/lib/upload'
 import { downloadBlob } from '@renderer/lib/download'
-import { readHttpError } from '@renderer/lib/http-error'
+import { HttpError, readHttpError } from '@renderer/lib/http-error'
 import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useAnalyticsTracking } from '@renderer/context/analytics-context'
 import { useSkillsets } from '@renderer/hooks/use-skillsets'
@@ -215,24 +216,36 @@ function isImportPending(value: unknown): value is ImportPending {
   return typeof value === 'object' && value !== null && (value as Partial<ImportPending>).status === 'importing'
 }
 
+/**
+ * True for the import's own error. False when no answer of the import arrived:
+ * the connection failed, or something in front of the host answered (502 and up).
+ */
+function isImportError(error: unknown): boolean {
+  return error instanceof HttpError && error.status <= 500
+}
+
+/** One poll: the imported agent, or null while the import runs. */
+async function readImport(importId: string): Promise<ApiAgentTemplateInstallResult | null> {
+  const res = await apiFetch(`/api/agents/import-template/${encodeURIComponent(importId)}`)
+  if (res.status === 202) return null
+  if (!res.ok) throw await readHttpError(res, 'Failed to import the agent.')
+  return await res.json() as ApiAgentTemplateInstallResult
+}
+
 /** Polls an import the host answered with 202 until it reports its result. */
 export async function waitForImport(importId: string): Promise<ApiAgentTemplateInstallResult> {
   let failures = 0
   for (let poll = 0; poll < IMPORT_MAX_POLLS; poll++) {
     await new Promise((resolve) => setTimeout(resolve, IMPORT_POLL_MS))
-    let res: Response
     try {
-      res = await apiFetch(`/api/agents/import-template/${encodeURIComponent(importId)}`)
+      const agent = await readImport(importId)
+      if (agent) return agent
+      failures = 0
     } catch (error) {
       // The import goes on while the workspace blips, so a few failed polls are not its result.
       failures++
-      if (failures >= IMPORT_MAX_POLL_FAILURES) throw error
-      continue
+      if (isImportError(error) || failures >= IMPORT_MAX_POLL_FAILURES) throw error
     }
-    failures = 0
-    if (res.status === 202) continue
-    if (!res.ok) throw await readHttpError(res, 'Failed to import the agent.')
-    return await res.json() as ApiAgentTemplateInstallResult
   }
   throw new Error('The import is still not finished. Check your agents before you import the file again.')
 }
@@ -240,6 +253,8 @@ export async function waitForImport(importId: string): Promise<ApiAgentTemplateI
 export function useImportAgentTemplate() {
   const queryClient = useQueryClient()
   const { track } = useAnalyticsTracking()
+  // The import whose answer has not arrived. Asked for again, it goes out under its id, so the host does not run it twice.
+  const unanswered = useRef<{ request: string; importId: string } | null>(null)
 
   return useMutation<
     ApiAgentTemplateInstallResult,
@@ -248,14 +263,25 @@ export function useImportAgentTemplate() {
   >({
     meta: { skipGlobalErrorToast: true },
     mutationFn: async ({ file, mode, name, onProgress }) => {
-      const answer = await uploadFileChunked<ApiAgentTemplateInstallResult | ImportPending>({
-        url: '/api/agents/import-template',
-        file,
-        // `name` replaces the one the package carries. `pollResult` lets a long import answer 202.
-        fields: { mode: mode || 'template', pollResult: 'true', ...(name ? { name } : {}) },
-        onProgress,
-      })
-      return isImportPending(answer) ? await waitForImport(answer.importId) : answer
+      // Not the File itself: a package opened with the app is read from disk again for each try.
+      const request = JSON.stringify([file.name, file.size, mode, name])
+      if (unanswered.current?.request !== request) unanswered.current = { request, importId: uuid() }
+      const { importId } = unanswered.current
+      try {
+        const answer = await uploadFileChunked<ApiAgentTemplateInstallResult | ImportPending>({
+          url: '/api/agents/import-template',
+          file,
+          // `name` replaces the one the package carries. `importId` lets a long import answer 202.
+          fields: { mode: mode || 'template', importId, ...(name ? { name } : {}) },
+          onProgress,
+        })
+        const agent = isImportPending(answer) ? await waitForImport(importId) : answer
+        unanswered.current = null
+        return agent
+      } catch (error) {
+        if (isImportError(error)) unanswered.current = null
+        throw error
+      }
     },
     onSuccess: (result) => {
       track('agent_created', {
