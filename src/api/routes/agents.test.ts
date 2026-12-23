@@ -1030,6 +1030,9 @@ import { runtimeCapabilities } from '@shared/lib/facts/capabilities'
 import { osOf } from '@shared/lib/facts/facts-schema'
 import { declareServerCapabilities } from '@shared/lib/facts/server-facts'
 import { workspaceFilesGoByPath } from '@shared/lib/workspace-confinement/testing'
+import { IMPORT_ANSWER_WITHIN_MS } from './agent-import-job'
+import { appState } from '@shared/lib/app-state'
+import { runWithBackground } from '@shared/lib/background'
 
 // This file watches or replaces Node's `fs`, which the native workspace calls do not go through.
 workspaceFilesGoByPath()
@@ -2467,6 +2470,130 @@ describe('POST /api/agents/import-template', () => {
       templatePrompt: 'Summarize the latest customer interviews',
     }))
     expect(getAgentTemplatePrompt).toHaveBeenCalledWith('imported-agent')
+  })
+
+  describe('with an import id', () => {
+    let importId: string
+
+    beforeEach(() => {
+      importId = crypto.randomUUID()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    })
+    afterEach(() => { vi.useRealTimers() })
+
+    /** An import that runs until the test finishes it. */
+    function holdImport() {
+      let finish!: () => void
+      vi.mocked(importAgentFromTemplate).mockImplementation(() => new Promise((resolve) => {
+        finish = () => resolve({ slug: 'imported-agent', name: 'Imported Agent' } as any)
+      }))
+      return { finish: () => finish() }
+    }
+
+    /** Sends the import and lets time pass, up to `maxMs`, until it is answered. */
+    async function sendImport(maxMs = 10 * IMPORT_ANSWER_WITHIN_MS) {
+      const form = buildImportForm('full')
+      form.append('importId', importId)
+      let res: Response | undefined
+      const answer = postFormData(app, '/api/agents/import-template', form).then((r) => { res = r })
+      for (let passed = 0; passed < maxMs && !res; passed += 1_000) await vi.advanceTimersByTimeAsync(1_000)
+      await answer
+      return res!
+    }
+
+    const poll = async () => await app.request(`http://localhost/api/agents/import-template/${importId}`)
+
+    it('answers 202 for a long import, then serves the result', async () => {
+      const held = holdImport()
+      expect((await sendImport()).status).toBe(202)
+      expect((await poll()).status).toBe(202)
+
+      held.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      const finished = await poll()
+      expect(finished.status).toBe(201)
+      await expect(finished.json()).resolves.toEqual(expect.objectContaining({ slug: 'imported-agent' }))
+    })
+
+    it('runs one import when the 202 is lost and the client sends the file again', async () => {
+      const held = holdImport()
+      await sendImport() // The client never sees this answer.
+
+      const whileRunning = await sendImport()
+      expect(whileRunning.status).toBe(202)
+      await expect(whileRunning.json()).resolves.toEqual({ status: 'importing', importId })
+
+      held.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      const afterwards = await sendImport()
+      expect(afterwards.status).toBe(201)
+      await expect(afterwards.json()).resolves.toEqual(expect.objectContaining({ slug: 'imported-agent' }))
+      expect(importAgentFromTemplate).toHaveBeenCalledTimes(1)
+    })
+
+    it('runs one import when two requests claim the id at once', async () => {
+      const held = holdImport()
+      const answers = Promise.all([sendImport(), sendImport()])
+      await expect(answers.then((all) => all.map((res) => res.status))).resolves.toEqual([202, 202])
+      held.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(importAgentFromTemplate).toHaveBeenCalledTimes(1)
+    })
+
+    it('waits for the import when the runtime cuts work off after the response', async () => {
+      vi.mocked(importAgentFromTemplate).mockImplementation(() => new Promise((resolve) => {
+        setTimeout(() => resolve({ slug: 'imported-agent', name: 'Imported Agent' } as any), 70_000)
+      }))
+      const res = await runWithBackground({ waitUntil: () => {} }, () => sendImport())
+      expect(res.status).toBe(201)
+    })
+
+    it('still counts as running after minutes', async () => {
+      const held = holdImport()
+      await sendImport()
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect((await poll()).status).toBe(202)
+      held.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      expect((await poll()).status).toBe(201)
+    })
+
+    it('stores the result again when a write fails', async () => {
+      const held = holdImport()
+      await sendImport()
+      const set = vi.spyOn(appState(), 'set').mockRejectedValueOnce(new Error('storage blip'))
+      onTestFinished(() => { set.mockRestore() })
+      held.finish()
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect((await poll()).status).toBe(201)
+      expect(importAgentFromTemplate).toHaveBeenCalledTimes(1)
+    })
+
+    it('says the outcome is unknown when the result cannot be stored', async () => {
+      const held = holdImport()
+      await sendImport()
+      const set = vi.spyOn(appState(), 'set')
+      onTestFinished(() => { set.mockRestore() })
+      for (let write = 0; write < 4; write++) set.mockRejectedValueOnce(new Error('storage down'))
+      held.finish()
+      await vi.advanceTimersByTimeAsync(5_000)
+      const res = await poll()
+      expect(res.status).toBe(500)
+      await expect(res.json()).resolves.toEqual({ error: expect.stringContaining('its result is unknown') })
+    })
+  })
+
+  it('refuses an import id that is not a UUID', async () => {
+    const form = buildImportForm('full')
+    form.append('importId', '../x')
+    expect((await postFormData(app, '/api/agents/import-template', form)).status).toBe(400)
+    expect(importAgentFromTemplate).not.toHaveBeenCalled()
+  })
+
+  it('answers an unknown import id with 404', async () => {
+    const res = await app.request('http://localhost/api/agents/import-template/22222222-2222-4222-8222-222222222222')
+
+    expect(res.status).toBe(404)
   })
 })
 
