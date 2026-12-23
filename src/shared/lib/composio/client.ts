@@ -662,14 +662,17 @@ export async function proxyExecute(
   }
 }
 
-/** A link to a Google Drive file's exact bytes from Composio's download tool, or null when the tool reports a failure. */
+/** A link to a Google Drive file's exact bytes from Composio's download tool, or null when the tool cannot reach the file. */
 export async function driveDownloadLink(connectionId: string, fileId: string, userId: string | undefined, auth?: ComposioAuth): Promise<string | null> {
   const raw = await composioFetch<unknown>('/tools/execute/GOOGLEDRIVE_DOWNLOAD_FILE', {
     method: 'POST',
     body: JSON.stringify({ connected_account_id: connectionId, ...(userId && { user_id: userId }), arguments: { file_id: fileId } }),
   }, 'v3', auth)
-  // Composio reports a tool failure in a 2xx body without Google's status.
-  return DriveDownloadToolSchema.safeParse(raw).data?.data.downloaded_file_content.s3url ?? null
+  const { data, error } = DriveDownloadToolSchema.parse(raw)
+  if (data.downloaded_file_content) return data.downloaded_file_content.s3url
+  // Composio reports a tool failure in a 2xx body without Google's status. Its text for a file in a shared drive is the only lasting one.
+  if (error?.startsWith('File not found')) return null
+  throw new ComposioApiError(error ?? 'Composio returned no download link', 502)
 }
 
 // ============================================================================

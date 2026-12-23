@@ -354,13 +354,18 @@ describe('driveDownloadLink', () => {
     expect(JSON.parse(init.body as string)).toEqual({ connected_account_id: 'ca_1', user_id: 'connection-user', arguments: { file_id: 'file_1' } })
   })
 
+  it('returns null for a file the tool cannot reach', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ successful: false, error: 'File not found: file_1.', data: { message: 'File not found: file_1.' } }) })
+    await expect(driveDownloadLink('ca_1', 'file_1', undefined)).resolves.toBeNull()
+  })
+
   it.each([
-    ['a failure in a 2xx body', { successful: false, error: 'File not found', data: {} }],
+    ['another failure in a 2xx body', { successful: false, error: 'Rate limit exceeded', data: {} }],
     ['a link that is not https', { data: { downloaded_file_content: { s3url: 'http://r2.example/f' } } }],
     ['no body', null],
-  ])('returns null for %s', async (_case, body) => {
+  ])('throws on %s', async (_case, body) => {
     mockFetch.mockResolvedValue({ ok: true, json: async () => body })
-    await expect(driveDownloadLink('ca_1', 'file_1', undefined)).resolves.toBeNull()
+    await expect(driveDownloadLink('ca_1', 'file_1', undefined)).rejects.toThrow()
   })
 })
 

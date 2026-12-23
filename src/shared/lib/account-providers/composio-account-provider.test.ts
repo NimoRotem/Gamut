@@ -287,7 +287,7 @@ describe('Composio Google Drive file downloads', () => {
 
   it.each([
     ['a refusal', () => tool.mockRejectedValue(new ComposioApiError('no', 404))],
-    ['a failure reported in a 2xx body', () => tool.mockResolvedValue(null)],
+    ['a file the tool cannot reach', () => tool.mockResolvedValue(null)],
   ])('keeps the decoded reply on %s', async (_case, arrange) => {
     proxy.mockResolvedValue(decodedJson)
     arrange()
