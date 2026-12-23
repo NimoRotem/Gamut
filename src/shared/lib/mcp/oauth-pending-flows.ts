@@ -53,6 +53,11 @@ export async function savePendingFlow(state: string, flow: Omit<PendingMcpOAuthF
   if (!saved.inserted) throw new Error('An MCP OAuth flow with this state already exists')
 }
 
+/** How the flow under `state` hands its answer back, or null when there is no such flow. Changes nothing. */
+export async function readFlowDelivery(state: string): Promise<McpOAuthDelivery | null> {
+  return (await appState().get(mcpOAuthFlowKey(state)))?.value.delivery ?? null
+}
+
 export type IssuerValidation = { valid: true } | { valid: false; error: string }
 
 /** RFC 9207: a callback's `iss` against what the flow's authorization server said about itself. */

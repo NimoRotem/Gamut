@@ -1,4 +1,4 @@
-import { Hono, type Context } from 'hono'
+import { Hono, type Context, type MiddlewareHandler } from 'hono'
 import { auditRuleChange, rulesAboutToBeRemoved } from '@shared/lib/proxy/rules/audit-events'
 import crypto from 'crypto'
 import { db } from '@shared/lib/db'
@@ -12,6 +12,7 @@ import {
   discoverOAuthMetadata,
   McpOAuthSetupError,
 } from '@shared/lib/mcp/oauth'
+import { readFlowDelivery } from '@shared/lib/mcp/oauth-pending-flows'
 import type { McpToolInfo } from '@shared/lib/mcp/types'
 import { orderRedirectCandidates } from '@shared/lib/mcp/common-servers'
 import { getAppBaseUrlFromRequest, getCurrentUserId } from '@shared/lib/auth/config'
@@ -143,6 +144,9 @@ function resolveDesktopOAuthProtocol(candidate?: string): string {
  * not getAppBaseUrlFromRequest: the packaged renderer is served from file://, so its
  * fetches carry `Origin: null`. The AS redirects the external browser here to complete
  * the flow, so the URL must be one the local API server actually answers on.
+ * A cloud workspace driven by the desktop app is not on loopback: it uses its
+ * public base URL, as for web, since its request URL is http behind the proxy
+ * that ends TLS.
  *
  * Scheme from the Electron client (allowlisted): a cloud deployment serving a
  * proxied client has no SUPERAGENT_PROTOCOL of its own (SUP-560).
@@ -155,30 +159,34 @@ async function buildRedirectCandidates(
   options: { electron: boolean; protocol?: string },
 ): Promise<string[]> {
   const protocol = resolveDesktopOAuthProtocol(options.protocol)
-  // eslint-disable-next-line local-rules/no-unhandled-throwing-builtins -- c.req.url is always a valid URL
-  const loopbackRedirect = `${new URL(c.req.url).origin}/api/remote-mcps/oauth-callback`
-  const httpRedirect = options.electron
-    ? loopbackRedirect
-    : `${await getAppBaseUrlFromRequest(c)}/api/remote-mcps/oauth-callback`
+  const baseUrl = options.electron && !isAuthMode()
+    // eslint-disable-next-line local-rules/no-unhandled-throwing-builtins -- c.req.url is always a valid URL
+    ? new URL(c.req.url).origin
+    : await getAppBaseUrlFromRequest(c)
+  const httpRedirect = `${baseUrl}/api/remote-mcps/oauth-callback`
   return options.electron
     ? [`${protocol}://mcp-oauth-callback`, httpRedirect]
     : [httpRedirect]
 }
 
 function renderMcpOAuthHandoffHtml(payload: McpOAuthCallbackPayload, desktopProtocol?: string): string {
-  // Prefer the scheme recorded on the flow: a cloud deployment serving this
-  // callback has no SUPERAGENT_PROTOCOL of its own (SUP-560).
-  const protocol = resolveDesktopOAuthProtocol(desktopProtocol)
   const params = new URLSearchParams()
   params.set('success', payload.success ? 'true' : 'false')
   if (payload.state) params.set('state', payload.state)
   if (payload.mcpId) params.set('mcpId', payload.mcpId)
   if (payload.error) params.set('error', payload.error)
-  const deepLink = `${protocol}://mcp-oauth-callback?${params.toString()}`
 
   const message = payload.success
     ? 'Authentication successful! Returning to the app…'
     : `Authentication failed${payload.error ? `: ${payload.error}` : ''}. Returning to the app…`
+  return renderDeepLinkHtml(params, message, desktopProtocol)
+}
+
+function renderDeepLinkHtml(params: URLSearchParams, message: string, desktopProtocol?: string): string {
+  // Prefer the scheme recorded on the flow: a cloud deployment serving this
+  // callback has no SUPERAGENT_PROTOCOL of its own (SUP-560).
+  const protocol = resolveDesktopOAuthProtocol(desktopProtocol)
+  const deepLink = `${protocol}://mcp-oauth-callback?${params.toString()}`
 
   return `
     <html><body><script>
@@ -193,15 +201,16 @@ function renderMcpOAuthHandoffHtml(payload: McpOAuthCallbackPayload, desktopProt
 /**
  * Pick the right callback response. The Electron http-loopback path (loaded in
  * the external browser) hands back via the custom scheme; every other case (web,
- * or the Electron custom-scheme path fetched by the main process) uses the
- * postMessage/BroadcastChannel/localStorage bridge.
+ * or a callback fetched by the Electron main process) uses the
+ * postMessage/BroadcastChannel/localStorage bridge. In auth mode a desktop
+ * callback only gets here from the main process (see relayCallbackToDesktop).
  */
 function mcpOAuthCallbackBody(
   payload: McpOAuthCallbackPayload,
   message: string,
   delivery: { electron?: boolean; redirectWasScheme?: boolean; desktopProtocol?: string },
 ): string {
-  if (delivery.electron && delivery.redirectWasScheme === false) {
+  if (delivery.electron && delivery.redirectWasScheme === false && !isAuthMode()) {
     return renderMcpOAuthHandoffHtml(payload, delivery.desktopProtocol)
   }
   return renderMcpOAuthCallbackHtml(payload, message)
@@ -214,8 +223,33 @@ async function validateMcpServerUrl(url: string): Promise<URL> {
   return validateMcpDiscoveryUrl(url)
 }
 
+/** On the relayed deep link, and so on the app's own request, which must finish the flow and not be relayed again. */
+const DESKTOP_RELAY_PARAM = 'desktop_relay'
+const RELAYED_CALLBACK_PARAMS = ['code', 'state', 'iss', 'error']
+
+/**
+ * A desktop sign-in on a cloud workspace returns to the user's external
+ * browser, which may have no session here. Pass the provider's answer to the
+ * app, whose signed-in request finishes the flow.
+ */
+const relayCallbackToDesktop: MiddlewareHandler = async (c, next) => {
+  const state = c.req.query('state')
+  if (!isAuthMode() || !state || c.req.query(DESKTOP_RELAY_PARAM)) return next()
+  const delivery = await readFlowDelivery(state)
+  if (!delivery?.electron || delivery.redirectWasScheme) return next()
+
+  const params = new URLSearchParams({ [DESKTOP_RELAY_PARAM]: '1' })
+  for (const name of RELAYED_CALLBACK_PARAMS) {
+    const value = c.req.query(name)
+    if (value !== undefined) params.set(name, value)
+  }
+  return c.html(renderDeepLinkHtml(params, 'Returning to the app…', delivery.desktopProtocol))
+}
+
 const remoteMcps = new Hono()
 
+// Before Authenticated(): the relay needs no session, and finishes nothing.
+remoteMcps.get('/oauth-callback', relayCallbackToDesktop)
 remoteMcps.use('*', Authenticated())
 
 // List remote MCP servers (scoped to user in auth mode)
