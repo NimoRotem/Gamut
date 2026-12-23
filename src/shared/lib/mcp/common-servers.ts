@@ -1410,6 +1410,19 @@ export const COMMON_MCP_SERVERS: CommonMcpServer[] = [
     },
   },
   {
+    slug: 'magic-hour',
+    displayName: 'Magic Hour',
+    description: 'AI video, image, and audio generation and editing',
+    url: 'https://mcp.magichour.ai/',
+    authType: 'bearer',
+    category: 'Documents & Content',
+    setup: {
+      steps: [
+        'Create an API key at [magichour.ai/developer](https://magichour.ai/developer) and use it as the token. Generations consume Magic Hour credits. See [Magic Hour MCP setup](https://docs.magichour.ai/integration/model-context-protocol).',
+      ],
+    },
+  },
+  {
     slug: 'pandadoc',
     displayName: 'PandaDoc',
     description: 'eSignature & documents — proposals, contracts, quotes, signing workflows',
