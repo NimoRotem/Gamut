@@ -446,6 +446,31 @@ function markdownClipboardSlice(text: string): Slice {
     : new Slice(doc.content, 0, 0)
 }
 
+/** Lines as paragraph content, a line break between each. */
+function linesToInline(lines: string[]): ProseMirrorNode[] {
+  return lines.flatMap((line, i) => [
+    ...(i > 0 ? [markdownSchema.nodes.soft_break.create()] : []),
+    ...(line ? [markdownSchema.text(line)] : []),
+  ])
+}
+
+/**
+ * Text pasted as plain (Cmd+Shift+V): line breaks and blank lines stay, both ends join the text around the cursor.
+ * Leading whitespace and blank lines go where a saved paragraph would drop them on reload, as in codeBlockToText.
+ */
+function plainTextSlice(text: string, continuesText: boolean): Slice {
+  const lines = text.replace(/\r\n?/g, '\n').replace(/\n[ \t]+/g, '\n')
+  const paragraphs = (continuesText ? lines : lines.replace(/^[ \t\n]+/, '')).split(/\n{2,}/)
+    .map((block) => markdownSchema.nodes.paragraph.create(null, linesToInline(block.split('\n'))))
+  return Slice.maxOpen(Fragment.from(paragraphs))
+}
+
+/** Whether text sits before the cursor on its line. A line break (Shift+Enter) leaves the caret sentinel, which does not count. */
+function continuesLine($from: ResolvedPos): boolean {
+  const before = $from.parent.textBetween(0, $from.parentOffset, undefined, (leaf) => (leaf.type.name.endsWith('_break') ? '\n' : '\ufffc'))
+  return before.slice(before.lastIndexOf('\n') + 1).split(CARET_SENTINEL).join('').trim() !== ''
+}
+
 const plainPasteNodes = new Set(['doc', 'paragraph', 'text', 'hard_break', 'soft_break'])
 
 /**
@@ -533,8 +558,7 @@ function codeBlockToText(state: EditorState, $from: ResolvedPos): Transaction {
   const { nodes } = state.schema
   // setBlockType would collapse the lines into spaces. Paragraphs drop leading whitespace on re-read.
   const lines = $from.parent.textContent.replace(/\n+$/, '').split('\n').map((line) => line.replace(/^[ \t]+/, ''))
-  const content = lines.flatMap((line, i) => [...(i > 0 ? [nodes.soft_break.create()] : []), ...(line ? [state.schema.text(line)] : [])])
-  const tr = state.tr.replaceWith($from.before(), $from.after(), nodes.paragraph.create(null, content))
+  const tr = state.tr.replaceWith($from.before(), $from.after(), nodes.paragraph.create(null, linesToInline(lines)))
   return tr.setSelection(TextSelection.create(tr.doc, $from.before() + 1))
 }
 
@@ -1040,6 +1064,8 @@ export function MarkdownComposerEditor({
       }
     }
 
+    // ProseMirror says whether a paste is plain (Cmd+Shift+V) only to its text hooks, which run before handlePaste.
+    let plainPaste = false
     const view = new EditorView(hostRef.current, {
       state,
       nodeViews: { chip: chipView },
@@ -1133,7 +1159,18 @@ export function MarkdownComposerEditor({
         if (link) setLinkCard({ href: link.getAttribute('href')!, anchor: { current: link } })
         return false
       },
+      transformPastedText: (text, plain) => {
+        plainPaste = plain
+        return text
+      },
+      // A drop also runs the text hook above, and never reaches handlePaste.
+      handleDrop: () => {
+        plainPaste = false
+        return false
+      },
       handlePaste: (editorView, event) => {
+        const plain = plainPaste
+        plainPaste = false
         const hasFiles = Array.from(event.clipboardData?.items ?? [])
           .some((item) => item.kind === 'file')
         if (hasFiles) {
@@ -1144,6 +1181,11 @@ export function MarkdownComposerEditor({
         }
         const text = event.clipboardData?.getData('text/plain')
         if (!text) return false
+        if (plain && !editorView.state.selection.$from.parent.type.spec.code) {
+          event.preventDefault()
+          editorView.dispatch(editorView.state.tr.replaceSelection(plainTextSlice(text, continuesLine(editorView.state.selection.$from))).scrollIntoView())
+          return true
+        }
         const linked = linkPastedUrl(editorView.state, text)
         if (linked) {
           event.preventDefault()

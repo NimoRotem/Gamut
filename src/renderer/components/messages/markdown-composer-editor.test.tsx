@@ -874,3 +874,59 @@ describe('MarkdownComposerEditor paste a URL over a selection', () => {
     }
   })
 })
+
+describe('MarkdownComposerEditor plain paste', () => {
+  it('pastes text as written with Cmd+Shift+V, then reads formatting again once Shift is up', () => {
+    render(<ControlledEditor />)
+    const editor = screen.getByTestId('markdown-editor')
+
+    fireEvent.keyDown(editor, { key: 'Shift', keyCode: 16, shiftKey: true })
+    pasteText(editor, '- item **x**\n  C:\\a\\*.log\n\nnext')
+
+    expect(editor.querySelector('li, strong')).toBeNull()
+    expect(editor.querySelectorAll('p')).toHaveLength(2)
+    expect(editor.querySelector('p')?.innerHTML).toBe('- item **x**<br data-soft-break="true">C:\\a\\*.log')
+    expect(screen.getByTestId('markdown-value').textContent).toBe('\\- item \\*\\*x\\*\\*\nC:\\\\a\\\\\\*.log\n\nnext')
+
+    fireEvent.keyUp(editor, { key: 'Shift', keyCode: 16 })
+    fireEvent.paste(editor, {
+      clipboardData: { getData: (type: string) => ({ 'text/plain': 'bold', 'text/html': '<b>bold</b>' })[type] ?? '', items: [] },
+    })
+    expect(editor.querySelector('strong')?.textContent).toBe('bold')
+  })
+
+  it('shows pasted text the way it saves, so a reload changes nothing', () => {
+    const cases: [string, number, string, string][] = [
+      ['hello', 6, ' world\n  next', 'hello world\nnext'],
+      ['', 1, 'notes\n\n    C:\\tmp\\*.log', 'notes\n\nC:\\\\tmp\\\\\\*.log'],
+      ['', 1, 'a\n\n  \n\n2. item', 'a\n\n2\\. item'],
+      ['', 1, '\n\n2. item', '2\\. item'],
+      ['hello', 6, ' world\n\nnext', 'hello world\n\nnext'],
+    ]
+    for (const [initial, at, text, saved] of cases) {
+      render(<ControlledEditor initialValue={initial} />)
+      const editor = screen.getByTestId('markdown-editor')
+      setMarkdownComposerSelection(editor, at)
+      fireEvent.keyDown(editor, { key: 'Shift', keyCode: 16, shiftKey: true })
+      pasteText(editor, text)
+      const shown = editor.innerHTML
+      expect(screen.getByTestId('markdown-value').textContent).toBe(saved)
+      cleanup()
+
+      render(<ControlledEditor initialValue={saved} />)
+      expect(screen.getByTestId('markdown-editor').innerHTML).toBe(shown)
+      cleanup()
+    }
+  })
+
+  it('treats the start of a Shift+Enter line as a line start', async () => {
+    const user = userEvent.setup()
+    render(<ControlledEditor />)
+    const editor = screen.getByTestId('markdown-editor')
+    await user.type(editor, 'intro')
+    await user.keyboard('{Shift>}{Enter}')
+    pasteText(editor, '    C:\\tmp')
+
+    expect(screen.getByTestId('markdown-value').textContent).toBe('intro\nC:\\\\tmp')
+  })
+})
