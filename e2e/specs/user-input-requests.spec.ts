@@ -88,6 +88,28 @@ test.describe('User Input Requests', () => {
     await sessionPage.waitForInputEnabled(15000)
   })
 
+  test('question request: inline Markdown is drawn, and text that is not Markdown stays as written', async () => {
+    // "ask markdown question" asks one question whose text, labels and
+    // descriptions carry inline code, bold and a link, next to plain cron lines.
+    await sessionPage.sendMessage('ask markdown question')
+    await sessionPage.waitForQuestionRequest()
+
+    const request = sessionPage.getQuestionRequests().first()
+    // No Markdown symbols are left in the text the person reads.
+    await expect(request).toContainText('When should dream run? It reviews every session of the day.')
+    await expect(request.locator('code', { hasText: 'dream' })).toBeVisible()
+    await expect(request.getByRole('link', { name: 'how schedules work' })).toHaveAttribute('href', 'https://example.com/docs/schedules')
+    await expect(request.locator('code', { hasText: '03:00' })).toBeVisible()
+    // A cron expression is not Markdown: every asterisk is still there.
+    await expect(request).toContainText('Cron 0 */6 * * *')
+    await expect(request).toContainText('Cron 0 3 * * *')
+
+    // The option is still answered by its raw label.
+    await sessionPage.answerQuestion('Every six hours')
+    await expect(sessionPage.getQuestionRequests()).toHaveCount(0, { timeout: 10000 })
+    await sessionPage.waitForInputEnabled(15000)
+  })
+
   test('composer is hidden behind the request card while a question is pending', async ({ page }) => {
     // Composer should be visible before the request arrives
     await expect(sessionPage.getMessageInput()).toBeVisible()

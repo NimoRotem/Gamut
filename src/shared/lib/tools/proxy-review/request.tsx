@@ -12,7 +12,6 @@ import { cn } from '@shared/lib/utils/cn'
 import { getScopeLabel, type ScopeLabel } from '@shared/lib/proxy/scope-metadata'
 import type { ProxyReviewType } from '@shared/lib/proxy/review-display'
 import { labelDefaultKey } from '@shared/lib/proxy/policy-sentinels'
-import type { Components } from 'react-markdown'
 import { Markdown } from '@renderer/components/ui/markdown'
 import { useAgentConnectedAccounts } from '@renderer/hooks/use-connected-accounts'
 import { useAgentRemoteMcps } from '@renderer/hooks/use-remote-mcps'
@@ -27,17 +26,8 @@ import { RequestItemActions } from '../requests/request-item-actions'
 import { ApprovalActions } from '../requests/approval-actions'
 import { heldByRequireRule, type ReviewRuleOutcomeView, type RuleProposalReview } from '@shared/lib/proxy/rules/proposal-schema'
 import { RuleOutcomesList, RuleProposalRequestItem } from './rule-review'
-import { TitleCode, useCustomPreview } from './custom-previews'
-
-// Endpoint descriptions come from API docs and carry inline Markdown
-// (`code`, [links](…)). The title renders them inline: no paragraph or block
-// wrappers inside a one-line heading.
-const Inline = ({ children }: { children?: React.ReactNode }) => <>{children}</>
-const TITLE_MARKDOWN: Components = {
-  p: Inline,
-  pre: Inline,
-  code: TitleCode,
-}
+import { useCustomPreview } from './custom-previews'
+import { INLINE_MARKDOWN_COMPONENTS } from '../requests/inline-markdown'
 
 // read is least privileged, destructive most — used to pick the minimal group
 // whose "allow all" still satisfies this request (resolver takes most-permissive).
@@ -368,7 +358,8 @@ function ScopeReviewRequestItem({
 
   return (
     <RequestItemShell
-      title={customPreview?.title ??(displayText ? <Markdown components={TITLE_MARKDOWN}>{displayText}</Markdown> : requestLabel)}
+      // Endpoint descriptions come from API docs and carry inline Markdown (`code`, [links](…)).
+      title={customPreview?.title ??(displayText ? <Markdown components={INLINE_MARKDOWN_COMPONENTS}>{displayText}</Markdown> : requestLabel)}
       theme="orange"
       sessionId={sessionId}
       agentSlug={agentSlug}
